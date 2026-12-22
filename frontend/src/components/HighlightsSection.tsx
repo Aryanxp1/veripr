@@ -31,9 +31,9 @@ function useCountUp(target: number, duration = 1200, isActive: boolean) {
 
 const CountUpValue: React.FC<{ value: string; isVisible: boolean }> = ({ value, isVisible }) => {
   const { prefix, number, suffix } = parseStatValue(value);
-  const count = useCountUp(number, 1800, isVisible);
+  const count = useCountUp(number, 850, isVisible);
   if (number === 0 && !value.startsWith('0')) return <>{value}</>;
-  return <>{prefix}{isVisible ? count : 0}{suffix}</>;
+  return <>{prefix}{isVisible ? count : number}{suffix}</>;
 };
 
 const HighlightsSection: React.FC = () => {

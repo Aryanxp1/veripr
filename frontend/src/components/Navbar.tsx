@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useResponsive } from '../hooks/useResponsive';
+import BrandLogo from './BrandLogo';
 import socialIcon from '../assets/icons/icon-github.svg';
-import brandIcon from '../assets/images/brandicon.svg';
 
 const navTabs = [
   { path: '/features', label: 'Features' },
@@ -79,24 +79,11 @@ const Navbar: React.FC<NavbarProps> = ({ variant = 'emerald', standaloneObservat
         }}
       >
         <Link to="/" className="flex min-w-0 items-center" style={{ gap: 10 }}>
-          <img src={brandIcon} alt="VeriPR" style={{ height: isMobile ? 20 : 24, objectFit: 'contain' }} />
-          {variant === 'magenta' && (
-            <span
-              style={{
-                fontSize: 11,
-                fontWeight: 700,
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
-                padding: '2px 8px',
-                borderRadius: 999,
-                background: 'rgba(236, 72, 153, 0.14)',
-                border: '1px solid rgba(236, 72, 153, 0.4)',
-                color: '#f472b6',
-              }}
-            >
-              TrajectDB
-            </span>
-          )}
+          <BrandLogo
+            variant={variant}
+            size={isMobile ? 22 : 26}
+            badge={variant === 'magenta' ? 'TrajectDB' : undefined}
+          />
         </Link>
 
         {!isMobile && !standaloneObservatory && (
@@ -214,32 +201,14 @@ const Navbar: React.FC<NavbarProps> = ({ variant = 'emerald', standaloneObservat
             </details>
           )}
 
-          <span
-            style={{
-              display: isMobile ? 'none' : 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: '1px solid rgba(255,255,255,0.45)',
-              borderRadius: 4,
-              padding: '1px 6px',
-              fontSize: 10,
-              fontWeight: 600,
-              color: 'rgba(255,255,255,0.7)',
-              letterSpacing: '0.03em',
-            }}
-            title="Track 02 · Future AGI Hacks"
-          >
-            En
-          </span>
-
           <a
             href="https://github.com/Aryanxp1/veripr"
             target="_blank"
             rel="noopener noreferrer"
-            style={{ display: 'flex', alignItems: 'center', opacity: 0.7 }}
+            style={{ display: 'flex', alignItems: 'center', opacity: 0.78 }}
             aria-label="VeriPR GitHub Repository"
           >
-            <img src={socialIcon} alt="GitHub" style={{ width: 22, height: 22 }} />
+            <img src={socialIcon} alt="GitHub" style={{ width: 20, height: 20 }} />
           </a>
 
           {standaloneObservatory ? (

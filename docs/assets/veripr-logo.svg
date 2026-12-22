@@ -1,10 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="380" height="72" viewBox="0 0 380 72" fill="none">
+  <defs>
+    <linearGradient id="vg" x1="18" y1="14" x2="62" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#2BDE5E" />
+    </linearGradient>
+  </defs>
   <rect x="1" y="1" width="378" height="70" rx="14" fill="#090D11" stroke="#30363D" stroke-width="1.5" />
-  <rect x="18" y="14" width="44" height="44" rx="11" fill="#2BDE5E" fill-opacity="0.16" stroke="#2BDE5E" stroke-opacity="0.78" stroke-width="1.5" />
-  <path d="M40 22.5L51.5 27.1V35.5C51.5 42.8 46.5 48.7 40 50.6C33.5 48.7 28.5 42.8 28.5 35.5V27.1L40 22.5Z" fill="#FFFFFF" />
-  <path d="M35.3 36.2L38.8 39.7L45.3 32.5" stroke="#090D11" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-  <text x="76" y="38" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="24" font-weight="700" letter-spacing="-0.4">VeriPR</text>
-  <rect x="168" y="21" width="76" height="20" rx="10" fill="#2BDE5E" fill-opacity="0.16" stroke="#2BDE5E" stroke-opacity="0.5" />
-  <text x="206" y="34.5" text-anchor="middle" fill="#3FB950" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">VERIFIED</text>
-  <text x="76" y="55" fill="#9DA7B3" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Zero-Hallucination PR Review · TraceAI · TrajectDB</text>
+  <rect x="18" y="14" width="44" height="44" rx="11" fill="#2BDE5E" fill-opacity="0.12" stroke="#2BDE5E" stroke-opacity="0.58" stroke-width="1.5" />
+  <path d="M28.8 25.5L38.4 45.1C39 46.3 40.6 46.3 41.2 45.1L50.8 25.5" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M38.9 37.5L43.2 41.8L53.2 29.4" stroke="url(#vg)" stroke-width="3.9" stroke-linecap="round" stroke-linejoin="round" />
+  <text x="76" y="39" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="25" font-weight="700" letter-spacing="-0.6">Veri<tspan fill="#2BDE5E">PR</tspan></text>
+  <rect x="166" y="21" width="78" height="20" rx="10" fill="#2BDE5E" fill-opacity="0.14" stroke="#2BDE5E" stroke-opacity="0.48" />
+  <text x="205" y="34.5" text-anchor="middle" fill="#3FB950" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">VERIFIED</text>
+  <text x="76" y="56" fill="#9DA7B3" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Zero-Hallucination PR Review · TraceAI · TrajectDB</text>
 </svg>

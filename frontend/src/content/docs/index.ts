@@ -8,6 +8,7 @@ export type DocSlug =
   | 'architecture'
   | 'anti-hallucination'
   | 'future-agi'
+  | 'trajectdb'
   | 'review-rules'
   | 'studio'
   | 'github-bridge'
@@ -36,36 +37,41 @@ python -m venv .venv
 .\\.venv\\Scripts\\Activate.ps1
 # macOS / Linux:
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,trajectdb]"
 \`\`\`
 
 ## 2. Configure Credentials
 
-Copy \`.env.example\` to \`.env\` and provide your OpenAI-compatible API key alongside your Future AGI TraceAI & Evals credentials:
+Copy \`.env.example\` to \`.env\` and provide your OpenAI-compatible API key (Google Gemini, OpenRouter, Groq, OpenAI, or Ollama) alongside your Future AGI TraceAI & Evals credentials:
 
 \`\`\`env
-VERIPR_API_KEY=your_llm_api_key
-VERIPR_BASE_URL=https://api.openai.com/v1
-VERIPR_MODEL=gpt-4o-mini
+VERIPR_API_KEY=your_gemini_api_key
+VERIPR_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+VERIPR_MODEL=gemini-3.5-flash-lite
 
 FI_API_KEY=your_future_agi_api_key
 FI_SECRET_KEY=your_future_agi_secret_key
 FI_PROJECT_NAME=veripr-hackathon
+TRAJECTDB_URL=http://127.0.0.1:4318
 \`\`\`
 
-## 3. Verify Environment
+## 3. Verify Environment & Start TrajectDB
 
 \`\`\`bash
-veripr doctor
+veripr doctor --probe
+veripr trajectdb start
 \`\`\`
 
-## 4. Run Your First Grounded Review
+## 4. Run Your First Grounded Review or Counterfactual Demo
 
 \`\`\`bash
-# Review local uncommitted workspace changes
-veripr review --repo /path/to/repo --mode workspace
+# Review local uncommitted workspace changes or a GitHub repo/PR
+veripr review --repo /path/to/repo --mode auto
 
-# Or start the interactive Web Studio & Session Viewer
+# Run live counterfactual demo ("What if strict security rules were used?")
+veripr trajectdb demo
+
+# Launch VeriPR Studio & Observatory (http://127.0.0.1:8787/studio & /observatory)
 veripr serve
 \`\`\`
 `,
@@ -230,6 +236,31 @@ Short-lived CLI runs invoke \`force_flush()\` via \`atexit\` so batch spans neve
 ## Evaluation Gating
 
 When \`FI_API_KEY\` and \`FI_SECRET_KEY\` are present, Turing cloud evaluators (\`groundedness\`, \`is_factually_consistent\`) combine with local deterministic NLI and symbol grounding; without keys, VeriPR runs offline deterministic evaluation seamlessly.
+`,
+  },
+  trajectdb: {
+    slug: 'trajectdb',
+    title: 'TrajectDB & Counterfactual Branching',
+    markdown: `
+VeriPR layers **TrajectDB** alongside SQLite and Future AGI TraceAI to record complete PR-review trajectories over OTLP (\`/v1/traces\`) and structured span/score ingestion.
+
+## What Gets Captured
+
+- Agent root runs (\`veripr.run\`), rule resolution (\`rules.match\`), LLM rounds (\`llm.agent_round\`), and tool executions (\`tool.*\`) linked to \`[[obs-xxxxxx]]\` observation IDs.
+- Verification gate verdicts (\`eval.<finding_id>\`), worktree sandbox runs (\`sandbox.verify.*\`), and HITL approval/rejection reward signals (\`+1.0\` / \`-1.0\`).
+
+## Live Counterfactual Branching
+
+Instead of faking replay, VeriPR forks any review from Step \`0\` (new rule set or model) or a mid-trajectory checkpoint (preserving exact gathered observations and message history) and re-runs the agent + 4-layer verification pipeline live:
+
+\`\`\`bash
+veripr trajectdb start
+veripr trajectdb sync
+veripr trajectdb branch <run_id> --from-step 0 --rule security_api.md
+veripr trajectdb demo
+\`\`\`
+
+Open the **Trajectory Explorer** tab inside any Studio session or browse the standalone crimson-magenta **TrajectDB Observatory** at \`/observatory\` (or \`http://127.0.0.1:4318/\`).
 `,
   },
   'review-rules': {

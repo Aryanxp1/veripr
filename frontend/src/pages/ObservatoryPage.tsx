@@ -52,6 +52,10 @@ type ObsTab = 'console' | 'traces' | 'branches' | 'clusters' | 'connect';
 
 const SQL_PRESETS = [
   {
+    label: 'VeriPR Spans',
+    sql: "SELECT trace_id, step_index, kind, name, model, conversation_id AS branch, status, ROUND(duration_ms, 2) AS ms FROM spans WHERE name NOT LIKE 'fastapi.%' AND name NOT LIKE 'GET %' AND name NOT LIKE 'POST %' ORDER BY start_ns DESC LIMIT 30",
+  },
+  {
     label: 'Traces',
     sql: 'SELECT trace_id, agent_name, experiment_id, span_count, ROUND(duration_ms, 2) AS duration_ms, cost_usd, error_count FROM traces ORDER BY duration_ms DESC LIMIT 25',
   },
@@ -60,12 +64,12 @@ const SQL_PRESETS = [
     sql: "SELECT model, COUNT(*) AS calls, SUM(cost_usd) AS total_cost, ROUND(P95(duration_ms), 2) AS p95_ms FROM spans WHERE kind = 'LLM' GROUP BY model ORDER BY calls DESC",
   },
   {
-    label: 'All Spans',
-    sql: 'SELECT trace_id, step_index, kind, name, model, conversation_id AS branch, status, ROUND(duration_ms, 2) AS ms FROM spans ORDER BY start_ns DESC LIMIT 30',
-  },
-  {
     label: 'Eval & HITL Scores',
     sql: 'SELECT trace_id, name, ROUND(value_num, 4) AS score, source, rationale, experiment_id FROM scores LIMIT 30',
+  },
+  {
+    label: 'All Raw Spans',
+    sql: 'SELECT trace_id, step_index, kind, name, model, conversation_id AS branch, status, ROUND(duration_ms, 2) AS ms FROM spans ORDER BY start_ns DESC LIMIT 30',
   },
   {
     label: 'Conversations',
@@ -74,10 +78,6 @@ const SQL_PRESETS = [
   {
     label: 'Prompt Cache',
     sql: 'SELECT trace_id, turns, total_tokens, reusable_tokens, reuse_pct, cache_busts FROM prompt_cache_stats ORDER BY total_tokens DESC',
-  },
-  {
-    label: 'Users',
-    sql: 'SELECT user_id, conversation_count, trace_count, total_cost_usd, pass_rate FROM users ORDER BY trace_count DESC',
   },
   {
     label: 'RL Lineage',
@@ -130,7 +130,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   // Console state
   const [acInput, setAcInput] = useState('');
   const [acData, setAcData] = useState<AutocompletePayload | null>(null);
-  const [sqlText, setSqlText] = useState(SQL_PRESETS[2].sql);
+  const [sqlText, setSqlText] = useState(SQL_PRESETS[0].sql);
   const [sqlRes, setSqlRes] = useState<QueryPayload | null>(null);
   const [sqlErr, setSqlErr] = useState('');
   const [sqlBusy, setSqlBusy] = useState(false);
@@ -210,7 +210,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
 
   useEffect(() => {
     refreshStatsAndAutocomplete();
-    executeSql(SQL_PRESETS[2].sql);
+    executeSql(SQL_PRESETS[0].sql);
     // Intentionally load initial stats & table on mount cleanly.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -536,10 +536,13 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                         {sqlRes.columns.map((col, colIdx) => {
                           const raw = Array.isArray(row) ? row[colIdx] : (row as Record<string, unknown>)[col];
                           const val = raw === null || raw === undefined
-                            ? 'NULL'
+                            ? ''
                             : (typeof raw === 'number' && !Number.isInteger(raw)
                               ? raw.toFixed(4)
                               : (typeof raw === 'object' ? JSON.stringify(raw) : String(raw)));
+                          if (!val) {
+                            return <td key={`${col}-${colIdx}`} style={{ color: '#484f58' }}>—</td>;
+                          }
                           if (col === 'trace_id' && val.length >= 16) {
                             return (
                               <td key={`${col}-${colIdx}`}>
@@ -548,6 +551,10 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                                 </button>
                               </td>
                             );
+                          }
+                          if (col === 'status') {
+                            const badgeCls = val === 'OK' ? 'verified' : val === 'ERROR' ? 'quarantined' : '';
+                            return <td key={`${col}-${colIdx}`}><span className={`ocr-badge ${badgeCls}`}>{val}</span></td>;
                           }
                           return (
                             <td key={`${col}-${colIdx}`}>
@@ -730,7 +737,7 @@ curl "http://127.0.0.1:4318/api/v1/autocomplete?prefix=model"
           </section>
         )}
       </main>
-      <Footer />
+      <Footer variant="magenta" />
     </div>
   );
 }

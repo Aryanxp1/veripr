@@ -1,10 +1,60 @@
 import React, { useCallback, useRef } from 'react';
 import { useResponsive, useSectionTitleStyle } from '../hooks/useResponsive';
-import iconCase1 from '../assets/icons/icon-usecase-developer.svg';
-import iconCase2a from '../assets/icons/icon-usecase-platform-a.svg';
-import iconCase2b from '../assets/icons/icon-usecase-platform-b.svg';
-import iconCase2c from '../assets/icons/icon-usecase-platform-c.svg';
-import iconCase3 from '../assets/icons/icon-usecase-researcher.svg';
+
+const UseCaseIcon: React.FC<{ index: number }> = ({ index }) => {
+  const boxStyle: React.CSSProperties = {
+    width: 56,
+    height: 56,
+    borderRadius: 12,
+    border: '1px solid rgba(43, 222, 94, 0.28)',
+    background: 'radial-gradient(circle at 30% 25%, rgba(43, 222, 94, 0.18), rgba(13, 17, 23, 0.92))',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 22,
+    position: 'relative',
+    zIndex: 2,
+  };
+
+  if (index === 0) {
+    return (
+      <div style={boxStyle} aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#2BDE5E" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="16 18 22 12 16 6" />
+          <polyline points="8 6 2 12 8 18" />
+          <line x1="14" y1="4" x2="10" y2="20" stroke="#ffffff" />
+        </svg>
+      </div>
+    );
+  }
+  if (index === 1) {
+    return (
+      <div style={boxStyle} aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#2BDE5E" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" stroke="#ffffff" />
+        </svg>
+      </div>
+    );
+  }
+  return (
+    <div
+      style={{
+        ...boxStyle,
+        border: '1px solid rgba(236, 72, 153, 0.36)',
+        background: 'radial-gradient(circle at 30% 25%, rgba(236, 72, 153, 0.2), rgba(13, 17, 23, 0.92))',
+      }}
+      aria-hidden="true"
+    >
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#F472B6" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <line x1="6" y1="3" x2="6" y2="15" />
+        <circle cx="18" cy="6" r="3" stroke="#ffffff" />
+        <circle cx="6" cy="18" r="3" />
+        <path d="M18 9a9 9 0 0 1-9 9" />
+      </svg>
+    </div>
+  );
+};
 
 const UseCasesSection: React.FC = () => {
   const { isMobile, isTablet } = useResponsive();
@@ -30,15 +80,15 @@ const UseCasesSection: React.FC = () => {
   const useCases = [
     {
       title: 'Software Engineers',
-      desc: 'Run local workspace, staged, or commit reviews with verified code quotes, line-accurate diffs, and git-checked safe patches.',
+      desc: 'Run local workspace, staged, or GitHub PR reviews with verbatim code anchors, isolated worktree patch verification, and safe apply.',
     },
     {
       title: 'Enterprise Platform Teams',
-      desc: 'Enforce repository rules in .veripr/rules.json, retain dismissal memory in SQLite, and gate GitHub PR comments behind human sign-off.',
+      desc: 'Enforce repository rules in .veripr/rules.json, retain dismissal memory in SQLite, and gate every GitHub PR comment behind human sign-off.',
     },
     {
       title: 'AI Reliability & Eval Engineers',
-      desc: 'Capture TraceAI OpenTelemetry waterfalls for every LLM step and inspect quarantined hallucinations with Future AGI faithfulness scores.',
+      desc: 'Inspect Future AGI TraceAI waterfalls, query agent history in TrajectDB SQL/ATQL, and branch live counterfactual model or rule experiments.',
     },
   ];
 
@@ -49,13 +99,13 @@ const UseCasesSection: React.FC = () => {
         width: '100%',
         display: 'flex',
         justifyContent: 'center',
-        padding: isMobile ? '60px 20px' : isTablet ? '80px 40px' : '80px 0',
+        padding: isMobile ? '56px 20px' : isTablet ? '72px 40px' : '72px 0',
         overflow: 'hidden',
       }}
     >
-      <div style={{ width: '100%', maxWidth: 1200, display: 'flex', flexDirection: 'column', gap: isMobile ? 32 : 48 }}>
+      <div style={{ width: '100%', maxWidth: 1200, display: 'flex', flexDirection: 'column', gap: isMobile ? 28 : 44 }}>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-          <span style={{ color: '#2BDE5E', fontSize: 16, fontWeight: 500, lineHeight: '22px', letterSpacing: '0.48px' }}>
+          <span style={{ color: '#2BDE5E', fontSize: 14, fontWeight: 600, lineHeight: '20px', letterSpacing: '0.1em' }}>
             USE CASES
           </span>
           <h2
@@ -65,7 +115,7 @@ const UseCasesSection: React.FC = () => {
               fontWeight: 500,
               textAlign: 'center',
               lineHeight: titleStyle.lineHeight,
-              letterSpacing: '0.96px',
+              letterSpacing: '0.6px',
               margin: 0,
             }}
           >
@@ -86,27 +136,13 @@ const UseCasesSection: React.FC = () => {
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                padding: '48px 32px',
+                padding: '40px 28px',
               }}
             >
-              <div style={{ width: 64, height: 64, marginBottom: 24, position: 'relative', zIndex: 2 }}>
-                {i === 0 && (
-                  <img src={iconCase1} alt="" style={{ position: 'absolute', left: 5.33, top: 2, width: 53, height: 58 }} />
-                )}
-                {i === 1 && (
-                  <div style={{ position: 'absolute', left: 0, top: 0, width: 64, height: 64, transform: 'scale(1.1)', transformOrigin: 'center center' }}>
-                    <img src={iconCase2c} alt="" style={{ position: 'absolute', left: -28, top: -5, width: 48, height: 45, zIndex: 2 }} />
-                    <img src={iconCase2a} alt="" style={{ position: 'absolute', left: 4, top: 30, width: 48, height: 44, zIndex: 0 }} />
-                    <img src={iconCase2b} alt="" style={{ position: 'absolute', left: 40, top: -8, width: 48, height: 53, zIndex: 1 }} />
-                  </div>
-                )}
-                {i === 2 && (
-                  <img src={iconCase3} alt="" style={{ position: 'absolute', left: 3.67, top: 3, width: 57, height: 60 }} />
-                )}
-              </div>
+              <UseCaseIcon index={i} />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, position: 'relative', zIndex: 2, textAlign: 'center' }}>
-                <p style={{ color: '#FFFFFF', fontSize: 18, fontWeight: 500, margin: 0 }}>{item.title}</p>
-                <p style={{ color: 'rgba(255,255,255,0.5)', fontSize: 14, lineHeight: '20px', margin: 0 }}>{item.desc}</p>
+                <p style={{ color: '#FFFFFF', fontSize: 18, fontWeight: 600, margin: 0 }}>{item.title}</p>
+                <p style={{ color: 'rgba(255,255,255,0.58)', fontSize: 14, lineHeight: '21px', margin: 0 }}>{item.desc}</p>
               </div>
             </div>
           ))}

@@ -1,17 +1,18 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
+import BrandLogo from './BrandLogo';
 import githubIcon from '../assets/icons/icon-github.svg';
 import { useResponsive } from '../hooks/useResponsive';
 import './Footer.css';
 
-const Footer: React.FC = () => {
+const Footer: React.FC<{ variant?: 'emerald' | 'magenta' }> = ({ variant = 'emerald' }) => {
   const { isMobile } = useResponsive();
   return (
     <footer
       style={{
         width: '100%',
         borderTop: '1px solid rgba(255,255,255,0.12)',
-        padding: isMobile ? '28px 20px' : '48px 32px',
+        padding: isMobile ? '28px 20px' : '42px 32px',
         boxSizing: 'border-box',
       }}
     >
@@ -28,20 +29,15 @@ const Footer: React.FC = () => {
           gap: isMobile ? 16 : 20,
         }}
       >
-        <a
-          href="https://github.com/Aryanxp1/veripr"
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 8, textDecoration: 'none' }}
-        >
-          <img src={githubIcon} alt="" style={{ width: 18, height: 18 }} />
-          <span style={{ color: 'rgba(255,255,255,0.72)', fontSize: 14, fontWeight: 500 }}>VeriPR</span>
-        </a>
-        <span style={{ color: 'rgba(255,255,255,0.42)', fontSize: 13 }}>
-          Zero-Hallucination PR Agent · Future AGI TraceAI &amp; Evals
+        <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}>
+          <BrandLogo variant={variant} size={22} />
+        </Link>
+        <span style={{ color: 'rgba(255,255,255,0.48)', fontSize: 13 }}>
+          Zero-Hallucination PR Agent · Future AGI TraceAI &amp; Evals · TrajectDB
         </span>
         <div className="footer-actions">
           <Link className="footer-action" to="/studio">Studio</Link>
+          <Link className="footer-action" to="/observatory">TrajectDB</Link>
           <Link className="footer-action" to="/docs/quickstart">Docs</Link>
           <a
             className="footer-action"

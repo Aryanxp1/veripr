@@ -32,6 +32,7 @@ const sidebarTree: SidebarGroup[] = [
       { label: 'Hybrid Architecture', slug: 'architecture' },
       { label: '4-Layer Anti-Hallucination Gate', slug: 'anti-hallucination' },
       { label: 'Future AGI TraceAI & Evals', slug: 'future-agi' },
+      { label: 'TrajectDB & Counterfactuals', slug: 'trajectdb' },
       { label: 'CLI Reference', slug: 'cli-reference' },
     ],
   },

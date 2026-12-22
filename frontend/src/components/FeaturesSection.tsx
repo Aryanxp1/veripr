@@ -30,13 +30,13 @@ const features = [
   },
   {
     icon: icon5,
-    title: 'Diff-Proof Fact-Check & Repo Feedback Memory',
-    desc: 'Filters claims contradicted by actual diff additions/removals while protecting security vulnerabilities, and persists human dismissals in SQLite so dismissed noise stays suppressed.',
+    title: 'TrajectDB Trajectory Explorer & Counterfactual Branching',
+    desc: 'Streams OTLP spans & eval scores into TrajectDB for live SQL/ATQL history queries, Merkle-DAG trajectory diffs, and genuine step-level counterfactual re-execution across alternate models or rule sets.',
   },
   {
     icon: icon6,
-    title: 'Team Rules Engine & HITL Patch Gate',
-    desc: 'Routes custom .veripr/rules/*.md guidelines via globs and security sniffing, verifies patches cleanly with git apply --check, and enforces explicit human approval before apply or GitHub PR posting.',
+    title: 'Worktree Sandbox & HITL Patch Gate',
+    desc: 'Routes custom .veripr/rules/*.md guidelines via globs and security sniffing, verifies patches inside an isolated git worktree sandbox, and enforces explicit human approval before apply or GitHub PR posting.',
   },
 ];
 

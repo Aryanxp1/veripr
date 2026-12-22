@@ -91,6 +91,7 @@ export default function NeuralMatrixCanvas({ style, variant = 'emerald' }: Neura
     let dpr = 1;
     let rafId = 0;
     let matrixStartX = 0;
+    let hubX = 0;
     let cols = 0;
     let rows = 0;
     let cells: MatrixCell[] = [];
@@ -110,9 +111,9 @@ export default function NeuralMatrixCanvas({ style, variant = 'emerald' }: Neura
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
 
-      // Right-biased binary matrix region; neural curves connect hubs to its left edge.
-      matrixStartX = width >= 900 ? width * 0.72 : width * 0.56;
-      const hubX = width >= 900 ? width * 0.48 : width * 0.16;
+      // Right-biased binary matrix region; shared hubX connects orbs directly to curve roots without colliding with left copy.
+      matrixStartX = width >= 900 ? width * 0.74 : width * 0.62;
+      hubX = width >= 900 ? width * 0.50 : width * 0.24;
       const endYTop = height * 0.06;
       const endYBottom = height * 0.94;
 
@@ -301,8 +302,7 @@ export default function NeuralMatrixCanvas({ style, variant = 'emerald' }: Neura
         }
       }
 
-      // 5. Three glowing source orbs + incoming binary streams
-      const hubX = width >= 900 ? width * 0.41 : width * 0.16;
+      // 5. Three glowing source orbs anchored at the exact shared hubX root of the Bezier curves
       HUB_CONFIGS.forEach((hub, idx) => {
         const y0 = height * hub.yRatio;
         const pulse = 1 + 0.12 * Math.sin(t * 2.2 + idx * 1.4);

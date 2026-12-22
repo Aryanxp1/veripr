@@ -885,6 +885,35 @@ export default function StudioPage() {
         {/* VIEW 1: REPOSITORIES */}
         {!loading && !repoId && (
           <section>
+            <div className="ocr-summary-block" style={{ marginBottom: 22 }}>
+              <div className="ocr-stat-grid">
+                <div>
+                  <div className="ocr-stat-label">Tracked Repositories</div>
+                  <div className="ocr-stat-value">{repos.length}</div>
+                </div>
+                <div>
+                  <div className="ocr-stat-label">Review Sessions</div>
+                  <div className="ocr-stat-value">{repos.reduce((acc, r) => acc + r.session_count, 0)}</div>
+                </div>
+                <div>
+                  <div className="ocr-stat-label">Verified Findings</div>
+                  <div className="ocr-stat-value accent">{repos.reduce((acc, r) => acc + r.verified_total, 0)}</div>
+                </div>
+                <div>
+                  <div className="ocr-stat-label">Hallucinations Quarantined</div>
+                  <div className="ocr-stat-value danger">{repos.reduce((acc, r) => acc + r.quarantined_total, 0)}</div>
+                </div>
+                <div>
+                  <div className="ocr-stat-label">TrajectDB Layer</div>
+                  <div className="ocr-stat-value" style={{ fontSize: 16, marginTop: 4 }}>
+                    <span className={`ocr-badge ${health?.trajectdb_reachable ? 'verified' : 'warn'}`}>
+                      {health?.trajectdb_reachable ? 'OTLP + SQL Live' : 'SQLite Fallback'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {globalExplorerOpen && (
               <div style={{ marginBottom: 24 }}>
                 <TrajectoryExplorer

@@ -5,14 +5,44 @@ import { useCopyToast } from '../hooks/useCopyToast';
 import CopyToast from './CopyToast';
 import ErrorBoundary from './ErrorBoundary';
 import NeuralMatrixCanvas from './NeuralMatrixCanvas';
-import brandIcon from '../assets/images/icon-veripr-source.svg';
-import npmIcon from '../assets/icons/npm.svg';
-import brewIcon from '../assets/icons/brew.svg';
+import { BrandMarkSvg } from './BrandLogo';
 import appleIcon from '../assets/icons/apple.svg';
 import linuxIcon from '../assets/icons/linux.svg';
 import windowsIcon from '../assets/icons/windows.svg';
 import copyIcon from '../assets/icons/icon-copy.svg';
 import chevronDownIcon from '../assets/icons/icon-chevron-down.svg';
+
+const ChannelIcon: React.FC<{ kind: string; imgSrc?: string; active: boolean }> = ({ kind, imgSrc, active }) => {
+  const opacity = active ? 1 : 0.55;
+  if (imgSrc) {
+    return <img src={imgSrc} alt="" style={{ width: 14, height: 14, flexShrink: 0, opacity }} />;
+  }
+  if (kind === 'pip') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity, flexShrink: 0 }} aria-hidden="true">
+        <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+        <path d="m3.3 7 8.7 5 8.7-5" />
+        <path d="M12 22V12" />
+      </svg>
+    );
+  }
+  if (kind === 'trajectdb') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f472b6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity, flexShrink: 0 }} aria-hidden="true">
+        <line x1="6" y1="3" x2="6" y2="15" />
+        <circle cx="18" cy="6" r="3" />
+        <circle cx="6" cy="18" r="3" />
+        <path d="M18 9a9 9 0 0 1-9 9" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity, flexShrink: 0 }} aria-hidden="true">
+      <polyline points="4 17 10 11 4 5" />
+      <line x1="12" y1="19" x2="20" y2="19" />
+    </svg>
+  );
+};
 
 const TC = {
   brand: '#756BFF',
@@ -128,16 +158,17 @@ interface InstallChannel {
   key: string;
   label: string;
   cmd: string;
-  icons: string[];
+  imgSrc?: string;
   primary: boolean;
 }
 
 const INSTALL_CHANNELS: InstallChannel[] = [
-  { key: 'pip', label: 'pip / uv', cmd: 'pip install -e ".[dev]" && veripr doctor', icons: [npmIcon], primary: true },
-  { key: 'serve', label: 'Studio', cmd: 'veripr serve --host 127.0.0.1 --port 8787', icons: [brewIcon], primary: true },
-  { key: 'macos', label: 'macOS', cmd: 'veripr review --repo . --mode workspace', icons: [appleIcon], primary: false },
-  { key: 'linux', label: 'Linux', cmd: 'veripr review --repo . --pr owner/repo#123', icons: [linuxIcon], primary: false },
-  { key: 'windows', label: 'Windows', cmd: '.\\.venv\\Scripts\\veripr.exe serve', icons: [windowsIcon], primary: false },
+  { key: 'pip', label: 'pip / uv', cmd: 'pip install -e ".[dev,trajectdb]"', primary: true },
+  { key: 'serve', label: 'Studio', cmd: 'veripr serve --port 8787', primary: true },
+  { key: 'trajectdb', label: 'TrajectDB', cmd: 'veripr trajectdb start && veripr trajectdb demo', primary: true },
+  { key: 'macos', label: 'macOS', cmd: 'veripr review --repo . --mode workspace', imgSrc: appleIcon, primary: false },
+  { key: 'linux', label: 'Linux', cmd: 'veripr review --repo . --pr owner/repo#123', imgSrc: linuxIcon, primary: false },
+  { key: 'windows', label: 'Windows', cmd: '.\\.venv\\Scripts\\veripr.exe serve', imgSrc: windowsIcon, primary: false },
 ];
 
 const PRIMARY_CHANNELS = INSTALL_CHANNELS.filter((ch) => ch.primary);
@@ -329,9 +360,7 @@ const HeroSection: React.FC = () => {
                       onClick={() => { setActiveChannelKey(ch.key); setMenuOpen(false); }}
                       className={installControlClass(isActive)}
                     >
-                      {ch.icons.map((icon, i) => (
-                        <img key={i} src={icon} alt="" style={{ width: 14, height: 14, flexShrink: 0, opacity: isActive ? 1 : 0.5 }} />
-                      ))}
+                      <ChannelIcon kind={ch.key} imgSrc={ch.imgSrc} active={isActive} />
                       {ch.label}
                     </button>
                   );
@@ -345,7 +374,7 @@ const HeroSection: React.FC = () => {
                     className={installControlClass(activeIsSecondary)}
                   >
                     {activeIsSecondary && (
-                      <img src={activeChannel.icons[0]} alt="" style={{ width: 14, height: 14, flexShrink: 0, opacity: 1 }} />
+                      <ChannelIcon kind={activeChannel.key} imgSrc={activeChannel.imgSrc} active />
                     )}
                     {activeIsSecondary ? activeChannel.label : 'More'}
                     <img
@@ -394,9 +423,7 @@ const HeroSection: React.FC = () => {
                               whiteSpace: 'nowrap',
                             }}
                           >
-                            {ch.icons.map((icon, i) => (
-                              <img key={i} src={icon} alt="" style={{ width: 14, height: 14, flexShrink: 0, opacity: isActive ? 1 : 0.5 }} />
-                            ))}
+                            <ChannelIcon kind={ch.key} imgSrc={ch.imgSrc} active={isActive} />
                             <span style={{ fontWeight: isActive ? 600 : 500 }}>{ch.label}</span>
                           </button>
                         );
@@ -429,7 +456,7 @@ const HeroSection: React.FC = () => {
             <section className="w-full max-w-[520px]">
               <h2 className="mb-2 flex">
                 <Link to="/studio" className={installControlClass(true)}>
-                  <img src={brandIcon} alt="" className="h-3.5 w-3.5 shrink-0" />
+                  <BrandMarkSvg size={15} />
                   Run Hallucination Eval or Open Live Studio
                 </Link>
               </h2>
@@ -454,6 +481,25 @@ const HeroSection: React.FC = () => {
                   }}
                 >
                   Open Live Studio →
+                </Link>
+                <Link
+                  to="/observatory"
+                  style={{
+                    height: 36,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '0 12px',
+                    borderRadius: 8,
+                    background: 'rgba(236, 72, 153, 0.14)',
+                    border: '1px solid rgba(236, 72, 153, 0.45)',
+                    color: '#F472B6',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  TrajectDB
                 </Link>
               </div>
             </section>

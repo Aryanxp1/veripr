@@ -10,24 +10,20 @@ import FadeInSection from '../components/FadeInSection';
 const FeaturesPage: React.FC = () => {
   return (
     <>
+      <HeroSection />
       <FadeInSection>
-        <HeroSection />
-      </FadeInSection>
-      <FadeInSection delay={80}>
         <HighlightsSection />
       </FadeInSection>
-      <FadeInSection delay={80}>
+      <FadeInSection delay={40}>
         <ProvidersSection />
       </FadeInSection>
-      <FadeInSection delay={80}>
+      <FadeInSection delay={40}>
         <UseCasesSection />
       </FadeInSection>
-      <FadeInSection delay={80}>
+      <FadeInSection delay={40}>
         <FeaturesSection />
       </FadeInSection>
-      <FadeInSection>
-        <Footer />
-      </FadeInSection>
+      <Footer />
     </>
   );
 };
