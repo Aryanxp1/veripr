@@ -185,12 +185,15 @@ def test_viewer_replica_endpoints_compare_and_export(tmp_path: Path) -> None:
 
     client = TestClient(create_app(db_path=db_path))
 
-    # Company portal SPA routes & built Vite/Three.js assets serve cleanly
-    for route in ("/", "/features", "/benchmark", "/docs/quickstart", "/blog", "/studio"):
+    # Company portal SPA routes & built Vite/Three.js assets serve cleanly (including /docs without Swagger collision)
+    for route in ("/", "/features", "/benchmark", "/docs", "/docs/quickstart", "/blog", "/studio"):
         page_res = client.get(route)
         assert page_res.status_code == 200, route
         assert "VeriPR" in page_res.text
         assert "/assets/" in page_res.text
+        assert "SwaggerUIBundle" not in page_res.text
+
+    assert client.get("/api/docs").status_code == 200
 
     html_res = client.get("/")
     asset_paths = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html_res.text)

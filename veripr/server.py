@@ -52,7 +52,7 @@ def _allowed_hosts() -> set[str]:
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
-    app = FastAPI(title="VeriPR Studio", version="0.1.0")
+    app = FastAPI(title="VeriPR Studio", version="0.1.0", docs_url="/api/docs", redoc_url="/api/redoc")
     memory = VeriPRMemoryStore(db_path)
     if _ASSETS_DIR.is_dir():
         app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")

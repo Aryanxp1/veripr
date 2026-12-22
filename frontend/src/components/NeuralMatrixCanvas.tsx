@@ -77,8 +77,8 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
       canvas.style.height = `${height}px`;
 
       // Right-biased binary matrix region; neural curves connect hubs to its left edge.
-      matrixStartX = width >= 900 ? width * 0.70 : width * 0.56;
-      const hubX = width >= 900 ? width * 0.41 : width * 0.16;
+      matrixStartX = width >= 900 ? width * 0.72 : width * 0.56;
+      const hubX = width >= 900 ? width * 0.48 : width * 0.16;
       const endYTop = height * 0.06;
       const endYBottom = height * 0.94;
 

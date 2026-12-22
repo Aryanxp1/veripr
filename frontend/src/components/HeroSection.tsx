@@ -251,6 +251,17 @@ const HeroSection: React.FC = () => {
 
         <div
           style={{
+            position: 'absolute',
+            inset: 0,
+            background: twoCol
+              ? 'linear-gradient(90deg, rgba(0,0,0,0.68) 0%, rgba(0,0,0,0.34) 44%, rgba(0,0,0,0) 64%)'
+              : 'none',
+            zIndex: 1,
+            pointerEvents: 'none',
+          }}
+        />
+        <div
+          style={{
             position: 'relative',
             zIndex: 2,
             display: 'flex',

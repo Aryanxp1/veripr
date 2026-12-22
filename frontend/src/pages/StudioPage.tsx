@@ -342,23 +342,33 @@ export default function StudioPage() {
 
   async function handleHitlDecision(findingId: string, decision: 'approved' | 'rejected') {
     if (!run) return;
+    setErrorMsg('');
     const reason = decision === 'rejected'
       ? (window.prompt('Optional note saved to repo memory:') ?? 'Dismissed by reviewer')
       : 'Approved by reviewer';
-    const updated = await apiJson<ReviewRun>(`/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/decision`, {
-      method: 'POST',
-      body: JSON.stringify({ decision, reason }),
-    });
-    setRun(updated);
+    try {
+      const updated = await apiJson<ReviewRun>(`/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, reason }),
+      });
+      setRun(updated);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save reviewer decision');
+    }
   }
 
   async function handleApplyPatch(findingId: string) {
     if (!run) return;
-    const res = await apiJson<{ ok: boolean; message: string; run: ReviewRun }>(`/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/apply`, {
-      method: 'POST',
-    });
-    window.alert(res.message || 'Patch applied.');
-    setRun(res.run);
+    setErrorMsg('');
+    try {
+      const res = await apiJson<{ ok: boolean; message: string; run: ReviewRun }>(`/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/apply`, {
+        method: 'POST',
+      });
+      window.alert(res.message || 'Patch applied.');
+      setRun(res.run);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Patch apply failed');
+    }
   }
 
   async function handlePostGithub() {
@@ -564,7 +574,7 @@ export default function StudioPage() {
         {launcherOpen && (
           <section className="ocr-launcher" aria-label="Launch Grounded Review">
             <div className="ocr-launcher-grid">
-              <div className="ocr-field" style={{ gridColumn: 'span 2' }}>
+              <div className="ocr-field ocr-field-wide">
                 <label>Repository Path or GitHub URL / PR</label>
                 <input
                   value={repoInput}

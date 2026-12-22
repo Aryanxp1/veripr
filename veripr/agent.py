@@ -13,7 +13,7 @@ from openai import OpenAI, RateLimitError
 
 from .anchor import anchor_or_relocate, build_unified_patch, validate_patch_with_git
 from .diff_parser import load_git_diff
-from .evaluation import evaluate_finding
+from .evaluation import _select_eval_engine, evaluate_finding
 from .github_bridge import fetch_github_pr_diff, resolve_target_input
 from .memory import VeriPRMemoryStore
 from .models import AnchorResult, DiffFile, Finding, ReviewMetrics, ReviewRun
@@ -67,15 +67,23 @@ class OpenAIChatBackend:
             kwargs["tool_choice"] = "auto"
         try:
             return self._client.chat.completions.create(**kwargs)
-        except RateLimitError:
+        except RateLimitError as first_err:
             time.sleep(1.5)
             try:
                 return self._client.chat.completions.create(**kwargs)
-            except RateLimitError:
+            except RateLimitError as retry_err:
                 if model.endswith(":free") and model != "openrouter/free":
-                    kwargs["model"] = "openrouter/free"
-                    return self._client.chat.completions.create(**kwargs)
-                raise
+                    try:
+                        kwargs["model"] = "openrouter/free"
+                        return self._client.chat.completions.create(**kwargs)
+                    except RateLimitError as fallback_err:
+                        retry_err = fallback_err
+                msg = str(retry_err or first_err)
+                short_msg = msg.split(" 'metadata':", 1)[0].strip()
+                raise RuntimeError(
+                    f"LLM provider rate limit (429) for model '{model}': {short_msg}. "
+                    "Switch VERIPR_MODEL / VERIPR_BASE_URL / VERIPR_API_KEY in .env or add provider credits."
+                ) from retry_err
 
 
 _SYSTEM_PROMPT = """You are VeriPR, an enterprise code-review agent designed to avoid hallucinations.
@@ -255,7 +263,7 @@ class VeriPRAgent:
                         f"### Changed Files\n{file_overview}\n\n"
                         f"### Matched Team Rules\n" + "\n\n".join(rule_prompt_blocks) + "\n\n"
                         f"### Repository Memory (Recent Human Feedback)\n{memory_block}\n\n"
-                        f"You have {self.max_rounds} tool-calling rounds. Batch `inspect_diff_hunks` calls across files early, submit confirmed bugs via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` as soon as your inspection is complete."
+                        f"You have {self.max_rounds} tool-calling rounds. In round 1, batch `inspect_diff_hunks` calls for ALL listed changed files together in parallel, submit any confirmed issues via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` as soon as done (aim for 2-4 rounds total)."
                     ),
                 },
             ]
@@ -497,7 +505,11 @@ class VeriPRAgent:
 
         flush_telemetry()
         spans = get_recorder().spans_for_trace(trace_id)
-        eval_engine = verified_list[0].eval_verdict.engine if verified_list else "local"
+        eval_engine = (
+            verified_list[0].eval_verdict.engine
+            if verified_list
+            else (candidates[0].eval_verdict.engine if candidates else _select_eval_engine()[0])
+        )
         run = ReviewRun(
             run_id=run_id,
             repo_path=str(repo_dir),
