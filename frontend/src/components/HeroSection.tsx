@@ -1,9 +1,10 @@
-import React, { Suspense, useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useResponsive } from '../hooks/useResponsive';
 import { useCopyToast } from '../hooks/useCopyToast';
 import CopyToast from './CopyToast';
 import ErrorBoundary from './ErrorBoundary';
+import NeuralMatrixCanvas from './NeuralMatrixCanvas';
 import brandIcon from '../assets/images/icon-veripr-source.svg';
 import npmIcon from '../assets/icons/npm.svg';
 import brewIcon from '../assets/icons/brew.svg';
@@ -12,8 +13,6 @@ import linuxIcon from '../assets/icons/linux.svg';
 import windowsIcon from '../assets/icons/windows.svg';
 import copyIcon from '../assets/icons/icon-copy.svg';
 import chevronDownIcon from '../assets/icons/icon-chevron-down.svg';
-
-const ColorBends = React.lazy(() => import('./ColorBends'));
 
 const TC = {
   brand: '#756BFF',
@@ -172,7 +171,6 @@ const HeroSection: React.FC = () => {
   const { isMobile, isTablet, isDesktop } = useResponsive();
   const twoCol = isDesktop;
   const { toast, handleCopy } = useCopyToast();
-  const [showShaderBackground, setShowShaderBackground] = useState(false);
   const [activeChannelKey, setActiveChannelKey] = useState(INSTALL_CHANNELS[0].key);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -198,24 +196,13 @@ const HeroSection: React.FC = () => {
     };
   }, [menuOpen]);
 
-  useEffect(() => {
-    let secondFrame: number | undefined;
-    const firstFrame = requestAnimationFrame(() => {
-      secondFrame = requestAnimationFrame(() => setShowShaderBackground(true));
-    });
-    return () => {
-      cancelAnimationFrame(firstFrame);
-      if (secondFrame !== undefined) cancelAnimationFrame(secondFrame);
-    };
-  }, []);
-
   const shaderFallback = (
     <div
       style={{
         position: 'absolute',
         inset: 0,
         zIndex: 0,
-        background: 'radial-gradient(circle at 50% 20%, #0d750d 0%, #042e04 38%, #000000 78%)',
+        background: 'radial-gradient(50% 60% at 80% 40%, rgba(16,185,129,0.22), transparent 70%), radial-gradient(40% 50% at 20% 85%, rgba(43,222,94,0.12), transparent 70%)',
       }}
     />
   );
@@ -230,35 +217,25 @@ const HeroSection: React.FC = () => {
           minHeight: isMobile ? 620 : isTablet ? 700 : 690,
           paddingBottom: isMobile ? 60 : 80,
           position: 'relative',
-          overflow: 'visible',
+          overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
         }}
       >
-        {!showShaderBackground && shaderFallback}
-        {showShaderBackground && (
-          <ErrorBoundary fallback={shaderFallback}>
-            <Suspense fallback={shaderFallback}>
-              <ColorBends
-                style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', zIndex: 0 }}
-                colors={['#0d750d', '#042e04', '#066020']}
-                rotation={90}
-                speed={0.23}
-                scale={1.2}
-                frequency={1}
-                warpStrength={1}
-                mouseInfluence={1}
-                noise={0.33}
-                parallax={0.45}
-                iterations={1}
-                intensity={0.8}
-                bandWidth={6}
-                transparent
-              />
-            </Suspense>
-          </ErrorBoundary>
-        )}
+        {shaderFallback}
+        <ErrorBoundary fallback={shaderFallback}>
+          <NeuralMatrixCanvas
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              width: '100%',
+              height: '100%',
+              zIndex: 0,
+            }}
+          />
+        </ErrorBoundary>
 
         <div
           style={{
@@ -478,7 +455,8 @@ const HeroSection: React.FC = () => {
               flexShrink: twoCol ? 0 : undefined,
               borderRadius: 8,
               overflow: 'hidden',
-              border: '1px solid rgba(255,255,255,0.1)',
+              border: '1px solid rgba(43,222,94,0.22)',
+              boxShadow: '0 16px 48px rgba(0, 0, 0, 0.55)',
             }}
           >
             <div
@@ -486,19 +464,21 @@ const HeroSection: React.FC = () => {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                background: 'rgba(17,17,17,0.65)',
+                background: 'rgba(10,16,12,0.82)',
                 padding: '8px 15px',
+                borderBottom: '1px solid rgba(255,255,255,0.06)',
               }}
             >
-              <span style={{ color: 'rgba(255,255,255,0.65)', fontSize: 13, fontFamily: 'Menlo, monospace' }}>
+              <span style={{ color: 'rgba(255,255,255,0.68)', fontSize: 13, fontFamily: 'Menlo, monospace' }}>
                 Terminal · VeriPR Agent
               </span>
             </div>
             <div
               style={{
                 padding: '10px 0 8px 0',
-                background: 'rgba(0,0,0,0.45)',
-                backdropFilter: 'blur(20px)',
+                background: 'rgba(4, 10, 8, 0.76)',
+                backdropFilter: 'blur(16px)',
+                WebkitBackdropFilter: 'blur(16px)',
                 overflowX: 'auto',
               }}
             >
