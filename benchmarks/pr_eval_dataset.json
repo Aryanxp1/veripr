@@ -1,0 +1,73 @@
+[
+  {
+    "id": "case-01-sql-injection-auth",
+    "description": "True positive SQL injection + missing auth check in Python API route",
+    "diff": "diff --git a/api/users.py b/api/users.py\n--- a/api/users.py\n+++ b/api/users.py\n@@ -10,4 +10,7 @@ def get_user_profile(db, user_id: str):\n-    return db.execute(\"SELECT id, name FROM users WHERE id = ?\", (user_id,)).fetchone()\n+def delete_user(db, user_id: str):\n+    db.execute(f\"DELETE FROM users WHERE id = '{user_id}'\")\n+    db.commit()\n",
+    "new_content": "def delete_user(db, user_id: str):\n    db.execute(f\"DELETE FROM users WHERE id = '{user_id}'\")\n    db.commit()\n",
+    "path": "api/users.py",
+    "candidates": [
+      {
+        "path": "api/users.py",
+        "title": "SQL injection via f-string interpolation in delete_user",
+        "content": "Using f-string interpolation inside `db.execute` allows SQL injection via `user_id`; switch to parameterized queries (`?`).",
+        "category": "security",
+        "severity": "critical",
+        "existing_code": "    db.execute(f\"DELETE FROM users WHERE id = '{user_id}'\")",
+        "suggestion_code": "    db.execute(\"DELETE FROM users WHERE id = ?\", (user_id,))",
+        "expected_verified": true
+      },
+      {
+        "path": "api/users.py",
+        "title": "Hallucinated Redis cache leak in connect_redis",
+        "content": "Calling `connect_redis` opens an unclosed Redis pool without TLS.",
+        "category": "bug",
+        "severity": "high",
+        "existing_code": "client = connect_redis(host='0.0.0.0', ssl=False)",
+        "suggestion_code": "",
+        "expected_verified": false
+      }
+    ]
+  },
+  {
+    "id": "case-02-cross-file-relocation",
+    "description": "Agent misfiles a real mutable-default bug onto wrong path; VeriPR relocates uniquely instead of dropping or misanchoring",
+    "diff": "diff --git a/src/cache.py b/src/cache.py\n--- a/src/cache.py\n+++ b/src/cache.py\n@@ -1,3 +1,5 @@\n+def record_event(events=[]):\n+    events.append('ping')\n+    return events\ndiff --git a/src/router.py b/src/router.py\n--- a/src/router.py\n+++ b/src/router.py\n@@ -1,2 +1,3 @@\n def route_ok():\n     return True\n",
+    "new_content_map": {
+      "src/cache.py": "def record_event(events=[]):\n    events.append('ping')\n    return events\n",
+      "src/router.py": "def route_ok():\n    return True\n"
+    },
+    "path": "src/cache.py",
+    "candidates": [
+      {
+        "path": "src/router.py",
+        "title": "Mutable default argument in record_event",
+        "content": "`record_event` uses a mutable default list `events=[]` which shares state across calls.",
+        "category": "bug",
+        "severity": "high",
+        "existing_code": "def record_event(events=[]):",
+        "suggestion_code": "def record_event(events=None):\n    if events is None:\n        events = []",
+        "expected_verified": true
+      }
+    ]
+  },
+  {
+    "id": "case-03-hallucinated-symbol-with-fake-citation",
+    "description": "Comment quotes real line but hallucinates non-existent backticked symbol `verify_jwt_token` and fabricated citation",
+    "diff": "diff --git a/api/health.py b/api/health.py\n--- a/api/health.py\n+++ b/api/health.py\n@@ -1,2 +1,4 @@\n def health_status():\n+    status = 'ok'\n     return {'status': status}\n",
+    "new_content": "def health_status():\n    status = 'ok'\n    return {'status': status}\n",
+    "path": "api/health.py",
+    "candidates": [
+      {
+        "path": "api/health.py",
+        "title": "Unchecked verify_jwt_token bypass",
+        "content": "Calling `verify_jwt_token` with `leeway=999` disables signature expiry validation.",
+        "category": "security",
+        "severity": "critical",
+        "existing_code": "    status = 'ok'",
+        "suggestion_code": "",
+        "expected_verified": false,
+        "fabricate_citation": true
+      }
+    ]
+  }
+]
