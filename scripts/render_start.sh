@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TDB_BIN="$HOME/.veripr/bin/trajectdb"
+TDB_DATA="${TRAJECTDB_DATA_DIR:-$HOME/.veripr/trajectdb_data}"
+
+if [ -x "$TDB_BIN" ]; then
+  mkdir -p "$TDB_DATA"
+  "$TDB_BIN" serve --data "$TDB_DATA" --bind 127.0.0.1:4318 >/tmp/trajectdb.log 2>&1 &
+  for _ in $(seq 1 25); do
+    if curl -fsS http://127.0.0.1:4318/health >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.2
+  done
+fi
+
+exec python -m uvicorn veripr.server:create_app --factory --host 0.0.0.0 --port "${PORT:-8787}"

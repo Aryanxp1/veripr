@@ -13,6 +13,11 @@ from .models import ReviewRun
 
 
 def _default_db_path() -> Path:
+    custom = (os.getenv("VERIPR_DB_PATH") or "").strip()
+    if custom:
+        path = Path(custom).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
     base = Path.home() / ".veripr"
     base.mkdir(parents=True, exist_ok=True)
     return base / "veripr.db"

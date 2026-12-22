@@ -75,7 +75,22 @@ class CounterfactualDemoRequest(BaseModel):
 
 def _allowed_hosts() -> set[str]:
     raw = os.getenv("VERIPR_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver")
-    return {h.strip().lower() for h in raw.split(",") if h.strip()}
+    allowed = {h.strip().lower() for h in raw.split(",") if h.strip()}
+    render_host = (os.getenv("RENDER_EXTERNAL_HOSTNAME") or "").strip().lower()
+    if render_host:
+        allowed.add(render_host)
+    return allowed
+
+
+def _is_allowed_host(host_header: str) -> bool:
+    if not host_header:
+        return True
+    allowed = _allowed_hosts()
+    if "*" in allowed or host_header in allowed:
+        return True
+    if (os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_HOSTNAME")) and host_header.endswith(".onrender.com"):
+        return True
+    return False
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
@@ -89,7 +104,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.middleware("http")
     async def host_and_security_headers(request: Request, call_next):
         host_header = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
-        if host_header and host_header not in _allowed_hosts():
+        if not _is_allowed_host(host_header):
             return JSONResponse({"detail": f"Forbidden Host header: {host_header}"}, status_code=403)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"

@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: veripr
+    runtime: python
+    plan: free
+    buildCommand: bash scripts/render_build.sh
+    startCommand: bash scripts/render_start.sh
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: NODE_VERSION
+        value: 20.18.1
+      - key: VERIPR_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
+      - key: VERIPR_MODEL
+        value: gemini-3.5-flash-lite
+      - key: FI_PROJECT_NAME
+        value: veripr-hackathon
+      - key: TRAJECTDB_URL
+        value: http://127.0.0.1:4318
+      - key: TRAJECTDB_OTLP_ENDPOINT
+        value: http://127.0.0.1:4318/v1/traces
+      - key: TRAJECTDB_OTLP_ENABLED
+        value: "1"
+      - key: VERIPR_API_KEY
+        sync: false
+      - key: VERIPR_FALLBACK_BASE_URL
+        value: https://openrouter.ai/api/v1
+      - key: VERIPR_FALLBACK_MODEL
+        value: nvidia/nemotron-3.5-lightning:free
+      - key: VERIPR_FALLBACK_API_KEY
+        sync: false
+      - key: FI_API_KEY
+        sync: false
+      - key: FI_SECRET_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
