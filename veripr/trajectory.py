@@ -6,7 +6,9 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1090,54 +1092,117 @@ class VeriPRTrajectLayer:
         log_path = Path.home() / ".veripr" / "trajectdb.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
 
+        host, port_s = bind.rsplit(":", 1) if ":" in bind else ("127.0.0.1", "4318")
+        public_port = int(port_s)
+        engine_port = public_port + 1
+        engine_bind = f"{host}:{engine_port}"
+
         creationflags = 0
         if os.name == "nt":
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
 
         with log_path.open("ab") as lf:
-            proc = subprocess.Popen(
-                [str(bin_path), "serve", "--data", str(data_dir), "--bind", bind],
+            engine_proc = subprocess.Popen(
+                [str(bin_path), "serve", "--data", str(data_dir), "--bind", engine_bind],
                 stdout=lf,
                 stderr=lf,
                 creationflags=creationflags,
                 start_new_session=(os.name != "nt"),
             )
-        _pid_file_path().write_text(str(proc.pid), encoding="utf-8")
 
+        # Wait briefly for internal Rust engine health before opening the VeriPR-styled Observatory gateway
         deadline = time.monotonic() + 8.0
+        engine_ready = False
         while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://{engine_bind}/health", timeout=0.5) as resp:
+                    if 200 <= int(resp.status) < 300:
+                        engine_ready = True
+                        break
+            except Exception:
+                pass
+            if engine_proc.poll() is not None:
+                return {
+                    "ok": False,
+                    "error": f"trajectdb exited early with code {engine_proc.returncode}; check {log_path}",
+                    "status": self.status(),
+                }
+            time.sleep(0.15)
+
+        if not engine_ready:
+            return {"ok": False, "error": f"Timed out waiting for TrajectDB engine on {engine_bind}", "status": self.status()}
+
+        with log_path.open("ab") as lf:
+            proxy_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "veripr.observatory_proxy",
+                    "--host",
+                    host,
+                    "--port",
+                    str(public_port),
+                    "--upstream",
+                    f"http://{engine_bind}",
+                ],
+                stdout=lf,
+                stderr=lf,
+                creationflags=creationflags,
+                start_new_session=(os.name != "nt"),
+            )
+
+        _pid_file_path().write_text(
+            json.dumps({"engine_pid": engine_proc.pid, "proxy_pid": proxy_proc.pid}),
+            encoding="utf-8",
+        )
+
+        proxy_deadline = time.monotonic() + 8.0
+        while time.monotonic() < proxy_deadline:
             cur = self.status()
             if cur["reachable"]:
                 refresh_trajectdb_exporter()
-                return {"ok": True, "already_running": False, "pid": proc.pid, "status": cur}
-            if proc.poll() is not None:
                 return {
-                    "ok": False,
-                    "error": f"trajectdb exited early with code {proc.returncode}; check {log_path}",
-                    "status": self.status(),
+                    "ok": True,
+                    "already_running": False,
+                    "pid": proxy_proc.pid,
+                    "engine_pid": engine_proc.pid,
+                    "status": cur,
                 }
+            if proxy_proc.poll() is not None:
+                break
             time.sleep(0.2)
-        return {"ok": False, "error": f"Timed out waiting for TrajectDB on {bind}", "status": self.status()}
+        return {"ok": False, "error": f"Timed out waiting for TrajectDB Observatory gateway on {bind}", "status": self.status()}
 
     def stop_server(self) -> dict[str, Any]:
         pid_file = _pid_file_path()
         if not pid_file.is_file():
             return {"ok": True, "stopped": False, "message": "No managed TrajectDB PID file found."}
+        raw = pid_file.read_text(encoding="utf-8").strip()
+        pids: list[int] = []
         try:
-            pid = int(pid_file.read_text(encoding="utf-8").strip())
-        except ValueError:
-            pid_file.unlink(missing_ok=True)
-            return {"ok": True, "stopped": False, "message": "Removed corrupt TrajectDB PID file."}
-        try:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, check=False)
-            else:
-                os.kill(pid, 15)
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                for k in ("proxy_pid", "engine_pid", "pid"):
+                    if isinstance(data.get(k), int):
+                        pids.append(int(data[k]))
+            elif isinstance(data, int):
+                pids.append(int(data))
         except Exception:
-            pass
+            try:
+                pids.append(int(raw))
+            except ValueError:
+                pass
+        for pid in pids:
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, check=False)
+                else:
+                    os.kill(pid, 15)
+            except Exception:
+                pass
         pid_file.unlink(missing_ok=True)
         refresh_trajectdb_exporter()
-        return {"ok": True, "stopped": True, "pid": pid}
+        return {"ok": True, "stopped": bool(pids), "pids": pids}
 
 
 def ensure_counterfactual_demo_repo(base_dir: Path | None = None) -> Path:

@@ -30,15 +30,49 @@ function cubicPoint(p0: number, p1: number, p2: number, p3: number, t: number): 
 
 interface NeuralMatrixCanvasProps {
   style?: React.CSSProperties;
+  variant?: 'emerald' | 'magenta';
 }
 
-const HUB_CONFIGS = [
-  { yRatio: 0.23, prefix: '010010', core: '#d1fae5', glow: '#10b981', line: 'rgba(16, 185, 129,' },
-  { yRatio: 0.50, prefix: '1010010', core: '#ecfdf5', glow: '#2BDE5E', line: 'rgba(43, 222, 94,' },
-  { yRatio: 0.77, prefix: '0101001', core: '#dcfce7', glow: '#34d399', line: 'rgba(52, 211, 153,' },
-];
+const THEME_PALETTES = {
+  emerald: {
+    grid: 'rgba(43, 222, 94, 0.045)',
+    glowInner: 'rgba(16, 185, 129, 0.20)',
+    glowOuter: 'rgba(6, 78, 59, 0.14)',
+    bitBright: 'rgba(134, 239, 172,',
+    bitDim: 'rgba(43, 222, 94,',
+    port: 'rgba(134, 239, 172, 0.35)',
+    photonPrimary: 'rgba(220, 252, 231,',
+    photonSecondary: 'rgba(74, 222, 128,',
+    bloomOuter: 'rgba(16, 185, 129, 0.28)',
+    label: 'rgba(134, 239, 172, 0.72)',
+    hubs: [
+      { yRatio: 0.23, prefix: '010010', core: '#d1fae5', glow: '#10b981', line: 'rgba(16, 185, 129,' },
+      { yRatio: 0.50, prefix: '1010010', core: '#ecfdf5', glow: '#2BDE5E', line: 'rgba(43, 222, 94,' },
+      { yRatio: 0.77, prefix: '0101001', core: '#dcfce7', glow: '#34d399', line: 'rgba(52, 211, 153,' },
+    ],
+  },
+  magenta: {
+    grid: 'rgba(236, 72, 153, 0.045)',
+    glowInner: 'rgba(217, 70, 239, 0.22)',
+    glowOuter: 'rgba(112, 26, 117, 0.15)',
+    bitBright: 'rgba(249, 168, 212,',
+    bitDim: 'rgba(236, 72, 153,',
+    port: 'rgba(244, 114, 182, 0.38)',
+    photonPrimary: 'rgba(253, 242, 248,',
+    photonSecondary: 'rgba(217, 70, 239,',
+    bloomOuter: 'rgba(217, 70, 239, 0.30)',
+    label: 'rgba(249, 168, 212, 0.78)',
+    hubs: [
+      { yRatio: 0.23, prefix: '010010', core: '#fae8ff', glow: '#a855f7', line: 'rgba(168, 85, 247,' },
+      { yRatio: 0.50, prefix: '1010010', core: '#fdf2f8', glow: '#ec4899', line: 'rgba(236, 72, 153,' },
+      { yRatio: 0.77, prefix: '0101001', core: '#ffe4e6', glow: '#f43f5e', line: 'rgba(244, 63, 94,' },
+    ],
+  },
+} as const;
 
-export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
+export default function NeuralMatrixCanvas({ style, variant = 'emerald' }: NeuralMatrixCanvasProps) {
+  const palette = THEME_PALETTES[variant];
+  const HUB_CONFIGS = palette.hubs;
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -152,8 +186,8 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      // 1. Subtle architectural green grid across the hero backdrop
-      ctx.strokeStyle = 'rgba(43, 222, 94, 0.045)';
+      // 1. Subtle architectural tinted grid across the hero backdrop
+      ctx.strokeStyle = palette.grid;
       ctx.lineWidth = 1;
       const gridSize = 48;
       ctx.beginPath();
@@ -167,7 +201,7 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
       }
       ctx.stroke();
 
-      // 2. Ambient emerald atmospheric glows matching dark matrix aesthetic
+      // 2. Ambient atmospheric glow matching dark matrix aesthetic
       const rightGlow = ctx.createRadialGradient(
         width * 0.82,
         height * 0.46,
@@ -176,8 +210,8 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
         height * 0.46,
         width * 0.55
       );
-      rightGlow.addColorStop(0, 'rgba(16, 185, 129, 0.20)');
-      rightGlow.addColorStop(0.55, 'rgba(6, 78, 59, 0.14)');
+      rightGlow.addColorStop(0, palette.glowInner);
+      rightGlow.addColorStop(0.55, palette.glowOuter);
       rightGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = rightGlow;
       ctx.fillRect(0, 0, width, height);
@@ -203,9 +237,9 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
           const alpha = (0.06 + Math.pow(wave, 2.2) * 0.44) * vertFade * (0.35 + 0.65 * colFade);
 
           if (cell.tint > 0.84 && wave > 0.78) {
-            ctx.fillStyle = `rgba(134, 239, 172, ${Math.min(0.85, alpha * 1.45).toFixed(3)})`;
+            ctx.fillStyle = `${palette.bitBright} ${Math.min(0.85, alpha * 1.45).toFixed(3)})`;
           } else {
-            ctx.fillStyle = `rgba(43, 222, 94, ${alpha.toFixed(3)})`;
+            ctx.fillStyle = `${palette.bitDim} ${alpha.toFixed(3)})`;
           }
           ctx.fillText(cell.bit, x, y);
         }
@@ -232,7 +266,7 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
         ctx.stroke();
 
         // Crisp port node where the synapse meets the binary matrix
-        ctx.fillStyle = 'rgba(134, 239, 172, 0.35)';
+        ctx.fillStyle = palette.port;
         ctx.fillRect(cv.x1 - 1, cv.y1 - 1, 2.2, 2.2);
 
         // Travelling light particle #1
@@ -245,7 +279,7 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
           ctx.save();
           ctx.shadowColor = hub.glow;
           ctx.shadowBlur = 8;
-          ctx.fillStyle = `rgba(220, 252, 231, ${pAlpha1.toFixed(3)})`;
+          ctx.fillStyle = `${palette.photonPrimary} ${pAlpha1.toFixed(3)})`;
           ctx.beginPath();
           ctx.arc(px1, py1, 1.55, 0, Math.PI * 2);
           ctx.fill();
@@ -259,7 +293,7 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
           const py2 = cubicPoint(cv.y0, cv.cy1, cv.cy2, cv.y1, pt2);
           const pAlpha2 = Math.sin(pt2 * Math.PI) * 0.65;
           if (pAlpha2 > 0.04) {
-            ctx.fillStyle = `rgba(74, 222, 128, ${pAlpha2.toFixed(3)})`;
+            ctx.fillStyle = `${palette.photonSecondary} ${pAlpha2.toFixed(3)})`;
             ctx.beginPath();
             ctx.arc(px2, py2, 1.2, 0, Math.PI * 2);
             ctx.fill();
@@ -267,7 +301,7 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
         }
       }
 
-      // 5. Three glowing green source orbs + incoming binary streams
+      // 5. Three glowing source orbs + incoming binary streams
       const hubX = width >= 900 ? width * 0.41 : width * 0.16;
       HUB_CONFIGS.forEach((hub, idx) => {
         const y0 = height * hub.yRatio;
@@ -277,7 +311,7 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
         const bloom = ctx.createRadialGradient(hubX, y0, 1, hubX, y0, radius);
         bloom.addColorStop(0, hub.core);
         bloom.addColorStop(0.24, hub.glow);
-        bloom.addColorStop(0.58, 'rgba(16, 185, 129, 0.28)');
+        bloom.addColorStop(0.58, palette.bloomOuter);
         bloom.addColorStop(1, 'rgba(0, 0, 0, 0)');
         ctx.fillStyle = bloom;
         ctx.beginPath();
@@ -293,7 +327,7 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
         // Streaming binary badge text beside hub (desktop width)
         if (width >= 900) {
           ctx.font = '600 11px "JetBrains Mono", Menlo, monospace';
-          ctx.fillStyle = 'rgba(134, 239, 172, 0.72)';
+          ctx.fillStyle = palette.label;
           ctx.fillText(hub.prefix, Math.max(8, hubX - 66), y0 + 1);
         }
       });
@@ -309,7 +343,7 @@ export default function NeuralMatrixCanvas({ style }: NeuralMatrixCanvasProps) {
       if (rafId) cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
     };
-  }, []);
+  }, [variant]);
 
   return (
     <canvas

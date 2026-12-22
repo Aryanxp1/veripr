@@ -9,6 +9,7 @@ const BenchmarkPage = React.lazy(() => import('./pages/BenchmarkPage'));
 const DocsPage = React.lazy(() => import('./pages/DocsPage'));
 const BlogPage = React.lazy(() => import('./pages/BlogPage'));
 const StudioPage = React.lazy(() => import('./pages/StudioPage'));
+const ObservatoryPage = React.lazy(() => import('./pages/ObservatoryPage'));
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -19,6 +20,8 @@ function ScrollToTop() {
 }
 
 export default function App() {
+  const isStandaloneObservatory = typeof window !== 'undefined' && window.location.port === '4318';
+
   return (
     <BrowserRouter>
       <ScrollToTop />
@@ -34,7 +37,9 @@ export default function App() {
       >
         <Suspense fallback={<div style={{ minHeight: '100vh', background: '#000000' }} />}>
           <Routes>
-            <Route path="/" element={<LandingPage><FeaturesPage /></LandingPage>} />
+            <Route path="/" element={isStandaloneObservatory ? <ObservatoryPage standalonePort4318 /> : <LandingPage><FeaturesPage /></LandingPage>} />
+            <Route path="/ui" element={<ObservatoryPage standalonePort4318={isStandaloneObservatory} />} />
+            <Route path="/observatory" element={<ObservatoryPage standalonePort4318={isStandaloneObservatory} />} />
             <Route path="/features" element={<LandingPage><FeaturesPage /></LandingPage>} />
             <Route path="/benchmark/:editionId?" element={<LandingPage><BenchmarkPage /></LandingPage>} />
             <Route path="/quickstart" element={<Navigate to="/docs/quickstart" replace />} />
@@ -46,7 +51,7 @@ export default function App() {
             <Route path="/studio/r/:repoId" element={<StudioPage />} />
             <Route path="/studio/r/:repoId/compare" element={<StudioPage />} />
             <Route path="/studio/r/:repoId/:runId" element={<StudioPage />} />
-            <Route path="*" element={<LandingPage><NotFoundPage /></LandingPage>} />
+            <Route path="*" element={isStandaloneObservatory ? <ObservatoryPage standalonePort4318 /> : <LandingPage><NotFoundPage /></LandingPage>} />
           </Routes>
         </Suspense>
       </ErrorBoundary>

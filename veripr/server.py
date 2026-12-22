@@ -20,9 +20,10 @@ from .diff_parser import load_git_diff
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment, resolve_target_input
 from .memory import VeriPRMemoryStore
 from .models import ReviewRun
+from .observatory_proxy import forward_trajectdb_request
 from .reporting import build_compare_payload, render_export_html
 from .sandbox import verify_patch_in_sandbox
-from .trajectory import VeriPRTrajectLayer, preset_sql_queries, run_counterfactual_demo
+from .trajectory import VeriPRTrajectLayer, default_trajectdb_url, preset_sql_queries, run_counterfactual_demo
 
 _WEB_DIR = Path(__file__).resolve().parent / "web"
 _ASSETS_DIR = _WEB_DIR / "assets"
@@ -475,6 +476,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if not ok:
             raise HTTPException(status_code=409, detail=msg)
         return {"ok": True, "message": msg}
+
+    @app.api_route("/api/v1/{subpath:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+    async def proxy_trajectdb_v1(subpath: str, request: Request):
+        return await forward_trajectdb_request(request, default_trajectdb_url(), f"/api/v1/{subpath}")
 
     @app.get("/{full_path:path}", response_class=HTMLResponse)
     def spa_fallback(full_path: str) -> str:

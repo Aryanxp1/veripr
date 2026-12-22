@@ -41,6 +41,9 @@ Git Diff / GitHub URL / GitHub PR
 ### TrajectDB Trajectory Explorer, Live SQL/ATQL & Counterfactual Branching
 ![VeriPR Trajectory Explorer and Counterfactual Branching](docs/screenshots/studio-trajectory-explorer.png)
 
+### TrajectDB Observatory (Inverted Crimson-Magenta VeriPR Theme at `:4318` & `/observatory`)
+![TrajectDB Observatory UI](docs/screenshots/trajectdb-observatory-4318.png)
+
 ### Evidence Ledger & OpenTelemetry / TraceAI Span Waterfall
 ![VeriPR Evidence Ledger and Trace Waterfall](docs/screenshots/studio-trace-waterfall.png)
 

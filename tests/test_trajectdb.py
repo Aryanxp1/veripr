@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from veripr.agent import VeriPRAgent
 from veripr.memory import VeriPRMemoryStore
+from veripr.observatory_proxy import create_observatory_proxy_app
 from veripr.server import create_app
 from veripr.telemetry import init_telemetry, refresh_trajectdb_exporter
 from veripr.trajectory import (
@@ -223,8 +224,16 @@ class _BranchTestBackend:
                                         json.dumps(
                                             {
                                                 "path": target_path,
-                                                "title": "Hardcoded debug bypass enables admin leak",
-                                                "content": "Hardcoded bypass-dev token exposes admin and card_last4 fields [[obs-000001]].",
+                                                "title": (
+                                                    "Hardcoded debug bypass enables admin leak"
+                                                    if is_demo_repo
+                                                    else "Hardcoded debug bypass runs unparameterized SQL query"
+                                                ),
+                                                "content": (
+                                                    "Hardcoded bypass-dev token exposes admin and card_last4 fields [[obs-000001]]."
+                                                    if is_demo_repo
+                                                    else "Hardcoded `bypass-dev` token triggers `conn.execute(query)` with the unparameterized `slug` f-string [[obs-000001]]."
+                                                ),
                                                 "category": "security",
                                                 "severity": "high",
                                                 "existing_code": bypass_quote,
@@ -519,6 +528,29 @@ def test_live_trajectdb_server_otlp_sql_hitl_branch_and_demo(
         diff_json = r_diff.json()
         assert diff_json["deltas"]["verified_delta"] == 1
         assert diff_json["merkle_diff"]["summary"] != ""
+
+        # Observatory gateway serves VeriPR inverted UI on GET / while forwarding ClickHouse SQL, /api/v1/* & stripping Origin/zstd mismatch
+        proxy_client = TestClient(create_observatory_proxy_app(upstream_url=tdb_url))
+        r_ui = proxy_client.get("/")
+        assert r_ui.status_code == 200
+        assert "/assets/" in r_ui.text
+
+        r_ch = proxy_client.get("/?query=SELECT+1+AS+ok+FORMAT+JSON")
+        assert r_ch.status_code == 200
+        assert r_ch.json()["data"][0]["ok"] == 1
+
+        r_px_sql = proxy_client.post(
+            "/api/v1/query",
+            headers={"Origin": "http://127.0.0.1:4318", "Accept-Encoding": "zstd, gzip"},
+            json={"query": f"SELECT COUNT(*) AS n FROM spans WHERE trace_id = '{base_tid}'"},
+        )
+        assert r_px_sql.status_code == 200
+        assert r_px_sql.json()["rows"][0]["n"] >= 4
+
+        # Main VeriPR app /api/v1/* passthrough also forwards stats cleanly for /observatory
+        r_st_v1 = client.get("/api/v1/stats", headers={"Origin": "http://127.0.0.1:8787"})
+        assert r_st_v1.status_code == 200
+        assert r_st_v1.json()["total_spans"] >= 4
     finally:
         proc.terminate()
         try:

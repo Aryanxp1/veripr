@@ -644,3 +644,90 @@
   outline: 2px solid #2bde5e;
   outline-offset: -1px;
 }
+
+/* Inverted Crimson-Magenta Theme for TrajectDB Observatory (:4318 & /observatory) */
+.ocr-theme-inverted {
+  --obs-accent: #ec4899;
+  --obs-accent-hi: #f472b6;
+  --obs-accent-soft: rgba(236, 72, 153, 0.14);
+  --obs-accent-border: rgba(236, 72, 153, 0.45);
+}
+
+.ocr-theme-inverted .ocr-crumbs a:hover { color: var(--obs-accent); }
+.ocr-theme-inverted .ocr-status-dot.ready { background: var(--obs-accent); box-shadow: 0 0 8px rgba(236, 72, 153, 0.65); }
+.ocr-theme-inverted .ocr-back-link:hover {
+  color: var(--obs-accent);
+  border-color: var(--obs-accent-hi);
+  background: var(--obs-accent-soft);
+}
+.ocr-theme-inverted .ocr-field input:focus,
+.ocr-theme-inverted .ocr-field select:focus,
+.ocr-theme-inverted .ocr-textarea:focus {
+  outline: 2px solid var(--obs-accent);
+}
+.ocr-theme-inverted .ocr-table tbody tr:hover { background: rgba(236, 72, 153, 0.07); }
+.ocr-theme-inverted .ocr-table a.row-link:hover,
+.ocr-theme-inverted .ocr-table a.check-link { color: var(--obs-accent-hi); }
+.ocr-theme-inverted .ocr-tab:hover { background: rgba(236, 72, 153, 0.07); }
+.ocr-theme-inverted .ocr-tab[aria-current="page"] { border-bottom-color: var(--obs-accent); }
+.ocr-theme-inverted .ocr-stat-value.accent { color: var(--obs-accent-hi); }
+.ocr-theme-inverted .ocr-filter-chip.is-active {
+  background: var(--obs-accent-soft);
+  color: var(--obs-accent-hi);
+  border-color: var(--obs-accent-border);
+}
+.ocr-theme-inverted .ocr-badge.verified {
+  background: var(--obs-accent-soft);
+  color: var(--obs-accent-hi);
+}
+.ocr-theme-inverted .ocr-btn-primary {
+  background: var(--obs-accent);
+  border-color: var(--obs-accent);
+  color: #ffffff;
+}
+.ocr-theme-inverted .ocr-btn-primary:hover:not(:disabled) {
+  background: var(--obs-accent-hi);
+  border-color: var(--obs-accent-hi);
+  color: #090308;
+}
+
+.ocr-obs-hero {
+  position: relative;
+  border: 1px solid #30363d;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000000;
+  margin-bottom: 22px;
+  min-height: 196px;
+  display: flex;
+  align-items: center;
+}
+.ocr-obs-hero-canvas {
+  position: absolute;
+  inset: 0;
+  opacity: 0.9;
+}
+.ocr-obs-hero-inner {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  padding: 26px 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+.ocr-obs-hero h1 {
+  margin: 0 0 6px;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+.ocr-obs-hero p {
+  margin: 0;
+  font-size: 14px;
+  color: #9da7b3;
+  max-width: 580px;
+}
