@@ -87,3 +87,141 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
     applied = client.post("/api/runs/run_hitl_1/findings/f-001/apply")
     assert applied.status_code == 200
     assert "return 0" in f.read_text(encoding="utf-8")
+
+
+def test_viewer_replica_endpoints_compare_and_export(tmp_path: Path) -> None:
+    db_path = tmp_path / "viewer.db"
+    store = VeriPRMemoryStore(db_path)
+    repo_a = str(tmp_path / "repo-a")
+    repo_b = str(tmp_path / "repo-b")
+
+    run_1 = ReviewRun(
+        run_id="run_cmp_1",
+        repo_path=repo_a,
+        target_label="workspace vs HEAD",
+        created_at="2026-12-22T01:00:00Z",
+        model="gpt-4o-mini",
+        findings=[
+            Finding(
+                id="f-old-resolved",
+                path="app.py",
+                title="Resolved bug",
+                content="Was fixed before run 2.",
+                category="bug",
+                severity="high",
+                existing_code="return 1 / 0",
+                status="verified",
+            ),
+            Finding(
+                id="f-persist",
+                path="app.py",
+                title="Persisting bug",
+                content="Still present in run 2.",
+                category="security",
+                severity="critical",
+                existing_code="eval(user_input)",
+                status="verified",
+            ),
+        ],
+        metrics=ReviewMetrics(files_changed=1, total_candidates=2, verified_count=2, avg_faithfulness=0.92),
+    )
+    run_2 = ReviewRun(
+        run_id="run_cmp_2",
+        repo_path=repo_a,
+        target_label="workspace vs HEAD",
+        created_at="2026-12-22T02:00:00Z",
+        model="gpt-4o-mini",
+        findings=[
+            Finding(
+                id="f-persist-2",
+                path="app.py",
+                title="Persisting bug",
+                content="Still present in run 2.",
+                category="security",
+                severity="critical",
+                existing_code="eval(user_input)",
+                status="verified",
+            ),
+            Finding(
+                id="f-new",
+                path="db.py",
+                title="New SQL injection",
+                content="Unsanitized SQL query.",
+                category="security",
+                severity="critical",
+                existing_code="cur.execute(f'SELECT * FROM u WHERE id={uid}')",
+                suggestion_code="cur.execute('SELECT * FROM u WHERE id=?', (uid,))",
+                status="verified",
+            ),
+            Finding(
+                id="f-quar",
+                path="db.py",
+                title="Hallucinated helper",
+                content="Mentions nonexistent helper.",
+                status="quarantined_ungrounded",
+                filter_reason="Quoted snippet not found in diff",
+            ),
+        ],
+        metrics=ReviewMetrics(
+            files_changed=2,
+            total_candidates=3,
+            verified_count=2,
+            quarantined_ungrounded=1,
+            avg_faithfulness=0.89,
+        ),
+    )
+    run_other = ReviewRun(
+        run_id="run_other_repo",
+        repo_path=repo_b,
+        target_label="workspace vs HEAD",
+        created_at="2026-12-22T03:00:00Z",
+        model="gpt-4o-mini",
+    )
+
+    store.save_run(run_1)
+    store.save_run(run_2)
+    store.save_run(run_other)
+
+    client = TestClient(create_app(db_path=db_path))
+
+    # Viewer shell and static assets serve cleanly with security headers
+    html_res = client.get("/")
+    assert html_res.status_code == 200
+    assert "VeriPR Viewer" in html_res.text
+    assert "/static/style.css" in html_res.text
+    assert "/static/app.js" in html_res.text
+
+    for asset in ("/static/style.css", "/static/app.js", "/static/pager.js", "/static/a11y.js", "/static/icons/logo.svg"):
+        res = client.get(asset)
+        assert res.status_code == 200, asset
+
+    # Repositories grouping endpoint
+    repos = client.get("/api/repos").json()
+    assert len(repos) == 2
+    repo_a_entry = next(r for r in repos if r["repo_name"] == "repo-a")
+    assert repo_a_entry["session_count"] == 2
+    assert repo_a_entry["latest_run_id"] == "run_cmp_2"
+
+    # Repo sessions endpoint links previous_run_id
+    sess_payload = client.get(f"/api/repos/{repo_a_entry['repo_id']}/sessions").json()
+    assert sess_payload["sessions"][0]["run_id"] == "run_cmp_2"
+    assert sess_payload["sessions"][0]["previous_run_id"] == "run_cmp_1"
+
+    # Compare endpoint classifies New, Persisting, and Resolved cleanly
+    cmp_res = client.get("/api/compare", params={"before": "run_cmp_1", "after": "run_cmp_2"})
+    assert cmp_res.status_code == 200
+    buckets = {b["key"]: b["findings"] for b in cmp_res.json()["buckets"]}
+    assert [f["title"] for f in buckets["new"]] == ["New SQL injection"]
+    assert [f["title"] for f in buckets["persisting"]] == ["Persisting bug"]
+    assert [f["title"] for f in buckets["resolved"]] == ["Resolved bug"]
+
+    # Cross-repo comparison is rejected cleanly
+    cross = client.get("/api/compare", params={"before": "run_cmp_1", "after": "run_other_repo"})
+    assert cross.status_code == 400
+
+    # Standalone offline export works and contains inline stylesheet + findings
+    export_res = client.get("/api/runs/run_cmp_2/export")
+    assert export_res.status_code == 200
+    assert "attachment;" in export_res.headers.get("content-disposition", "")
+    assert "New SQL injection" in export_res.text
+    assert "<style>" in export_res.text

@@ -30,6 +30,7 @@ Git Diff / GitHub PR
    └─► 6. Human-in-the-Loop Gate (git apply --check + Approve / Reject → Repo Memory)
 ```
 
+- **OpenCodeReview-faithful Web Viewer (`veripr serve`):** Light/dark adaptive UI featuring sticky frosted breadcrumb navigation, repository search, repo session history, session diff comparison (`New`, `Persisting`, `Resolved`, `Not reviewed`), interactive `Review` & `Analysis & OTel Traces` tabs, coverage/anti-hallucination stats, Severity/Category/Gate filter chips, numbered `Existing Code` vs `Suggested Change` diff panels, interactive `[[obs-xxxxxx]]` Evidence Ledger links, standalone `Export HTML`, and Human-in-the-Loop patch approval/application.
 - **Traced end-to-end with Future AGI `traceAI`:** `fi_instrumentation.register` (`ProjectType.OBSERVE`) + `OpenAIInstrumentor` + OpenTelemetry stage spans (`veripr.review`, `rules.match`, `llm.agent_round`, `tool.*`, `anchor.resolve`, `eval.finding`, `fact_check.execute`) with automatic `force_flush()` / `shutdown()` on CLI exit.
 - **Reverse-engineered & hardened from real OSS:** Built after inspecting [alibaba/open-code-review](https://github.com/alibaba/open-code-review) (`v1.14.17`) — adapting deterministic quote anchoring, LCS patch diffs, DNS-rebinding `Host` allowlists, and `[[obs-xxxxxx]]` citation checks while fixing unanchored line-0 leakage and adding Future AGI eval gating + HITL patch control.
 
@@ -84,7 +85,8 @@ veripr review --repo /path/to/repo --mode workspace
 # Review a live GitHub PR (requires authenticated `gh` CLI)
 veripr review --repo /path/to/repo --pr owner/repo#123
 
-# Launch the interactive Web Studio (http://127.0.0.1:8787)
+# Launch the OpenCodeReview-faithful Web Viewer (http://127.0.0.1:8787)
+# Repositories -> Sessions -> Session Detail (Review / Analysis & OTel Traces) -> Session Compare & HTML Export
 veripr serve
 ```
 

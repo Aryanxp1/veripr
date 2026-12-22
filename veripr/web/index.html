@@ -3,405 +3,76 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VeriPR Studio — Grounded PR Reviewer</title>
-  <style>
-    :root {
-      --bg: #0c0f14;
-      --panel: #141923;
-      --panel-2: #1b2230;
-      --border: #263143;
-      --text: #e6edf7;
-      --muted: #93a4bd;
-      --accent: #f97316;
-      --ok: #22c55e;
-      --warn: #eab308;
-      --bad: #ef4444;
-      --code: #0a0d12;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
-    }
-    header {
-      padding: 16px 24px;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 16px;
-    }
-    header h1 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
-    header span.tag {
-      font-size: 12px;
-      padding: 3px 10px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      color: var(--muted);
-    }
-    .layout {
-      display: grid;
-      grid-template-columns: 320px 1fr;
-      min-height: calc(100vh - 59px);
-    }
-    aside {
-      border-right: 1px solid var(--border);
-      background: var(--panel);
-      padding: 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-    main { padding: 22px 26px; overflow-y: auto; }
-    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-    input, select {
-      width: 100%;
-      padding: 8px 10px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--code);
-      color: var(--text);
-      font-size: 13px;
-    }
-    button {
-      cursor: pointer;
-      border: 1px solid var(--border);
-      background: var(--panel-2);
-      color: var(--text);
-      padding: 8px 12px;
-      border-radius: 8px;
-      font-size: 13px;
-      font-weight: 600;
-    }
-    button.primary { background: var(--accent); border-color: var(--accent); color: #0c0f14; }
-    button.ok { background: #14532d; border-color: var(--ok); color: #dcfce7; }
-    button.danger { background: #450a0a; border-color: var(--bad); color: #fee2e2; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .cards {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 12px;
-      margin-bottom: 20px;
-    }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px 14px;
-    }
-    .card .k { font-size: 11px; text-transform: uppercase; color: var(--muted); }
-    .card .v { font-size: 22px; font-weight: 700; margin-top: 4px; }
-    .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
-    .tab {
-      padding: 8px 14px;
-      background: transparent;
-      border: none;
-      border-bottom: 2px solid transparent;
-      border-radius: 0;
-      color: var(--muted);
-    }
-    .tab.active { color: var(--text); border-bottom-color: var(--accent); }
-    .finding {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-      margin-bottom: 14px;
-    }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-    .pill {
-      display: inline-block;
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      color: var(--muted);
-    }
-    .pill.ok { color: var(--ok); border-color: #166534; }
-    .pill.bad { color: var(--bad); border-color: #7f1d1d; }
-    .pill.warn { color: var(--warn); border-color: #713f12; }
-    pre {
-      background: var(--code);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 12px;
-      overflow-x: auto;
-      font-size: 12px;
-      margin: 10px 0;
-    }
-    .run-item {
-      padding: 9px 10px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: var(--code);
-      cursor: pointer;
-      font-size: 12px;
-    }
-    .run-item.active { border-color: var(--accent); }
-    .span-bar-wrap { background: var(--code); border-radius: 4px; height: 10px; width: 100%; overflow: hidden; }
-    .span-bar { background: var(--accent); height: 100%; min-width: 3px; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; }
-  </style>
+  <title>VeriPR Viewer</title>
+  <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <header>
-    <div style="display:flex;align-items:center;gap:12px;">
-      <h1>VeriPR Studio</h1>
-      <span class="tag">Track 02 · Anti-Hallucination PR Agent + Future AGI TraceAI & Evals</span>
+  <nav class="breadcrumb" aria-label="Breadcrumb">
+    <a class="nav-brand" href="#/">
+      <span class="brand-icon" aria-hidden="true">
+        <img src="/static/icons/logo.svg" alt="" />
+      </span>
+      VeriPR Viewer
+    </a>
+    <span id="navCrumbs" style="display:inline-flex;align-items:center;gap:0.5rem;"></span>
+    <div class="nav-right">
+      <span id="healthBadge" class="nav-status-pill" title="Backend &amp; Future AGI runtime status">Checking…</span>
+      <button type="button" id="themeToggle" class="nav-btn" title="Switch color theme (Auto / Light / Dark)">Theme: Auto</button>
+      <button type="button" id="newReviewToggle" class="nav-btn nav-btn-primary">+ New Review</button>
     </div>
-    <div id="healthTag" class="tag">Checking status…</div>
-  </header>
-  <div class="layout">
-    <aside>
-      <div>
-        <label>Local Git Repo Path</label>
-        <input id="repoPath" placeholder="C:\Users\...\repo" />
-      </div>
-      <div>
-        <label>Diff Mode</label>
-        <select id="diffMode">
-          <option value="workspace">workspace (vs HEAD)</option>
-          <option value="staged">staged</option>
-          <option value="range">range (base..head)</option>
-          <option value="commit">commit</option>
-        </select>
-      </div>
-      <div id="extraInputs" style="display:none;gap:8px;flex-direction:column;">
-        <input id="baseRef" placeholder="base ref (e.g. main)" />
-        <input id="headRef" placeholder="head ref (e.g. HEAD)" />
-        <input id="commitRef" placeholder="commit SHA" />
-      </div>
-      <div>
-        <label>Or GitHub PR (optional)</label>
-        <input id="prRef" placeholder="owner/repo#123 or PR URL" />
-      </div>
-      <button id="runBtn" class="primary">Run Grounded Review</button>
-      <div id="runStatus" style="font-size:12px;color:var(--muted);"></div>
-      <hr style="border:none;border-top:1px solid var(--border);width:100%;" />
-      <div style="font-size:12px;color:var(--muted);font-weight:600;">Saved Runs</div>
-      <div id="runList" style="display:flex;flex-direction:column;gap:8px;"></div>
-    </aside>
-    <main>
-      <div id="emptyState" style="color:var(--muted);padding:40px 0;">
-        Run a review or select a saved run on the left to inspect anchored findings, quarantined hallucinations, Future AGI faithfulness scores, and OpenTelemetry trace spans.
-      </div>
-      <div id="runView" style="display:none;">
-        <div class="cards" id="metricCards"></div>
-        <div class="tabs">
-          <button class="tab active" data-tab="verified">Verified Findings</button>
-          <button class="tab" data-tab="quarantined">Quarantined Hallucinations</button>
-          <button class="tab" data-tab="traces">OTel Trace Waterfall</button>
-          <button class="tab" data-tab="observations">Observation Ledger</button>
-          <button class="tab" data-tab="summary">Summary & GitHub Gate</button>
+  </nav>
+
+  <main id="appRoot">
+    <section id="launcherCard" class="launcher-card" hidden aria-label="Run Grounded Review">
+      <div class="launcher-grid">
+        <div class="launcher-field">
+          <label for="repoPathInput">Local Git Repo Path</label>
+          <input id="repoPathInput" type="text" placeholder="C:\Users\...\repo" />
         </div>
-        <div id="tabBody"></div>
-      </div>
-    </main>
-  </div>
-  <script>
-    let currentRun = null;
-    let currentTab = "verified";
-
-    const esc = (s) => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-
-    async function api(url, opts = {}) {
-      const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Request failed");
-      return data;
-    }
-
-    document.getElementById("diffMode").addEventListener("change", (e) => {
-      const v = e.target.value;
-      document.getElementById("extraInputs").style.display = (v === "range" || v === "commit") ? "flex" : "none";
-    });
-
-    document.querySelectorAll(".tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        currentTab = btn.dataset.tab;
-        renderTab();
-      });
-    });
-
-    async function refreshHealth() {
-      try {
-        const h = await api("/api/health");
-        document.getElementById("healthTag").textContent =
-          `Model: ${h.model} · LLM Key: ${h.has_llm_key ? "ready" : "missing"} · Future AGI: ${h.has_future_agi_keys ? "cloud+local" : "local evals + OTel"}`;
-      } catch {}
-    }
-
-    async function loadRuns() {
-      const runs = await api("/api/runs");
-      const list = document.getElementById("runList");
-      list.innerHTML = "";
-      for (const r of runs) {
-        const div = document.createElement("div");
-        div.className = "run-item" + (currentRun && currentRun.run_id === r.run_id ? " active" : "");
-        const m = r.metrics || {};
-        div.innerHTML = `<div><strong>${esc(r.target_label)}</strong></div><div style="color:var(--muted)">${esc(r.run_id)} · ${m.verified_count ?? 0} verified / ${m.total_candidates ?? 0} total</div>`;
-        div.onclick = () => selectRun(r.run_id);
-        list.appendChild(div);
-      }
-      if (!currentRun && runs.length > 0) selectRun(runs[0].run_id);
-    }
-
-    async function selectRun(runId) {
-      currentRun = await api(`/api/runs/${runId}`);
-      document.getElementById("emptyState").style.display = "none";
-      document.getElementById("runView").style.display = "block";
-      renderMetrics();
-      renderTab();
-      loadRuns();
-    }
-
-    function renderMetrics() {
-      const m = currentRun.metrics;
-      const caught = m.total_candidates - m.verified_count;
-      const cards = [
-        ["Verified Findings", m.verified_count],
-        ["Hallucinations Caught", caught],
-        ["Avg Faithfulness", m.avg_faithfulness.toFixed(2)],
-        ["Files Changed", m.files_changed],
-        ["Observations", currentRun.observations.length],
-        ["OTel Spans", currentRun.spans.length],
-      ];
-      document.getElementById("metricCards").innerHTML = cards
-        .map(([k, v]) => `<div class="card"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`)
-        .join("");
-    }
-
-    function renderFindingCard(f, showHitl) {
-      const a = f.anchor || {};
-      const ev = f.eval_verdict || {};
-      const loc = a.anchored ? `${a.resolved_path}:${a.start_line}-${a.end_line} (${a.anchor_side})` : `${f.path} (unanchored)`;
-      const cites = (f.citations || []).map((c) => `<span class="pill">[[${esc(c)}]]</span>`).join(" ");
-      const statusCls = f.status === "verified" ? "ok" : "bad";
-      const patchHtml = f.patch_diff ? `<pre>${esc(f.patch_diff)}</pre>` : "";
-      const hitlHtml = showHitl
-        ? `<div class="row" style="margin-top:10px;">
-             <div>
-               <span class="pill ${f.human_decision === 'approved' || f.human_decision === 'applied' ? 'ok' : f.human_decision === 'rejected' ? 'bad' : 'warn'}">HITL: ${esc(f.human_decision)}</span>
-               ${f.patch_valid !== null ? `<span class="pill">${f.patch_valid ? 'git apply --check OK' : 'patch invalid'}</span>` : ''}
-             </div>
-             <div style="display:flex;gap:8px;">
-               <button class="ok" onclick="decide('${f.id}','approved')">Approve</button>
-               <button class="danger" onclick="decide('${f.id}','rejected')">Reject (Memory)</button>
-               ${f.patch_diff ? `<button onclick="applyPatch('${f.id}')" ${f.human_decision === 'approved' && f.patch_valid ? '' : 'disabled'}>Apply Patch</button>` : ''}
-             </div>
-           </div>`
-        : `<div style="margin-top:8px;color:var(--bad);font-size:12px;"><strong>Blocked Reason:</strong> ${esc(f.filter_reason)}</div>`;
-
-      return `<div class="finding">
-        <div class="row">
-          <div><strong>[${esc(f.severity).toUpperCase()}] ${esc(f.title)}</strong> · <span style="color:var(--muted);font-size:12px;">${esc(loc)}</span></div>
-          <div>
-            <span class="pill ${statusCls}">${esc(f.status)}</span>
-            <span class="pill">rule: ${esc(f.rule_matched)}</span>
-            <span class="pill">faithfulness: ${(ev.faithfulness_score ?? 0).toFixed(2)}</span>
-          </div>
+        <div class="launcher-field">
+          <label for="diffModeInput">Diff Mode</label>
+          <select id="diffModeInput">
+            <option value="workspace">workspace (vs HEAD)</option>
+            <option value="staged">staged</option>
+            <option value="range">range (base..head)</option>
+            <option value="commit">commit</option>
+          </select>
         </div>
-        <p style="margin:10px 0 8px;">${esc(f.content)}</p>
-        <div>${cites}</div>
-        ${f.existing_code ? `<pre>${esc(f.existing_code)}</pre>` : ""}
-        ${patchHtml}
-        ${hitlHtml}
-      </div>`;
-    }
+        <div class="launcher-field" id="rangeBaseWrap" hidden>
+          <label for="baseRefInput">Base Ref</label>
+          <input id="baseRefInput" type="text" placeholder="main" />
+        </div>
+        <div class="launcher-field" id="rangeHeadWrap" hidden>
+          <label for="headRefInput">Head Ref</label>
+          <input id="headRefInput" type="text" placeholder="HEAD" />
+        </div>
+        <div class="launcher-field" id="commitWrap" hidden>
+          <label for="commitInput">Commit SHA</label>
+          <input id="commitInput" type="text" placeholder="HEAD~1" />
+        </div>
+        <div class="launcher-field">
+          <label for="prRefInput">GitHub PR (optional)</label>
+          <input id="prRefInput" type="text" placeholder="owner/repo#123 or URL" />
+        </div>
+        <div class="launcher-field">
+          <label for="modelInput">Model Override (optional)</label>
+          <input id="modelInput" type="text" placeholder="default from .env" />
+        </div>
+      </div>
+      <div class="launcher-actions">
+        <button type="button" id="runReviewBtn" class="nav-btn nav-btn-primary">Run Grounded Review</button>
+        <button type="button" id="closeLauncherBtn" class="nav-btn">Close</button>
+        <span id="launcherStatus" class="launcher-status"></span>
+      </div>
+    </section>
 
-    function renderTab() {
-      const body = document.getElementById("tabBody");
-      if (!currentRun) return;
-      if (currentTab === "verified") {
-        const list = currentRun.findings.filter((f) => f.status === "verified");
-        body.innerHTML = list.length ? list.map((f) => renderFindingCard(f, true)).join("") : "<p style='color:var(--muted)'>No verified findings.</p>";
-      } else if (currentTab === "quarantined") {
-        const list = currentRun.findings.filter((f) => f.status !== "verified");
-        body.innerHTML = list.length ? list.map((f) => renderFindingCard(f, false)).join("") : "<p style='color:var(--muted)'>No hallucinations needed quarantine.</p>";
-      } else if (currentTab === "traces") {
-        const spans = currentRun.spans || [];
-        const maxDur = Math.max(1, ...spans.map((s) => s.duration_ms || 0));
-        body.innerHTML = `<div class="card" style="margin-bottom:12px;">Trace ID: <code>${esc(currentRun.trace_id)}</code> · Eval Engine: <code>${esc(currentRun.eval_engine)}</code></div>` +
-          `<table><thead><tr><th>Span</th><th>Duration</th><th>Timeline</th><th>Attributes</th></tr></thead><tbody>` +
-          spans.map((s) => `<tr><td><strong>${esc(s.name)}</strong></td><td>${s.duration_ms.toFixed(2)} ms</td><td style="width:200px;"><div class="span-bar-wrap"><div class="span-bar" style="width:${Math.max(2, (s.duration_ms / maxDur) * 100)}%"></div></div></td><td><code>${esc(JSON.stringify(s.attributes))}</code></td></tr>`).join("") +
-          `</tbody></table>`;
-      } else if (currentTab === "observations") {
-        body.innerHTML = `<table><thead><tr><th>ID</th><th>Tool</th><th>Target</th><th>Summary</th></tr></thead><tbody>` +
-          currentRun.observations.map((o) => `<tr><td><code>[[${esc(o.obs_id)}]]</code></td><td>${esc(o.tool_name)}</td><td>${esc(o.target)}</td><td>${esc(o.summary)}</td></tr>`).join("") +
-          `</tbody></table>`;
-      } else if (currentTab === "summary") {
-        body.innerHTML = `<div class="card"><pre style="white-space:pre-wrap;">${esc(currentRun.summary_markdown)}</pre>
-          <div class="row">
-            <span class="pill ${currentRun.summary_citations_valid ? 'ok' : 'warn'}">Summary Citations Valid: ${currentRun.summary_citations_valid}</span>
-            <button class="primary" onclick="postGitHub()">Post Approved Findings to GitHub PR</button>
-          </div></div>`;
-      }
-    }
+    <div id="viewMount">
+      <div class="empty-state"><p class="empty-state-text">Loading VeriPR Viewer…</p></div>
+    </div>
+  </main>
 
-    async function decide(fid, decision) {
-      const reason = decision === "rejected" ? (prompt("Optional reason for repo memory:") || "Dismissed by reviewer") : "Approved by reviewer";
-      currentRun = await api(`/api/runs/${currentRun.run_id}/findings/${fid}/decision`, {
-        method: "POST",
-        body: JSON.stringify({ decision, reason }),
-      });
-      renderMetrics();
-      renderTab();
-    }
-
-    async function applyPatch(fid) {
-      const res = await api(`/api/runs/${currentRun.run_id}/findings/${fid}/apply`, { method: "POST" });
-      currentRun = res.run;
-      alert(res.message);
-      renderTab();
-    }
-
-    async function postGitHub() {
-      const pr = document.getElementById("prRef").value.trim() || prompt("Enter GitHub PR (owner/repo#123 or URL):");
-      if (!pr) return;
-      const res = await api(`/api/runs/${currentRun.run_id}/post-github`, {
-        method: "POST",
-        body: JSON.stringify({ pr_ref: pr }),
-      });
-      alert(res.message);
-    }
-
-    document.getElementById("runBtn").addEventListener("click", async () => {
-      const btn = document.getElementById("runBtn");
-      const status = document.getElementById("runStatus");
-      btn.disabled = true;
-      status.textContent = "Running agent + quote anchor + Future AGI evals…";
-      try {
-        const run = await api("/api/review", {
-          method: "POST",
-          body: JSON.stringify({
-            repo_path: document.getElementById("repoPath").value.trim() || ".",
-            mode: document.getElementById("diffMode").value,
-            base_ref: document.getElementById("baseRef").value.trim() || null,
-            head_ref: document.getElementById("headRef").value.trim() || null,
-            commit: document.getElementById("commitRef").value.trim() || null,
-            pr_ref: document.getElementById("prRef").value.trim() || null,
-          }),
-        });
-        status.textContent = `Done: ${run.metrics.verified_count} verified, ${run.metrics.total_candidates - run.metrics.verified_count} quarantined.`;
-        await selectRun(run.run_id);
-      } catch (err) {
-        status.textContent = `Error: ${err.message}`;
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    refreshHealth();
-    loadRuns();
-  </script>
+  <script src="/static/a11y.js"></script>
+  <script src="/static/pager.js"></script>
+  <script src="/static/app.js"></script>
 </body>
 </html>

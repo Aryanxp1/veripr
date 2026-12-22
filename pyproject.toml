@@ -33,5 +33,8 @@ veripr = "veripr.cli:main"
 [tool.setuptools.packages.find]
 include = ["veripr*"]
 
+[tool.setuptools.package-data]
+veripr = ["web/*.html", "web/static/*", "web/static/icons/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

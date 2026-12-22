@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,6 +60,28 @@ class VeriPRMemoryStore:
         raw = f"{path}|{title.strip().lower()}|{existing_code.strip()}".encode("utf-8")
         return hashlib.sha256(raw).hexdigest()[:24]
 
+    @staticmethod
+    def canonical_repo_path(repo_path: str) -> str:
+        return os.path.normcase(os.path.normpath(repo_path.strip()))
+
+    @classmethod
+    def repo_id_for_path(cls, repo_path: str) -> str:
+        norm = cls.canonical_repo_path(repo_path)
+        return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def infer_mode(target_label: str) -> str:
+        label = (target_label or "").strip().lower()
+        if label.startswith("github:") or label.startswith("pr #") or label.startswith("pr:"):
+            return "github-pr"
+        if label.startswith("commit:") or label.startswith("commit "):
+            return "commit"
+        if ".." in label:
+            return "range"
+        if "staged" in label:
+            return "staged"
+        return "workspace"
+
     def save_run(self, run: ReviewRun) -> None:
         with self._connect() as conn:
             conn.execute(
@@ -92,10 +115,56 @@ class VeriPRMemoryStore:
                     "target_label": row["target_label"],
                     "created_at": row["created_at"],
                     "model": row["model"],
+                    "repo_id": self.repo_id_for_path(row["repo_path"]),
+                    "repo_name": Path(row["repo_path"]).name or row["repo_path"],
+                    "mode": self.infer_mode(row["target_label"]),
+                    "eval_engine": data.get("eval_engine", "local"),
+                    "trace_id": data.get("trace_id", ""),
                     "metrics": data.get("metrics", {}),
                 }
             )
         return out
+
+    def list_repos(self, limit: int = 500) -> list[dict[str, object]]:
+        runs = self.list_runs(limit=limit)
+        grouped: dict[str, dict[str, object]] = {}
+        for r in runs:
+            repo_id = str(r["repo_id"])
+            metrics = r.get("metrics") or {}
+            verified = int(metrics.get("verified_count", 0) or 0)
+            total = int(metrics.get("total_candidates", 0) or 0)
+            caught = max(0, total - verified)
+            if repo_id not in grouped:
+                grouped[repo_id] = {
+                    "repo_id": repo_id,
+                    "repo_name": r["repo_name"],
+                    "repo_path": r["repo_path"],
+                    "session_count": 0,
+                    "last_modified": r["created_at"],
+                    "latest_run_id": r["run_id"],
+                    "latest_model": r["model"],
+                    "verified_total": 0,
+                    "quarantined_total": 0,
+                }
+            entry = grouped[repo_id]
+            entry["session_count"] = int(entry["session_count"]) + 1
+            entry["verified_total"] = int(entry["verified_total"]) + verified
+            entry["quarantined_total"] = int(entry["quarantined_total"]) + caught
+            if str(r["created_at"]) > str(entry["last_modified"]):
+                entry["last_modified"] = r["created_at"]
+                entry["latest_run_id"] = r["run_id"]
+                entry["latest_model"] = r["model"]
+        return sorted(grouped.values(), key=lambda x: str(x["last_modified"]), reverse=True)
+
+    def list_repo_sessions(self, repo_id: str, limit: int = 200) -> tuple[dict[str, object] | None, list[dict[str, object]]]:
+        runs = [r for r in self.list_runs(limit=limit) if str(r["repo_id"]) == repo_id]
+        if not runs:
+            return None, []
+        runs.sort(key=lambda x: str(x["created_at"]), reverse=True)
+        for idx, run in enumerate(runs):
+            run["previous_run_id"] = runs[idx + 1]["run_id"] if idx + 1 < len(runs) else None
+        repo_meta = next((repo for repo in self.list_repos(limit=limit) if repo["repo_id"] == repo_id), None)
+        return repo_meta, runs
 
     def record_feedback(
         self,
