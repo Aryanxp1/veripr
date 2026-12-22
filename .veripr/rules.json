@@ -1,0 +1,11 @@
+{
+  "default_rule": "default.md",
+  "path_rule_map": {
+    "**/auth/**": "security_api.md",
+    "**/routes/**": "security_api.md",
+    "**/api/**": "security_api.md",
+    "**/*server*.py": "security_api.md",
+    "**/*.{py,pyi}": "python.md",
+    "**/*.{ts,tsx,js,jsx,mjs,cjs}": "typescript.md"
+  }
+}

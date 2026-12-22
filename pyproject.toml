@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "veripr"
+version = "0.1.0"
+description = "Grounded Enterprise PR Review & Safe-Patch Agent with Deterministic Quote Anchoring, Observation Citations, and Future AGI Tracing & Evals"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0,<0.160.0",
+    "uvicorn>=0.32.0",
+    "openai>=1.69.0,<2.0.0",
+    "pydantic>=2.9.0",
+    "httpx>=0.27.0",
+    "python-dotenv>=1.0.1",
+    "fi-instrumentation-otel>=1.5.0",
+    "traceai-openai>=0.1.16",
+    "ai-evaluation>=1.1.0",
+    "litellm>=1.77.4,<1.114",
+    "opentelemetry-api>=1.29.0,<1.46",
+    "opentelemetry-sdk>=1.29.0,<1.46",
+    "opentelemetry-exporter-otlp>=1.39.1,<1.46",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+veripr = "veripr.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["veripr*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
