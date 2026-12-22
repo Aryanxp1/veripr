@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+from pydantic import BaseModel, Field
+
+
+class DiffLine(BaseModel):
+    kind: Literal["context", "added", "deleted"]
+    old_line: int | None = None
+    new_line: int | None = None
+    content: str
+
+
+class Hunk(BaseModel):
+    old_start: int
+    old_count: int
+    new_start: int
+    new_count: int
+    header: str = ""
+    lines: list[DiffLine] = Field(default_factory=list)
+
+
+class DiffFile(BaseModel):
+    old_path: str
+    new_path: str
+    status: Literal["modified", "added", "deleted", "renamed"] = "modified"
+    raw_diff: str = ""
+    hunks: list[Hunk] = Field(default_factory=list)
+    new_content: str = ""
+    old_content: str = ""
+    is_binary: bool = False
+
+    @property
+    def display_path(self) -> str:
+        return self.new_path if self.new_path and self.new_path != "/dev/null" else self.old_path
+
+
+class ObservationRecord(BaseModel):
+    obs_id: str
+    tool_name: str
+    target: str
+    summary: str
+    excerpt: str = ""
+    ok: bool = True
+    error_class: str = ""
+
+
+class AnchorResult(BaseModel):
+    anchored: bool = False
+    anchor_side: Literal["new_hunk", "new_file", "old_hunk", "relocated", "none"] = "none"
+    resolved_path: str = ""
+    start_line: int = 0
+    end_line: int = 0
+    relocated: bool = False
+    relocation_retried: bool = False
+    reason: str = ""
+
+
+class EvalVerdict(BaseModel):
+    faithfulness_score: float = 0.0
+    groundedness_score: float = 0.0
+    contradiction_score: float = 0.0
+    citation_valid: bool = False
+    engine: str = "local"
+    passed: bool = False
+    reasons: list[str] = Field(default_factory=list)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+FindingStatus = Literal[
+    "verified",
+    "quarantined_ungrounded",
+    "quarantined_citation",
+    "quarantined_fact_check",
+    "quarantined_eval",
+    "suppressed_memory",
+]
+
+HumanDecision = Literal["pending", "approved", "rejected", "applied"]
+
+
+class Finding(BaseModel):
+    id: str
+    path: str
+    title: str
+    content: str
+    category: Literal[
+        "bug",
+        "security",
+        "performance",
+        "maintainability",
+        "test",
+        "style",
+        "documentation",
+        "other",
+    ] = "bug"
+    severity: Literal["critical", "high", "medium", "low"] = "medium"
+    rule_matched: str = "default.md"
+    existing_code: str = ""
+    suggestion_code: str = ""
+    patch_diff: str = ""
+    patch_valid: bool | None = None
+    citations: list[str] = Field(default_factory=list)
+    anchor: AnchorResult = Field(default_factory=AnchorResult)
+    eval_verdict: EvalVerdict = Field(default_factory=EvalVerdict)
+    status: FindingStatus = "verified"
+    human_decision: HumanDecision = "pending"
+    filter_reason: str = ""
+
+
+class TraceSpanSummary(BaseModel):
+    trace_id: str
+    span_id: str
+    parent_span_id: str | None = None
+    name: str
+    start_ns: int
+    end_ns: int
+    duration_ms: float
+    status: str = "OK"
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+
+class ReviewMetrics(BaseModel):
+    files_changed: int = 0
+    rules_applied: int = 0
+    total_candidates: int = 0
+    verified_count: int = 0
+    quarantined_ungrounded: int = 0
+    quarantined_citation: int = 0
+    quarantined_fact_check: int = 0
+    quarantined_eval: int = 0
+    suppressed_memory: int = 0
+    avg_faithfulness: float = 0.0
+    avg_groundedness: float = 0.0
+    llm_calls: int = 0
+    total_tokens: int = 0
+    duration_ms: float = 0.0
+
+
+class ReviewRun(BaseModel):
+    run_id: str
+    repo_path: str
+    target_label: str
+    created_at: str
+    model: str
+    eval_engine: str = "local"
+    trace_id: str = ""
+    rules_matched: dict[str, str] = Field(default_factory=dict)
+    diff_files: list[DiffFile] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+    observations: list[ObservationRecord] = Field(default_factory=list)
+    spans: list[TraceSpanSummary] = Field(default_factory=list)
+    summary_markdown: str = ""
+    summary_citations_valid: bool = True
+    warnings: list[str] = Field(default_factory=list)
+    metrics: ReviewMetrics = Field(default_factory=ReviewMetrics)
