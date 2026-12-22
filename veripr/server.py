@@ -7,18 +7,20 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .agent import VeriPRAgent
 from .anchor import compute_line_diff
+from .benchmark import run_benchmark
 from .evaluation import evaluate_finding
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment
 from .memory import VeriPRMemoryStore
 from .models import Finding, ReviewRun
 
 _WEB_DIR = Path(__file__).resolve().parent / "web"
+_ASSETS_DIR = _WEB_DIR / "assets"
 _STATIC_DIR = _WEB_DIR / "static"
 
 
@@ -183,6 +185,8 @@ def _allowed_hosts() -> set[str]:
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="VeriPR Studio", version="0.1.0")
     memory = VeriPRMemoryStore(db_path)
+    if _ASSETS_DIR.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")
     if _STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
@@ -196,13 +200,27 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'"
         )
         return response
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
         return (_WEB_DIR / "index.html").read_text(encoding="utf-8")
+
+    @app.get("/favicon.svg")
+    def favicon() -> FileResponse:
+        path = _WEB_DIR / "favicon.svg"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Favicon not found")
+        return FileResponse(path, media_type="image/svg+xml")
+
+    @app.get("/provider-icons-NOTICE.txt")
+    def provider_notice() -> FileResponse:
+        path = _WEB_DIR / "provider-icons-NOTICE.txt"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Notice not found")
+        return FileResponse(path, media_type="text/plain")
 
     @app.get("/api/health")
     def health() -> dict[str, object]:
@@ -212,6 +230,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "has_future_agi_keys": bool(os.getenv("FI_API_KEY") and os.getenv("FI_SECRET_KEY")),
             "model": os.getenv("VERIPR_MODEL") or "gpt-4o-mini",
         }
+
+    @app.get("/api/benchmark")
+    def benchmark_endpoint() -> dict[str, object]:
+        return run_benchmark()
 
     @app.get("/api/runs")
     def list_runs() -> list[dict[str, object]]:
@@ -398,5 +420,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if not ok:
             raise HTTPException(status_code=409, detail=msg)
         return {"ok": True, "message": msg}
+
+    @app.get("/{full_path:path}", response_class=HTMLResponse)
+    def spa_fallback(full_path: str) -> str:
+        if full_path.startswith(("api/", "assets/", "static/")) or full_path in {"api", "assets", "static"}:
+            raise HTTPException(status_code=404, detail="Not found")
+        return (_WEB_DIR / "index.html").read_text(encoding="utf-8")
 
     return app

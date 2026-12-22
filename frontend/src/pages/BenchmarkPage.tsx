@@ -1,0 +1,273 @@
+import React, { useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import githubIcon from '../assets/icons/icon-github.svg';
+import sortIcon from '../assets/icons/icon-sort.svg';
+import gold from '../assets/icons/trophy-gold.svg';
+import silver from '../assets/icons/trophy-silver.svg';
+import bronze from '../assets/icons/trophy-bronze.svg';
+import veriprIcon from '../assets/images/icon-veripr-source.svg';
+import Footer from '../components/Footer';
+import {
+  editions,
+  latestEdition,
+  rankedRows,
+  formatDuration,
+  formatTokens,
+  score,
+  type BenchmarkEdition,
+  type BenchmarkRow,
+  type Metric,
+} from '../content/benchmarks';
+import '../styles/leaderboard.css';
+
+const metrics: Metric[] = ['f1', 'precision', 'recall'];
+const medals = ['🥇', '🥈', '🥉'];
+const trophies = [gold, silver, bronze];
+
+function topScores(rows: BenchmarkRow[], field: Metric) {
+  return [...new Set(rows.map((r) => r[field]))].sort((a, b) => b - a).slice(0, trophies.length);
+}
+
+interface LiveBenchResult {
+  total_candidate_findings: number;
+  naive_false_positive_rate: number;
+  veripr_true_positives_kept: number;
+  veripr_false_positives_leaked: number;
+  veripr_hallucinations_caught: number;
+  results: Array<{
+    case_id: string;
+    finding: string;
+    expected_valid: boolean;
+    veripr_emits: boolean;
+    anchored: boolean;
+    relocated: boolean;
+    citation_valid: boolean;
+    faithfulness: number;
+    reasons: string[];
+  }>;
+}
+
+function ResultsTable({ edition }: { edition: BenchmarkEdition }) {
+  const rows = rankedRows(edition);
+  const sources = Array.from(new Set(rows.map((r) => r.source)));
+  const [selectedSource, setSelectedSource] = useState('');
+  const [sort, setSort] = useState<{ field: Metric; descending: boolean }>({ field: 'f1', descending: true });
+
+  const filtered = rows.filter((r) => !selectedSource || r.source === selectedSource);
+  const sorted = filtered
+    .map((row, idx) => ({ row, rank: idx + 1 }))
+    .sort((a, b) => (a.row[sort.field] - b.row[sort.field]) * (sort.descending ? -1 : 1));
+  const leaders = {
+    precision: topScores(filtered, 'precision'),
+    recall: topScores(filtered, 'recall'),
+  };
+
+  const labels: Record<Metric, string> = { f1: 'F1', precision: 'PRECISION', recall: 'RECALL' };
+
+  return (
+    <table aria-label={edition.title}>
+      <colgroup>
+        <col className="leaderboard-col-rank" />
+        <col className="leaderboard-col-model" />
+        <col className="leaderboard-col-source" />
+        <col className="leaderboard-col-f1" />
+        <col span={2} />
+        <col className="leaderboard-col-time" />
+        <col />
+      </colgroup>
+      <thead>
+        <tr>
+          <th scope="col">RANK (F1)</th>
+          <th scope="col">SYSTEM / CASE</th>
+          <th scope="col">
+            <label className="leaderboard-source-filter">
+              <select value={selectedSource} onChange={(e) => setSelectedSource(e.target.value)} aria-label="Filter source">
+                <option value="">All Sources</option>
+                {sources.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </label>
+          </th>
+          {metrics.map((field) => (
+            <th key={field} scope="col" aria-sort={sort.field === field ? (sort.descending ? 'descending' : 'ascending') : undefined}>
+              <button type="button" onClick={() => setSort({ field, descending: sort.field !== field || !sort.descending })}>
+                {labels[field]} <img src={sortIcon} alt="" width="14" height="14" />
+              </button>
+            </th>
+          ))}
+          <th scope="col">AVG TIME</th>
+          <th scope="col">FAITHFULNESS / TOKENS</th>
+        </tr>
+      </thead>
+      <tbody>
+        {sorted.map(({ row, rank }) => (
+          <tr key={`${row.model}-${row.source_version}`} data-rank={rank}>
+            <td className="leaderboard-rank">
+              {rank <= medals.length ? <span aria-hidden="true">{medals[rank - 1]}</span> : rank}
+            </td>
+            <th scope="row">
+              {row.model}
+              <small>{row.provider}</small>
+            </th>
+            <td>
+              <div className="leaderboard-tool">
+                {row.source === 'VeriPR' && <img src={veriprIcon} alt="" width="20" height="20" />}
+                <div>
+                  {row.source}
+                  <small>{row.source_version}</small>
+                </div>
+              </div>
+            </td>
+            {metrics.map((field) => {
+              const trophy = field !== 'f1' ? trophies[leaders[field].indexOf(row[field])] : undefined;
+              const detail = field === 'precision' ? row.precisionDetail : field === 'recall' ? row.recallDetail : null;
+              return (
+                <td key={field} className={field === sort.field ? 'leaderboard-active-score' : undefined}>
+                  {score(row[field])}
+                  {trophy && <img className="leaderboard-trophy" src={trophy} alt="" width="16" height="16" />}
+                  {detail && <small>{detail}</small>}
+                </td>
+              );
+            })}
+            <td>{formatDuration(row.usage.avgSeconds)}</td>
+            <td>
+              {row.faithfulness !== null ? `${row.faithfulness.toFixed(2)} eval` : '-'}
+              <small>{formatTokens(row.usage.avgTokens)} tokens</small>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+export default function BenchmarkPage() {
+  const { editionId = latestEdition.id } = useParams();
+  const [selectedId, setSelectedId] = useState(editions.some((e) => e.id === editionId) ? editionId : latestEdition.id);
+  const edition = editions.find((e) => e.id === selectedId) ?? latestEdition;
+  const [liveResult, setLiveResult] = useState<LiveBenchResult | null>(null);
+  const [runningLive, setRunningLive] = useState(false);
+  const [liveError, setLiveError] = useState('');
+
+  async function handleRunLiveBenchmark() {
+    setRunningLive(true);
+    setLiveError('');
+    try {
+      const res = await fetch('/api/benchmark');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setLiveResult(data);
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'Failed to run benchmark');
+    } finally {
+      setRunningLive(false);
+    }
+  }
+
+  return (
+    <>
+      <main className="leaderboard">
+        <header className="leaderboard-heading">
+          <div className="leaderboard-eyebrow">
+            OPEN BENCHMARK <span aria-hidden="true">·</span>
+            <a href="https://github.com/Aryanxp1/veripr" target="_blank" rel="noopener noreferrer">
+              VeriPR Eval Suite <img src={githubIcon} alt="" width="16" height="16" />
+            </a>
+          </div>
+          <h1>Anti-Hallucination Gate &amp; Faithfulness Benchmark</h1>
+          <p>{edition.subtitle}</p>
+        </header>
+
+        <div className="leaderboard-toolbar">
+          <nav className="leaderboard-editions" aria-label="Benchmark Editions">
+            {editions.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={item.id === edition.id ? 'page' : undefined}
+                onClick={() => setSelectedId(item.id)}
+              >
+                {item.id}
+                {item === latestEdition && <small>Latest</small>}
+              </button>
+            ))}
+          </nav>
+
+          <button
+            type="button"
+            onClick={handleRunLiveBenchmark}
+            disabled={runningLive}
+            style={{
+              height: 36,
+              padding: '0 14px',
+              borderRadius: 6,
+              border: '1px solid rgba(43,222,94,0.45)',
+              background: 'rgba(43,222,94,0.12)',
+              color: '#2BDE5E',
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: runningLive ? 'not-allowed' : 'pointer',
+            }}
+          >
+            {runningLive ? 'Running veripr eval…' : 'Run Live veripr eval ▶'}
+          </button>
+        </div>
+
+        <div className="leaderboard-scroll" role="region" aria-label={edition.title} tabIndex={0}>
+          <ResultsTable key={edition.id} edition={edition} />
+        </div>
+
+        {liveError && (
+          <p style={{ marginTop: 16, color: '#f87171', fontSize: 13 }}>
+            Live backend benchmark unreachable ({liveError}). Run <code>veripr serve</code> to execute live Python evals from the browser.
+          </p>
+        )}
+
+        {liveResult && (
+          <section style={{ marginTop: 32, padding: 20, borderRadius: 8, border: '1px solid rgba(43,222,94,0.35)', background: 'rgba(43,222,94,0.05)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: '#fff' }}>Live `veripr eval` Execution Result</h2>
+              <span style={{ fontSize: 13, color: '#2BDE5E', fontFamily: 'monospace' }}>
+                True Positives: {liveResult.veripr_true_positives_kept} · Hallucinations Caught: {liveResult.veripr_hallucinations_caught} · Leaked: {liveResult.veripr_false_positives_leaked} (Naive FPR: {(liveResult.naive_false_positive_rate * 100).toFixed(0)}%)
+              </span>
+            </div>
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr style={{ color: '#999', borderBottom: '1px solid rgba(255,255,255,0.14)' }}>
+                    <th style={{ padding: '8px 10px', textAlign: 'left' }}>Case</th>
+                    <th style={{ padding: '8px 10px', textAlign: 'left' }}>Candidate</th>
+                    <th style={{ padding: '8px 10px', textAlign: 'left' }}>Anchored</th>
+                    <th style={{ padding: '8px 10px', textAlign: 'left' }}>Citations</th>
+                    <th style={{ padding: '8px 10px', textAlign: 'left' }}>VeriPR Gate</th>
+                    <th style={{ padding: '8px 10px', textAlign: 'left' }}>Faithfulness &amp; Reasons</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {liveResult.results.map((r, idx) => (
+                    <tr key={idx} style={{ borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                      <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: '#ccc' }}>{r.case_id}</td>
+                      <td style={{ padding: '8px 10px', color: '#fff' }}>{r.finding}</td>
+                      <td style={{ padding: '8px 10px', color: r.anchored ? '#2BDE5E' : '#f87171' }}>{r.anchored ? (r.relocated ? 'relocated' : 'yes') : 'no'}</td>
+                      <td style={{ padding: '8px 10px', color: r.citation_valid ? '#2BDE5E' : '#f87171' }}>{r.citation_valid ? 'valid' : 'invalid'}</td>
+                      <td style={{ padding: '8px 10px', color: r.veripr_emits ? '#2BDE5E' : '#fbbf24', fontWeight: 600 }}>{r.veripr_emits ? 'EMIT' : 'QUARANTINE'}</td>
+                      <td style={{ padding: '8px 10px', color: '#aaa' }}>{r.faithfulness.toFixed(2)} — {r.reasons.join('; ')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        <div style={{ marginTop: 28, textAlign: 'center' }}>
+          <Link to="/studio" style={{ color: '#2BDE5E', fontSize: 14, fontWeight: 500 }}>
+            Inspect Real Review Sessions &amp; Quarantined Findings in Live Studio →
+          </Link>
+        </div>
+      </main>
+      <Footer />
+    </>
+  );
+}

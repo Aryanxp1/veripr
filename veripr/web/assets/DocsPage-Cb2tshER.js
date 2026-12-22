@@ -1,0 +1,131 @@
+import{u as H,j as e,N as O,F}from"./index-BZz03zEu.js";import{f as D,h as G,b as l}from"./react-D-0ZoiCv.js";import{u as V,e as q,a as M,S as N,M as B,d as W,s as Y}from"./docs-markdown-C51p02ky.js";const x={quickstart:{slug:"quickstart",title:"QuickStart",markdown:`
+VeriPR is a grounded PR review and safe-patch agent engineered to prevent and quarantine LLM hallucinations before findings reach your team.
+
+## 1. Clone and Install
+
+\`\`\`bash
+git clone https://github.com/Aryanxp1/veripr.git
+cd veripr
+python -m venv .venv
+# Windows PowerShell:
+.\\.venv\\Scripts\\Activate.ps1
+# macOS / Linux:
+source .venv/bin/activate
+pip install -e ".[dev]"
+\`\`\`
+
+## 2. Configure Credentials
+
+Copy \`.env.example\` to \`.env\` and provide your OpenAI-compatible API key alongside your Future AGI TraceAI & Evals credentials:
+
+\`\`\`env
+VERIPR_API_KEY=your_llm_api_key
+VERIPR_BASE_URL=https://api.openai.com/v1
+VERIPR_MODEL=gpt-4o-mini
+
+FI_API_KEY=your_future_agi_api_key
+FI_SECRET_KEY=your_future_agi_secret_key
+FI_PROJECT_NAME=veripr-hackathon
+\`\`\`
+
+## 3. Verify Environment
+
+\`\`\`bash
+veripr doctor
+\`\`\`
+
+## 4. Run Your First Grounded Review
+
+\`\`\`bash
+# Review local uncommitted workspace changes
+veripr review --repo /path/to/repo --mode workspace
+
+# Or start the interactive Web Studio & Session Viewer
+veripr serve
+\`\`\`
+`},installation:{slug:"installation",title:"Installation",markdown:'\nVeriPR requires Python 3.11+ and Git on your `PATH`.\n\n## Editable Development Install\n\n```bash\npip install -e ".[dev]"\n```\n\n## Included Stack\n\n| Component | Package | Role |\n|---|---|---|\n| Agent & Server | `fastapi`, `uvicorn`, `openai`, `pydantic` | HTTP API, Web Studio & tool-calling loop |\n| Future AGI Observability | `fi-instrumentation-otel`, `traceai-openai` | End-to-end OpenTelemetry traces |\n| Future AGI Evaluation | `ai-evaluation`, `litellm` | Faithfulness, groundedness & contradiction gates |\n| Persistence | Built-in `sqlite3` | Run history & repo-scoped dismissal memory |\n\n## Verify Tests and Benchmark\n\n```bash\nveripr eval\npytest -v\n```\n'},configuration:{slug:"configuration",title:"Configuration & Providers",markdown:"\nVeriPR works with any OpenAI-compatible model endpoint by setting standard environment variables.\n\n## Supported Environment Variables\n\n| Variable | Description | Default |\n|---|---|---|\n| `VERIPR_API_KEY` | API key for OpenAI, Gemini OpenAI compat, OpenRouter, Groq, or local endpoints | Falls back to `OPENAI_API_KEY` |\n| `VERIPR_BASE_URL` | OpenAI-compatible base URL | `https://api.openai.com/v1` |\n| `VERIPR_MODEL` | Model identifier passed to completions | `gpt-4o-mini` |\n| `FI_API_KEY` | Future AGI Tracing & Evals key | Local heuristic + OTel fallback |\n| `FI_SECRET_KEY` | Future AGI secret key | Local fallback |\n| `FI_PROJECT_NAME` | Project namespace inside Future AGI Observe | `veripr-hackathon` |\n| `VERIPR_ALLOWED_HOSTS` | Comma-separated Host header allowlist for `veripr serve` | `127.0.0.1,localhost,testserver` |\n\n## Custom Team Rules\n\nStore custom review policies in `.veripr/rules.json` and Markdown rule files under `.veripr/rules/`.\n"},"cli-reference":{slug:"cli-reference",title:"CLI Reference",markdown:`
+VeriPR exposes five primary subcommands through the \`veripr\` CLI.
+
+## veripr doctor
+
+Inspects Python version, LLM credentials, base URL, Future AGI keys, and OpenTelemetry registration status.
+
+## veripr review
+
+\`\`\`bash
+veripr review --repo /path/to/repo --mode workspace
+veripr review --repo /path/to/repo --mode staged
+veripr review --repo /path/to/repo --mode range --base main --head HEAD
+veripr review --repo /path/to/repo --mode commit --commit HEAD~1
+veripr review --repo /path/to/repo --pr owner/repo#123
+\`\`\`
+
+Pass \`--json\` to print the full structured \`ReviewRun\` payload, or \`--min-faithfulness 0.50\` to tighten the evaluation threshold.
+
+## veripr eval
+
+Runs the built-in hallucination & faithfulness benchmark suite (\`benchmarks/pr_eval_dataset.json\`) and prints naive vs VeriPR leakage stats.
+
+## veripr apply-patch
+
+\`\`\`bash
+veripr apply-patch <run_id> <finding_id> --approve
+\`\`\`
+
+Validates the patch via \`git apply --check\` and applies it strictly only after human approval.
+
+## veripr serve
+
+\`\`\`bash
+veripr serve --host 127.0.0.1 --port 8787
+\`\`\`
+
+Starts the VeriPR Web Portal & Studio backend on localhost with Host-header DNS-rebinding defense.
+`},architecture:{slug:"architecture",title:"Hybrid Architecture",markdown:"\nVeriPR separates **semantic risk reasoning** (handled by the LLM tool-calling agent) from **deterministic verification** (enforced strictly in Python after model output).\n\n## End-to-End Stage Pipeline\n\n1. **Diff Ingestion & Rule Routing (`diff_parser.py`, `rules.py`):** Parses unified diffs into exact old/new line hunks and selects team rules from `.veripr/rules.json` plus a security content sniffer.\n2. **Observation-Ledger Tool Loop (`agent.py`, `tools.py`):** Every call to `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, and `inspect_python_symbols` mints an immutable `[[obs-xxxxxx]]` provenance record.\n3. **Deterministic Quote Anchoring (`anchor.py`):** Matches quoted `existing_code` snippets against new hunks, full file contents, old hunks, and unique cross-file locations.\n4. **Future AGI TraceAI & Evals (`telemetry.py`, `evaluation.py`):** Measures `faithfulness`, `groundedness`, and `contradiction_detection`, paired with backticked-symbol checking.\n5. **Conservative Fact-Checker & HITL Gate (`github_bridge.py`, `memory.py`):** Validates unified diffs with `git apply --check`, persists dismissals to SQLite memory, and blocks unapproved writes or GitHub comments.\n"},"anti-hallucination":{slug:"anti-hallucination",title:"4-Layer Anti-Hallucination Gate",markdown:`
+Standard AI PR bots routinely guess wrong line numbers, cite fabricated helper functions, or comment on nonexistent code paths. VeriPR traps every failure class in four sequential gates.
+
+## Layer 1 — Observation Citation Verification (\`quarantined_citation\`)
+
+Findings must cite real, succeeded \`[[obs-xxxxxx]]\` IDs from the current session's \`ObservationLedger\`. Any finding referencing an invented ID or a failed tool observation is quarantined.
+
+## Layer 2 — Deterministic Quote Anchoring (\`quarantined_ungrounded\`)
+
+The model quotes verbatim code instead of guessing line numbers. VeriPR anchors across:
+- New-side diff hunks
+- Full post-change file content
+- Old-side deleted hunks
+- Unique cross-file relocation (when a model attributes a snippet to the wrong path), triggering at most one focused re-location pass before hard quarantine.
+
+## Layer 3 — Diff-Proof Fact-Checker (\`quarantined_fact_check\`)
+
+Filters findings explicitly contradicted by added/removed diff evidence while explicitly safeguarding security, memory-safety, and concurrency advisories from over-aggressive suppression.
+
+## Layer 4 — Future AGI Evals & Backticked-Symbol Check (\`quarantined_eval\`)
+
+Combines Future AGI \`ai-evaluation\` faithfulness, groundedness, and contradiction scores with deterministic verification that every backticked code identifier (\`\\\`symbol\\\`\`) actually appears in observed repository context.
+`},"future-agi":{slug:"future-agi",title:"Future AGI TraceAI & Evals",markdown:"\nVeriPR is natively instrumented end-to-end with **Future AGI** observability and evaluation SDKs.\n\n## TraceAI OpenTelemetry Instrumentation\n\n`veripr/telemetry.py` registers `fi_instrumentation.register` (`ProjectType.OBSERVE`) and activates `OpenAIInstrumentor`. Every stage emits linked OTel spans stored both for cloud ingestion and local Studio inspection:\n\n- `veripr.review`\n- `rules.match`\n- `llm.agent_round`\n- `tool.inspect_diff_hunks`, `tool.read_repo_file`, `tool.search_codebase`\n- `anchor.resolve`\n- `eval.finding`\n- `fact_check.execute`\n\nShort-lived CLI runs invoke `force_flush()` via `atexit` so batch spans never drop on exit.\n\n## Evaluation Gating\n\nWhen `FI_API_KEY` and `FI_SECRET_KEY` are present, Turing cloud evaluators (`groundedness`, `is_factually_consistent`) combine with local deterministic NLI and symbol grounding; without keys, VeriPR runs offline deterministic evaluation seamlessly.\n"},"review-rules":{slug:"review-rules",title:"Team Review Rules",markdown:`
+Define repository-specific coding, security, and architectural rules under \`.veripr/\`.
+
+## Rules Registry (\`.veripr/rules.json\`)
+
+Map file path globs or regex patterns to Markdown rule prompts:
+
+\`\`\`json
+{
+  "rules": [
+    {
+      "name": "security-python.md",
+      "patterns": ["*.py"],
+      "priority": 100
+    },
+    {
+      "name": "default.md",
+      "patterns": ["*"],
+      "priority": 1
+    }
+  ]
+}
+\`\`\`
+
+In addition to filename matching, \`TeamRuleEngine\` sniffs diff content for sensitive APIs (SQL interpolation, \`eval\`, \`subprocess\`, secrets, TLS disable flags) so security rules apply automatically even in unconventional modules.
+`},studio:{slug:"studio",title:"Web Studio & Session Viewer",markdown:"\nThe VeriPR Studio replicates the full OpenCodeReview Viewer workflow directly inside your browser via `veripr serve`.\n\n## Capabilities\n\n- **Repositories & Sessions:** Browse grouped repositories, search by path, and launch new local or GitHub PR reviews.\n- **Review Tab:** Inspect Coverage & Anti-Hallucination counts, Token & Eval stats, Severity / Category / Gate filters (`Verified` vs `Quarantined Hallucinations`), local Fixed/Ignored marks, numbered Existing Code vs Suggested Change diffs, and HITL controls.\n- **Analysis & Traces Tab:** Click any `[[obs-xxxxxx]]` citation chip to jump directly to the exact tool output in the Evidence Ledger and inspect every Future AGI OpenTelemetry span waterfall bar.\n- **Compare Sessions:** Diff any two sessions on the same repository into `New`, `Persisting`, `Resolved`, and `Not reviewed` buckets.\n- **Export Offline HTML:** Download any session via `/api/runs/{run_id}/export` as a standalone, self-contained HTML artifact.\n"},"github-bridge":{slug:"github-bridge",title:"GitHub PR Bridge",markdown:'\nReview remote GitHub pull requests directly using an authenticated `gh` CLI installation.\n\n## Fetching & Posting\n\n```bash\nveripr review --repo /path/to/local/clone --pr owner/repo#123\n```\n\nOr run straight from the Web Studio by entering `owner/repo#123` in the **New Review** drawer.\n\n## Approval-First Gate\n\nPosting comments back to GitHub (`POST /api/runs/{run_id}/post-github`) requires:\n1. Findings must hold `status === "verified"`.\n2. At least one finding must have explicit `human_decision === "approved"`.\n\nRequests with zero approved findings return HTTP `409 Conflict` so unreviewed AI text never touches a live pull request.\n'},security:{slug:"security",title:"Host Guard & Safety Controls",markdown:"\nLocalhost developer servers can be targeted by DNS-rebinding or unapproved file-write tricks if left unprotected. VeriPR hardens both boundaries by default.\n\n## DNS-Rebinding Host Allowlist\n\n`veripr/server.py` wraps all HTTP and static routes in `host_and_security_headers` middleware rejecting unexpected `Host` headers with HTTP `403` (default allowed: `127.0.0.1,localhost,testserver`).\n\n## Strict Security Headers\n\nResponses enforce:\n- `X-Content-Type-Options: nosniff`\n- `X-Frame-Options: DENY`\n- `Referrer-Policy: no-referrer`\n- `Content-Security-Policy: default-src 'self'; ... frame-ancestors 'none'`\n\n## Path Containment & Patch Verification\n\nAll repository read/search tools restrict targets strictly inside the configured repository root (`is_relative_to`), and patch application requires both explicit human approval and a clean `git apply --check`.\n"}};function z(o){const c=o.trim().toLowerCase();if(!c)return[];const a=[];for(const r of Object.values(x)){const s=r.markdown.toLowerCase().indexOf(c);if(r.title.toLowerCase().includes(c)||s!==-1){const v=s!==-1?r.markdown.slice(Math.max(0,s-36),s+84).replace(/\s+/g," ").trim():r.markdown.replace(/\s+/g," ").slice(0,100).trim();a.push({slug:r.slug,title:r.title,snippet:v})}}return a}const _=[{groupLabel:"GETTING STARTED",items:[{label:"QuickStart",slug:"quickstart"},{label:"Installation",slug:"installation"},{label:"Configuration & Providers",slug:"configuration"}]},{groupLabel:"CORE ARCHITECTURE",items:[{label:"Hybrid Architecture",slug:"architecture"},{label:"4-Layer Anti-Hallucination Gate",slug:"anti-hallucination"},{label:"Future AGI TraceAI & Evals",slug:"future-agi"},{label:"CLI Reference",slug:"cli-reference"}]},{groupLabel:"INTEGRATIONS & SAFETY",items:[{label:"Team Review Rules",slug:"review-rules"},{label:"Web Studio & Session Viewer",slug:"studio"},{label:"GitHub PR Bridge",slug:"github-bridge"},{label:"Host Guard & HITL Safety",slug:"security"}]}],h=_.flatMap(o=>o.items),J=()=>{const{slug:o}=D(),c=G(),{isMobile:a}=H(),r=o&&o in x?o:"quickstart",s=x[r],[w,v]=l.useState(""),[E,k]=l.useState(""),{searchOpen:A,setSearchOpen:f,searchQuery:I,setSearchQuery:P,searchSelectedIdx:S,setSearchSelectedIdx:T,searchInputRef:C,searchResults:m}=V(z),u=l.useMemo(()=>q(s.markdown),[s.markdown]);l.useEffect(()=>{if(!u.length)return;const t=new IntersectionObserver(i=>{for(const n of i)n.isIntersecting&&v(n.target.id)},{rootMargin:"-80px 0px -60% 0px",threshold:0});return u.map(i=>document.getElementById(i.id)).filter(Boolean).forEach(i=>t.observe(i)),()=>t.disconnect()},[u]);const p=h.findIndex(t=>t.slug===r),y=p>0?h[p-1]:null,b=p>=0&&p<h.length-1?h[p+1]:null,d=l.useCallback(t=>{c(`/docs/${t}`),window.scrollTo(0,0)},[c]),R=l.useCallback(t=>{d(t),f(!1)},[d,f]),j=M(m,S,T,R),L=l.useCallback(t=>{const i=document.getElementById(t);if(i){const n=i.getBoundingClientRect().top+window.scrollY-90;window.scrollTo({top:n,behavior:"smooth"})}},[]);return e.jsxs("div",{style:{minHeight:"100vh",background:"#000000",paddingTop:72},children:[e.jsx(O,{}),e.jsxs("div",{style:{display:"flex",justifyContent:"flex-start",alignItems:"flex-start",maxWidth:1440,margin:"0 auto",minHeight:"calc(100vh - 72px)"},children:[!a&&e.jsxs("nav",{style:{position:"sticky",top:72,width:268,flexShrink:0,height:"calc(100vh - 72px)",overflowY:"auto",padding:"40px 12px 40px 24px"},children:[e.jsx(N,{placeholder:"Search docs…",onClick:()=>f(!0),style:{width:"100%",marginBottom:20}}),_.map((t,i)=>e.jsxs("div",{style:{display:"flex",flexDirection:"column",marginBottom:16},children:[e.jsx("div",{style:{padding:"8px 12px 10px",fontSize:12,fontWeight:600,color:"#ffffff",letterSpacing:"0.05em"},children:t.groupLabel}),t.items.map(n=>{const g=n.slug===r;return e.jsx("div",{onClick:()=>d(n.slug),style:{height:36,display:"flex",alignItems:"center",borderRadius:6,padding:"8px 12px",cursor:"pointer",background:g?"rgba(43, 222, 94, 0.12)":"transparent",color:g?"#2BDE5E":"rgba(255,255,255,0.7)",fontSize:14,fontWeight:g?500:400},children:n.label},n.slug)})]},i))]}),e.jsxs("div",{style:{flex:1,minWidth:0,padding:a?"32px 20px 80px":"40px 48px 80px"},children:[a&&e.jsx("div",{style:{marginBottom:24},children:e.jsx("select",{value:r,onChange:t=>d(t.target.value),style:{width:"100%",padding:"10px 12px",borderRadius:8,background:"#141414",color:"#fff",border:"1px solid rgba(255,255,255,0.16)"},children:h.map(t=>e.jsx("option",{value:t.slug,children:t.label},t.slug))})}),e.jsx("h1",{style:{fontSize:28,fontWeight:700,color:"#FFFFFF",margin:"0 0 28px 0",lineHeight:"36px"},children:s.title}),e.jsx(B,{content:s.markdown}),e.jsxs("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginTop:56},children:[y?e.jsxs("button",{type:"button",onClick:()=>d(y.slug),style:{background:"none",border:"none",cursor:"pointer",display:"flex",alignItems:"center",gap:6,color:"rgba(255,255,255,0.75)",fontSize:14},children:[e.jsx("span",{children:"‹"}),e.jsx("span",{children:y.label})]}):e.jsx("span",{}),b?e.jsxs("button",{type:"button",onClick:()=>d(b.slug),style:{background:"none",border:"none",cursor:"pointer",display:"flex",alignItems:"center",gap:6,color:"rgba(255,255,255,0.75)",fontSize:14},children:[e.jsx("span",{children:b.label}),e.jsx("span",{children:"›"})]}):e.jsx("span",{})]})]}),!a&&u.length>0&&e.jsxs("div",{style:{position:"sticky",top:72,width:224,flexShrink:0,height:"calc(100vh - 72px)",overflowY:"auto",padding:"40px 24px 40px 16px"},children:[e.jsxs("div",{style:{display:"flex",alignItems:"center",gap:8,marginBottom:16},children:[e.jsx("img",{src:W,alt:"",style:{width:20,height:20}}),e.jsx("span",{style:{fontSize:13,fontWeight:500,color:"rgba(255,255,255,0.5)",letterSpacing:"0.05em"},children:"CONTENTS"})]}),e.jsx("div",{style:{display:"flex",flexDirection:"column",gap:8},children:u.map((t,i)=>{const n=t.id===w,g=t.id===E;return e.jsx("button",{type:"button",onClick:()=>L(t.id),onMouseEnter:()=>k(t.id),onMouseLeave:()=>k(""),style:{background:"none",border:"none",cursor:"pointer",textAlign:"left",fontSize:13,fontWeight:n?500:400,color:n?"#2BDE5E":g?"rgba(255,255,255,0.88)":"rgba(255,255,255,0.5)",lineHeight:"20px",padding:0,paddingLeft:t.level===3?14:0},children:t.text},i)})})]})]}),e.jsx(F,{}),A&&e.jsx("div",{style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.65)",zIndex:9999,display:"flex",justifyContent:"center",alignItems:"flex-start",paddingTop:120},onClick:()=>f(!1),children:e.jsxs("div",{style:{width:560,maxWidth:"90vw",background:"#141414",border:"1px solid rgba(255,255,255,0.14)",borderRadius:12,overflow:"hidden"},onClick:t=>t.stopPropagation(),children:[e.jsxs("div",{style:{display:"flex",alignItems:"center",padding:"12px 16px"},children:[e.jsx("img",{src:Y,alt:"",style:{width:16,height:16,opacity:.6}}),e.jsx("input",{ref:C,type:"text",value:I,onChange:t=>P(t.target.value),onKeyDown:j,placeholder:"Search documentation…",style:{flex:1,marginLeft:12,background:"transparent",border:"none",outline:"none",color:"#fff",fontSize:14}})]}),e.jsxs("div",{style:{maxHeight:380,overflowY:"auto"},children:[I&&m.length===0&&e.jsx("div",{style:{padding:"24px 16px",textAlign:"center",color:"rgba(255,255,255,0.45)",fontSize:14},children:"No results found"}),m.map((t,i)=>e.jsxs("button",{type:"button",onClick:()=>R(t.slug),style:{display:"block",width:"100%",padding:"10px 16px",background:i===S?"rgba(255,255,255,0.08)":"transparent",border:"none",textAlign:"left",cursor:"pointer"},children:[e.jsx("div",{style:{color:"#fff",fontSize:14,fontWeight:500,marginBottom:3},children:t.title}),e.jsx("div",{style:{color:"rgba(255,255,255,0.45)",fontSize:12,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"},children:t.snippet})]},t.slug))]})]})})]})};export{J as default};

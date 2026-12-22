@@ -1,0 +1,66 @@
+/* Adapted from alibaba/open-code-review pages/src/styles/leaderboard.css */
+
+.leaderboard {
+  --green: #2bde5e;
+  --line: rgba(255, 255, 255, .16);
+  width: min(1200px, calc(100% - 80px));
+  min-height: calc(100svh - 160px);
+  margin-inline: auto;
+  padding-block: 140px 80px;
+}
+.leaderboard-heading { display: grid; justify-items: center; gap: 12px; margin-bottom: 48px; text-align: center; }
+.leaderboard-eyebrow { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; color: var(--green); font-size: 16px; font-weight: 500; letter-spacing: .48px; }
+.leaderboard-eyebrow span { opacity: .5; }
+.leaderboard-eyebrow a { display: inline-flex; align-items: center; gap: 4px; }
+.leaderboard-eyebrow a:hover { text-decoration: underline; text-underline-offset: 4px; }
+.leaderboard-heading h1 { max-width: 780px; font-size: 36px; line-height: 48px; font-weight: 500; letter-spacing: .96px; text-wrap: balance; color: #fff; }
+.leaderboard-heading p { max-width: 680px; color: #999; line-height: 24px; }
+.leaderboard :focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+
+.leaderboard-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.leaderboard-editions { display: flex; width: fit-content; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; }
+.leaderboard-editions button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-width: 56px; padding: 8px 14px; border-radius: 5px; color: #aaa; font-size: 14px; line-height: 20px; background: transparent; border: none; cursor: pointer; }
+.leaderboard-editions button:hover { color: white; }
+.leaderboard-editions button[aria-current="page"] { color: white; background: #262626; font-weight: 500; }
+.leaderboard-editions small { color: var(--green); font-size: 11px; }
+
+.leaderboard-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+.leaderboard table { width: 100%; min-width: 900px; table-layout: fixed; border-collapse: collapse; font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; text-align: left; }
+.leaderboard-col-rank, .leaderboard-col-f1 { width: 9%; }
+.leaderboard-col-model { width: 22%; }
+.leaderboard-col-source { width: 22%; }
+.leaderboard-col-time { width: 11%; }
+.leaderboard th, .leaderboard td { padding: 10px 12px; vertical-align: middle; }
+.leaderboard th:first-child, .leaderboard td:first-child { padding-left: 20px; }
+.leaderboard thead th { height: 44px; padding-block: 0; color: #999; font-size: 12px; font-weight: 500; letter-spacing: .5px; }
+.leaderboard thead button { display: inline-flex; max-width: 100%; min-height: 44px; align-items: center; gap: 4px; background: none; border: none; color: inherit; font: inherit; cursor: pointer; }
+.leaderboard thead th:not([aria-sort]) img { opacity: .6; }
+.leaderboard thead th[aria-sort='ascending'] img { transform: rotate(180deg); }
+.leaderboard thead th[aria-sort], .leaderboard-active-score { color: var(--green); }
+.leaderboard-active-score { font-weight: 600; white-space: nowrap; }
+.leaderboard tbody tr { height: 62px; border-top: 1px solid var(--line); }
+.leaderboard tbody tr[data-rank='1'] { background: rgba(43, 222, 94, .22); }
+.leaderboard tbody tr[data-rank='2'] { background: rgba(43, 222, 94, .14); }
+.leaderboard tbody tr[data-rank='3'] { background: rgba(43, 222, 94, .08); }
+.leaderboard tbody th { font-weight: 500; color: #fff; }
+.leaderboard tbody small { display: block; color: #a3a3a3; font-size: 12px; line-height: 18px; font-weight: 400; }
+.leaderboard-rank { color: #ccc; }
+.leaderboard-rank [aria-hidden] { font-size: 18px; }
+.leaderboard-tool { display: flex; gap: 7px; align-items: center; color: #ccc; font-size: 13px; }
+.leaderboard-trophy { display: inline; margin-left: 4px; vertical-align: text-bottom; }
+
+.leaderboard-source-filter select {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #141414;
+  color: #eee;
+  font: inherit;
+  font-size: 12px;
+}
+
+@media (max-width: 767px) {
+  .leaderboard { width: calc(100% - 40px); padding-block: 112px 60px; }
+  .leaderboard-heading h1 { font-size: 28px; line-height: 36px; }
+  .leaderboard table { min-width: 760px; }
+}

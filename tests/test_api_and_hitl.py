@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -184,16 +185,28 @@ def test_viewer_replica_endpoints_compare_and_export(tmp_path: Path) -> None:
 
     client = TestClient(create_app(db_path=db_path))
 
-    # Viewer shell and static assets serve cleanly with security headers
-    html_res = client.get("/")
-    assert html_res.status_code == 200
-    assert "VeriPR Viewer" in html_res.text
-    assert "/static/style.css" in html_res.text
-    assert "/static/app.js" in html_res.text
+    # Company portal SPA routes & built Vite/Three.js assets serve cleanly
+    for route in ("/", "/features", "/benchmark", "/docs/quickstart", "/blog", "/studio"):
+        page_res = client.get(route)
+        assert page_res.status_code == 200, route
+        assert "VeriPR" in page_res.text
+        assert "/assets/" in page_res.text
 
-    for asset in ("/static/style.css", "/static/app.js", "/static/pager.js", "/static/a11y.js", "/static/icons/logo.svg"):
+    html_res = client.get("/")
+    asset_paths = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html_res.text)
+    assert asset_paths
+    for asset in (*asset_paths, "/favicon.svg", "/static/style.css", "/static/icons/logo.svg"):
         res = client.get(asset)
         assert res.status_code == 200, asset
+
+    # Unknown API routes stay 404 (not caught by SPA fallback)
+    assert client.get("/api/does-not-exist").status_code == 404
+
+    # Live benchmark API executes cleanly
+    bench = client.get("/api/benchmark")
+    assert bench.status_code == 200
+    assert bench.json()["veripr_false_positives_leaked"] == 0
+    assert bench.json()["veripr_hallucinations_caught"] == 2
 
     # Repositories grouping endpoint
     repos = client.get("/api/repos").json()

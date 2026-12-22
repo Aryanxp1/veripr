@@ -85,8 +85,8 @@ veripr review --repo /path/to/repo --mode workspace
 # Review a live GitHub PR (requires authenticated `gh` CLI)
 veripr review --repo /path/to/repo --pr owner/repo#123
 
-# Launch the OpenCodeReview-faithful Web Viewer (http://127.0.0.1:8787)
-# Repositories -> Sessions -> Session Detail (Review / Analysis & OTel Traces) -> Session Compare & HTML Export
+# Launch the VeriPR Web Portal & Studio (http://127.0.0.1:8787)
+# Includes: Landing (/), Benchmark (/benchmark), Docs (/docs), Blog (/blog), and Live Studio (/studio)
 veripr serve
 ```
 

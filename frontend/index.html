@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VeriPR — Zero-Hallucination PR Review Agent</title>
+  <meta name="description" content="Grounded enterprise code review agent with deterministic quote anchoring, observation citations, Future AGI TraceAI & Evals, and human-gated safe patching." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    html, body { margin: 0; background-color: #000000; color: #ffffff; }
+    #root:empty::after {
+      content: "";
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: 28px;
+      height: 28px;
+      margin: -14px 0 0 -14px;
+      border: 2px solid rgba(255, 255, 255, 0.15);
+      border-top-color: #2BDE5E;
+      border-radius: 50%;
+      animation: veripr-boot-spin 0.8s linear infinite;
+    }
+    @keyframes veripr-boot-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { #root:empty::after { animation: none; } }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

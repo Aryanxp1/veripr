@@ -1,78 +1,34 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VeriPR Viewer</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VeriPR — Zero-Hallucination PR Review Agent</title>
+  <meta name="description" content="Grounded enterprise code review agent with deterministic quote anchoring, observation citations, Future AGI TraceAI & Evals, and human-gated safe patching." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    html, body { margin: 0; background-color: #000000; color: #ffffff; }
+    #root:empty::after {
+      content: "";
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: 28px;
+      height: 28px;
+      margin: -14px 0 0 -14px;
+      border: 2px solid rgba(255, 255, 255, 0.15);
+      border-top-color: #2BDE5E;
+      border-radius: 50%;
+      animation: veripr-boot-spin 0.8s linear infinite;
+    }
+    @keyframes veripr-boot-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { #root:empty::after { animation: none; } }
+  </style>
+  <script type="module" crossorigin src="/assets/index-BZz03zEu.js"></script>
+  <link rel="modulepreload" crossorigin href="/assets/react-D-0ZoiCv.js">
+  <link rel="stylesheet" crossorigin href="/assets/index-rsBf0eMy.css">
 </head>
 <body>
-  <nav class="breadcrumb" aria-label="Breadcrumb">
-    <a class="nav-brand" href="#/">
-      <span class="brand-icon" aria-hidden="true">
-        <img src="/static/icons/logo.svg" alt="" />
-      </span>
-      VeriPR Viewer
-    </a>
-    <span id="navCrumbs" style="display:inline-flex;align-items:center;gap:0.5rem;"></span>
-    <div class="nav-right">
-      <span id="healthBadge" class="nav-status-pill" title="Backend &amp; Future AGI runtime status">Checking…</span>
-      <button type="button" id="themeToggle" class="nav-btn" title="Switch color theme (Auto / Light / Dark)">Theme: Auto</button>
-      <button type="button" id="newReviewToggle" class="nav-btn nav-btn-primary">+ New Review</button>
-    </div>
-  </nav>
-
-  <main id="appRoot">
-    <section id="launcherCard" class="launcher-card" hidden aria-label="Run Grounded Review">
-      <div class="launcher-grid">
-        <div class="launcher-field">
-          <label for="repoPathInput">Local Git Repo Path</label>
-          <input id="repoPathInput" type="text" placeholder="C:\Users\...\repo" />
-        </div>
-        <div class="launcher-field">
-          <label for="diffModeInput">Diff Mode</label>
-          <select id="diffModeInput">
-            <option value="workspace">workspace (vs HEAD)</option>
-            <option value="staged">staged</option>
-            <option value="range">range (base..head)</option>
-            <option value="commit">commit</option>
-          </select>
-        </div>
-        <div class="launcher-field" id="rangeBaseWrap" hidden>
-          <label for="baseRefInput">Base Ref</label>
-          <input id="baseRefInput" type="text" placeholder="main" />
-        </div>
-        <div class="launcher-field" id="rangeHeadWrap" hidden>
-          <label for="headRefInput">Head Ref</label>
-          <input id="headRefInput" type="text" placeholder="HEAD" />
-        </div>
-        <div class="launcher-field" id="commitWrap" hidden>
-          <label for="commitInput">Commit SHA</label>
-          <input id="commitInput" type="text" placeholder="HEAD~1" />
-        </div>
-        <div class="launcher-field">
-          <label for="prRefInput">GitHub PR (optional)</label>
-          <input id="prRefInput" type="text" placeholder="owner/repo#123 or URL" />
-        </div>
-        <div class="launcher-field">
-          <label for="modelInput">Model Override (optional)</label>
-          <input id="modelInput" type="text" placeholder="default from .env" />
-        </div>
-      </div>
-      <div class="launcher-actions">
-        <button type="button" id="runReviewBtn" class="nav-btn nav-btn-primary">Run Grounded Review</button>
-        <button type="button" id="closeLauncherBtn" class="nav-btn">Close</button>
-        <span id="launcherStatus" class="launcher-status"></span>
-      </div>
-    </section>
-
-    <div id="viewMount">
-      <div class="empty-state"><p class="empty-state-text">Loading VeriPR Viewer…</p></div>
-    </div>
-  </main>
-
-  <script src="/static/a11y.js"></script>
-  <script src="/static/pager.js"></script>
-  <script src="/static/app.js"></script>
+  <div id="root"></div>
 </body>
 </html>
