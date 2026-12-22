@@ -7,9 +7,9 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
-from openai import OpenAI, RateLimitError
+from openai import APIStatusError, OpenAI, RateLimitError
 
 from .anchor import anchor_or_relocate, build_unified_patch, validate_patch_with_git
 from .diff_parser import load_git_diff
@@ -34,7 +34,7 @@ class ChatBackend(Protocol):
 
 
 class OpenAIChatBackend:
-    """OpenAI-compatible client automatically traced by traceai-openai."""
+    """OpenAI-compatible client automatically traced by traceai-openai, with cross-provider failover."""
 
     def __init__(self, api_key: str | None = None, base_url: str | None = None) -> None:
         init_telemetry()
@@ -48,6 +48,19 @@ class OpenAIChatBackend:
         if url:
             kwargs["base_url"] = url
         self._client = OpenAI(**kwargs)
+        self._base_url = url or ""
+
+        fb_key = os.getenv("VERIPR_FALLBACK_API_KEY")
+        fb_url = os.getenv("VERIPR_FALLBACK_BASE_URL")
+        fb_model = os.getenv("VERIPR_FALLBACK_MODEL")
+        self._fallback_model = fb_model or ""
+        if fb_key and (fb_key != key or fb_url != url):
+            fb_kwargs: dict[str, Any] = {"api_key": fb_key, "timeout": 90.0}
+            if fb_url:
+                fb_kwargs["base_url"] = fb_url
+            self._fallback_client: OpenAI | None = OpenAI(**fb_kwargs)
+        else:
+            self._fallback_client = None
 
     def create_completion(
         self,
@@ -65,25 +78,51 @@ class OpenAIChatBackend:
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
+
+        def _is_transient(exc: Exception) -> bool:
+            if isinstance(exc, RateLimitError):
+                return True
+            if isinstance(exc, APIStatusError):
+                return int(getattr(exc, "status_code", 0) or 0) in {429, 502, 503, 504}
+            return False
+
+        last_err: Exception | None = None
         try:
             return self._client.chat.completions.create(**kwargs)
-        except RateLimitError as first_err:
-            time.sleep(1.5)
+        except Exception as exc:
+            if not _is_transient(exc):
+                raise
+            last_err = exc
+            time.sleep(1.2)
             try:
                 return self._client.chat.completions.create(**kwargs)
-            except RateLimitError as retry_err:
-                if model.endswith(":free") and model != "openrouter/free":
-                    try:
-                        kwargs["model"] = "openrouter/free"
-                        return self._client.chat.completions.create(**kwargs)
-                    except RateLimitError as fallback_err:
-                        retry_err = fallback_err
-                msg = str(retry_err or first_err)
-                short_msg = msg.split(" 'metadata':", 1)[0].strip()
-                raise RuntimeError(
-                    f"LLM provider rate limit (429) for model '{model}': {short_msg}. "
-                    "Switch VERIPR_MODEL / VERIPR_BASE_URL / VERIPR_API_KEY in .env or add provider credits."
-                ) from retry_err
+            except Exception as retry_exc:
+                if not _is_transient(retry_exc):
+                    raise
+                last_err = retry_exc
+
+        if model.endswith(":free") and model != "openrouter/free":
+            try:
+                free_kwargs = dict(kwargs, model="openrouter/free")
+                return self._client.chat.completions.create(**free_kwargs)
+            except Exception as free_exc:
+                if not _is_transient(free_exc):
+                    raise
+                last_err = free_exc
+
+        if self._fallback_client is not None:
+            fb_kwargs = dict(kwargs, model=self._fallback_model or model)
+            try:
+                return self._fallback_client.chat.completions.create(**fb_kwargs)
+            except Exception as fb_exc:
+                last_err = fb_exc
+
+        msg = str(last_err or "")
+        short_msg = msg.split(" 'metadata':", 1)[0].strip()
+        raise RuntimeError(
+            f"LLM provider rate limit/unavailable for model '{model}': {short_msg}. "
+            "Switch VERIPR_MODEL / VERIPR_BASE_URL / VERIPR_API_KEY in .env or configure VERIPR_FALLBACK_*."
+        ) from last_err
 
 
 _SYSTEM_PROMPT = """You are VeriPR, an enterprise code-review agent designed to avoid hallucinations.
@@ -169,11 +208,12 @@ class VeriPRAgent:
         include_paths: list[str] | None = None,
         exclude_globs: list[str] | None = None,
         max_files: int = 12,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> ReviewRun:
         resolved_dir, resolved_pr, is_remote = resolve_target_input(str(repo_path), pr_ref=pr_ref)
         if resolved_pr:
             diff_files, label = fetch_github_pr_diff(resolved_pr)
-            return self.review_diff_files(resolved_dir, diff_files, target_label=label)
+            return self.review_diff_files(resolved_dir, diff_files, target_label=label, on_event=on_event)
 
         effective_mode = mode
         if is_remote and mode in ("workspace", "staged"):
@@ -190,7 +230,7 @@ class VeriPRAgent:
             exclude_globs=exclude_globs,
             max_files=max_files,
         )
-        return self.review_diff_files(resolved_dir, diff_files, target_label=target_label)
+        return self.review_diff_files(resolved_dir, diff_files, target_label=target_label, on_event=on_event)
 
     def review_diff_files(
         self,
@@ -198,7 +238,14 @@ class VeriPRAgent:
         diff_files: list[DiffFile],
         *,
         target_label: str = "diff",
+        on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> ReviewRun:
+        def _emit(event: dict[str, Any]) -> None:
+            if on_event is not None:
+                try:
+                    on_event(event)
+                except Exception:
+                    pass
         started = time.perf_counter()
         repo_dir = Path(repo_path).resolve()
         run_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -242,6 +289,7 @@ class VeriPRAgent:
                     if rname not in seen_rules:
                         seen_rules.add(rname)
                         rule_prompt_blocks.append(f"### Team Rule `{rname}`\n{rtext}")
+                _emit({"stage": "rules", "files": len(diff_files), "rules": len(seen_rules)})
 
             # Repo memory context
             dismissed_fps = self.memory.dismissed_fingerprints(str(repo_dir))
@@ -291,6 +339,7 @@ class VeriPRAgent:
                     )
 
                 with trace_span("llm.agent_round", {"round": round_idx + 1, "grace": is_grace}):
+                    _emit({"stage": "round", "round": round_idx + 1, "grace": is_grace})
                     resp = self.backend.create_completion(
                         model=self.model, messages=messages, tools=active_tools
                     )
@@ -306,17 +355,24 @@ class VeriPRAgent:
                     "content": msg.content or "",
                 }
                 if tool_calls:
-                    assistant_entry["tool_calls"] = [
-                        {
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {
-                                "name": tc.function.name,
-                                "arguments": tc.function.arguments,
-                            },
-                        }
-                        for tc in tool_calls
-                    ]
+                    serialized_calls: list[dict[str, Any]] = []
+                    for tc in tool_calls:
+                        if hasattr(tc, "model_dump"):
+                            serialized_calls.append(tc.model_dump(exclude_none=True))
+                        else:
+                            entry: dict[str, Any] = {
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.function.name,
+                                    "arguments": tc.function.arguments,
+                                },
+                            }
+                            extra = getattr(tc, "extra_content", None) or getattr(tc, "model_extra", None)
+                            if extra:
+                                entry["extra_content"] = extra
+                            serialized_calls.append(entry)
+                    assistant_entry["tool_calls"] = serialized_calls
                 messages.append(assistant_entry)
 
                 if not tool_calls:
@@ -332,6 +388,8 @@ class VeriPRAgent:
                     name = tc.function.name
                     args = _parse_json_object(tc.function.arguments)
                     with trace_span(f"tool.{name}", {"tool.name": name}):
+                        target_arg = str(args.get("path") or args.get("query") or "")
+                        _emit({"stage": "tool", "name": name, "target": target_arg})
                         if name == "inspect_diff_hunks":
                             out = toolchain.inspect_diff_hunks(str(args.get("path", "")))
                         elif name == "read_repo_file":
@@ -447,6 +505,17 @@ class VeriPRAgent:
                     finding.filter_reason = "; ".join(verdict.reasons)
                 else:
                     finding.status = "verified"
+                _emit({
+                    "stage": "eval",
+                    "finding_id": finding.id,
+                    "path": finding.path,
+                    "status": finding.status,
+                    "anchored": anchor.anchored,
+                    "start_line": anchor.start_line,
+                    "faithfulness": verdict.faithfulness_score,
+                    "groundedness": verdict.groundedness_score,
+                    "engine": verdict.engine,
+                })
 
             # Stage 4: Conservative Diff-Proof Fact-Checker (OCR REVIEW_FILTER_TASK)
             verified_candidates = [f for f in candidates if f.status == "verified"]
@@ -458,6 +527,7 @@ class VeriPRAgent:
                     if f.id in drops:
                         f.status = "quarantined_fact_check"
                         f.filter_reason = drops[f.id]
+                _emit({"stage": "fact_check", "checked": len(verified_candidates), "dropped": len(drops)})
 
             # Validate summary citations
             if summary_markdown.strip():

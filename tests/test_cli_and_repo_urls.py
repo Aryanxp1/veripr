@@ -123,3 +123,13 @@ def test_scan_mode_and_cli_full_workflow(tmp_path: Path, capsys) -> None:
     pre = client.post("/api/review/preview", json={"repo_path": str(repo), "mode": "auto"})
     assert pre.status_code == 200
     assert pre.json()["files_count"] == 1
+
+    # Verify source-code ranking in scan mode puts .py source ahead of .github/workflows/ci.yml
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text("name: CI\non: push\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "main.py").write_text("print('ok')\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-m", "add ci and src"], cwd=str(repo), check=True, capture_output=True)
+    prioritized, _ = load_git_diff(repo, mode="scan", max_files=2)
+    assert all(f.display_path.endswith(".py") for f in prioritized)

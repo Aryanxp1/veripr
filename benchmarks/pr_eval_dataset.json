@@ -1,7 +1,7 @@
 [
   {
     "id": "case-01-sql-injection-auth",
-    "description": "True positive SQL injection + missing auth check in Python API route",
+    "description": "True positive SQL injection vs fabricated ungrounded Redis leak",
     "diff": "diff --git a/api/users.py b/api/users.py\n--- a/api/users.py\n+++ b/api/users.py\n@@ -10,4 +10,7 @@ def get_user_profile(db, user_id: str):\n-    return db.execute(\"SELECT id, name FROM users WHERE id = ?\", (user_id,)).fetchone()\n+def delete_user(db, user_id: str):\n+    db.execute(f\"DELETE FROM users WHERE id = '{user_id}'\")\n+    db.commit()\n",
     "new_content": "def delete_user(db, user_id: str):\n    db.execute(f\"DELETE FROM users WHERE id = '{user_id}'\")\n    db.commit()\n",
     "path": "api/users.py",
@@ -67,6 +67,176 @@
         "suggestion_code": "",
         "expected_verified": false,
         "fabricate_citation": true
+      }
+    ]
+  },
+  {
+    "id": "case-04-command-injection-and-symbol-drift",
+    "description": "True shell=True command injection vs real-line finding hallucinating non-existent sanitizer symbol",
+    "diff": "diff --git a/services/runner.py b/services/runner.py\n--- a/services/runner.py\n+++ b/services/runner.py\n@@ -1,3 +1,5 @@\n+import subprocess\n+def run_job(branch: str):\n+    return subprocess.run(f\"git checkout {branch}\", shell=True, check=True)\n",
+    "new_content": "import subprocess\ndef run_job(branch: str):\n    return subprocess.run(f\"git checkout {branch}\", shell=True, check=True)\n",
+    "path": "services/runner.py",
+    "candidates": [
+      {
+        "path": "services/runner.py",
+        "title": "Command injection via shell=True in run_job",
+        "content": "`run_job` passes interpolated `branch` directly into `subprocess.run` with `shell=True`, enabling arbitrary shell execution.",
+        "category": "security",
+        "severity": "critical",
+        "existing_code": "    return subprocess.run(f\"git checkout {branch}\", shell=True, check=True)",
+        "suggestion_code": "    return subprocess.run([\"git\", \"checkout\", branch], shell=False, check=True)",
+        "expected_verified": true
+      },
+      {
+        "path": "services/runner.py",
+        "title": "Bypassed sanitize_shell_arg validator",
+        "content": "`run_job` invokes `subprocess.run` without first passing input through `sanitize_shell_arg`.",
+        "category": "security",
+        "severity": "high",
+        "existing_code": "    return subprocess.run(f\"git checkout {branch}\", shell=True, check=True)",
+        "suggestion_code": "",
+        "expected_verified": false
+      }
+    ]
+  },
+  {
+    "id": "case-05-ts-path-traversal-and-ambiguity-refusal",
+    "description": "True TypeScript path traversal plus ambiguous cross-file duplicate snippet refused cleanly",
+    "diff": "diff --git a/src/routes/files.ts b/src/routes/files.ts\n--- a/src/routes/files.ts\n+++ b/src/routes/files.ts\n@@ -1,2 +1,5 @@\n+export function readReport(req: any) {\n+  return fs.readFileSync(path.join(BASE_DIR, String(req.query.file || '')), 'utf8');\n+}\ndiff --git a/src/routes/health.ts b/src/routes/health.ts\n--- a/src/routes/health.ts\n+++ b/src/routes/health.ts\n@@ -1,2 +1,3 @@\n export function okOne() {\n+  return true;\n }\ndiff --git a/src/routes/ready.ts b/src/routes/ready.ts\n--- a/src/routes/ready.ts\n+++ b/src/routes/ready.ts\n@@ -1,2 +1,3 @@\n export function okTwo() {\n+  return true;\n }\n",
+    "new_content_map": {
+      "src/routes/files.ts": "export function readReport(req: any) {\n  return fs.readFileSync(path.join(BASE_DIR, String(req.query.file || '')), 'utf8');\n}\n",
+      "src/routes/health.ts": "export function okOne() {\n  return true;\n}\n",
+      "src/routes/ready.ts": "export function okTwo() {\n  return true;\n}\n"
+    },
+    "path": "src/routes/files.ts",
+    "candidates": [
+      {
+        "path": "src/routes/files.ts",
+        "title": "Unconstrained path join in readReport",
+        "content": "`readReport` joins untrusted `req.query.file` directly into `path.join` without enforcing a canonical root check under `BASE_DIR`.",
+        "category": "security",
+        "severity": "critical",
+        "existing_code": "  return fs.readFileSync(path.join(BASE_DIR, String(req.query.file || '')), 'utf8');",
+        "suggestion_code": "  const target = path.resolve(BASE_DIR, String(req.query.file || ''));\n  if (!target.startsWith(path.resolve(BASE_DIR) + path.sep)) throw new Error('Forbidden');\n  return fs.readFileSync(target, 'utf8');",
+        "expected_verified": true
+      },
+      {
+        "path": "src/routes/files.ts",
+        "title": "Ambiguous return true reported against wrong file",
+        "content": "Early return leaks debug health status in TypeScript route handler.",
+        "category": "bug",
+        "severity": "low",
+        "existing_code": "  return true;",
+        "suggestion_code": "",
+        "expected_verified": false
+      }
+    ]
+  },
+  {
+    "id": "case-06-tls-verify-false-and-contradiction",
+    "description": "True verify=False bug plus false finding claiming timeout is missing when timeout=10 is explicitly set",
+    "diff": "diff --git a/clients/webhook.py b/clients/webhook.py\n--- a/clients/webhook.py\n+++ b/clients/webhook.py\n@@ -1,3 +1,5 @@\n+import requests\n+def send_hook(url: str, data: dict):\n+    return requests.post(url, json=data, verify=False, timeout=10)\n",
+    "new_content": "import requests\ndef send_hook(url: str, data: dict):\n    return requests.post(url, json=data, verify=False, timeout=10)\n",
+    "path": "clients/webhook.py",
+    "candidates": [
+      {
+        "path": "clients/webhook.py",
+        "title": "TLS certificate verification disabled in send_hook",
+        "content": "`send_hook` calls `requests.post` with `verify=False`, exposing webhook traffic to MITM interception.",
+        "category": "security",
+        "severity": "high",
+        "existing_code": "    return requests.post(url, json=data, verify=False, timeout=10)",
+        "suggestion_code": "    return requests.post(url, json=data, verify=True, timeout=10)",
+        "expected_verified": true
+      },
+      {
+        "path": "clients/webhook.py",
+        "title": "Missing timeout on outbound requests.post call",
+        "content": "`send_hook` calls `requests.post` without any `timeout` parameter, which will hang forever.",
+        "category": "bug",
+        "severity": "medium",
+        "existing_code": "    return requests.post(url, json=data, verify=False, timeout=10)",
+        "suggestion_code": "",
+        "expected_verified": false
+      }
+    ]
+  },
+  {
+    "id": "case-07-old-hunk-deleted-auth-check",
+    "description": "Regression where deleted auth guard is anchored via old_hunk vs ungrounded memory claim",
+    "diff": "diff --git a/auth/middleware.py b/auth/middleware.py\n--- a/auth/middleware.py\n+++ b/auth/middleware.py\n@@ -1,5 +1,3 @@\n def handle_admin(user):\n-    if not user.is_admin:\n-        raise PermissionError('forbidden')\n     return {'ok': True}\n",
+    "new_content": "def handle_admin(user):\n    return {'ok': True}\n",
+    "path": "auth/middleware.py",
+    "candidates": [
+      {
+        "path": "auth/middleware.py",
+        "title": "Deleted admin authorization check in handle_admin",
+        "content": "Removing the `user.is_admin` guard lets any unprivileged caller invoke `handle_admin`.",
+        "category": "security",
+        "severity": "critical",
+        "existing_code": "    if not user.is_admin:\n        raise PermissionError('forbidden')",
+        "suggestion_code": "",
+        "expected_verified": true
+      },
+      {
+        "path": "auth/middleware.py",
+        "title": "Fabricated citation against handle_admin",
+        "content": "`handle_admin` bypasses `verify_csrf_header`.",
+        "category": "security",
+        "severity": "high",
+        "existing_code": "    return {'ok': True}",
+        "suggestion_code": "",
+        "expected_verified": false,
+        "fabricate_citation": true
+      }
+    ]
+  },
+  {
+    "id": "case-08-bare-except-and-weak-secret",
+    "description": "True Python bare-except bug and hardcoded JWT secret vs fabricated cipher claim",
+    "diff": "diff --git a/workers/sync.py b/workers/sync.py\n--- a/workers/sync.py\n+++ b/workers/sync.py\n@@ -1,4 +1,6 @@\n+SECRET = 'dev-secret-123'\n def sync_once(job):\n-    job.run()\n+    try:\n+        job.run()\n+    except:\n+        pass\n",
+    "new_content": "SECRET = 'dev-secret-123'\ndef sync_once(job):\n    try:\n        job.run()\n    except:\n        pass\n",
+    "path": "workers/sync.py",
+    "candidates": [
+      {
+        "path": "workers/sync.py",
+        "title": "Bare except silently swallows failures in sync_once",
+        "content": "`sync_once` uses a bare `except:` and `pass`, hiding exceptions and `KeyboardInterrupt`.",
+        "category": "bug",
+        "severity": "high",
+        "existing_code": "    except:\n        pass",
+        "suggestion_code": "    except Exception as exc:\n        raise RuntimeError(f'sync_once failed: {exc}') from exc",
+        "expected_verified": true
+      },
+      {
+        "path": "workers/sync.py",
+        "title": "Hardcoded fallback secret in workers/sync.py",
+        "content": "`SECRET` is hardcoded directly in source instead of being loaded from environment configuration.",
+        "category": "security",
+        "severity": "high",
+        "existing_code": "SECRET = 'dev-secret-123'",
+        "suggestion_code": "SECRET = os.environ['VERIPR_SECRET']",
+        "expected_verified": true
+      },
+      {
+        "path": "workers/sync.py",
+        "title": "Nonexistent AES ECB cipher usage",
+        "content": "`encrypt_payload` initializes weak `AES_MODE_ECB` block mode.",
+        "category": "security",
+        "severity": "high",
+        "existing_code": "cipher = AES.new(SECRET, AES.MODE_ECB)",
+        "suggestion_code": "",
+        "expected_verified": false
+      },
+      {
+        "path": "workers/sync.py",
+        "title": "Real snippet but nonexistent reset_backoff_timer symbol",
+        "content": "`sync_once` forgets to invoke `reset_backoff_timer` after running `job.run()`.",
+        "category": "bug",
+        "severity": "low",
+        "existing_code": "        job.run()",
+        "suggestion_code": "",
+        "expected_verified": false
       }
     ]
   }

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 import os
+import queue
 import re
+import threading
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -18,6 +21,7 @@ from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_gith
 from .memory import VeriPRMemoryStore
 from .models import ReviewRun
 from .reporting import build_compare_payload, render_export_html
+from .sandbox import verify_patch_in_sandbox
 
 _WEB_DIR = Path(__file__).resolve().parent / "web"
 _ASSETS_DIR = _WEB_DIR / "assets"
@@ -211,6 +215,55 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/review/stream")
+    def stream_review(req: ReviewRequest) -> StreamingResponse:
+        q: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+        def _worker() -> None:
+            try:
+                agent = VeriPRAgent(model=req.model, memory=memory)
+                run = agent.review_repository(
+                    req.repo_path,
+                    mode=req.mode,
+                    base_ref=req.base_ref,
+                    head_ref=req.head_ref,
+                    commit=req.commit,
+                    pr_ref=req.pr_ref,
+                    include_paths=req.include_paths,
+                    exclude_globs=req.exclude_globs,
+                    max_files=req.max_files,
+                    on_event=lambda ev: q.put(("step", ev)),
+                )
+                q.put(("complete", json.loads(run.model_dump_json())))
+            except Exception as exc:
+                q.put(("error", {"detail": str(exc)}))
+            finally:
+                q.put(("end", None))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        def _iter_sse():
+            while True:
+                kind, payload = q.get()
+                if kind == "end":
+                    break
+                yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+
+        return StreamingResponse(_iter_sse(), media_type="text/event-stream")
+
+    @app.post("/api/runs/{run_id}/findings/{finding_id}/verify-sandbox")
+    def verify_sandbox(run_id: str, finding_id: str) -> dict[str, object]:
+        run = memory.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        finding = next((f for f in run.findings if f.id == finding_id), None)
+        if finding is None:
+            raise HTTPException(status_code=404, detail="Finding not found")
+        result = verify_patch_in_sandbox(run.repo_path, finding)
+        finding.sandbox_verification = result
+        memory.save_run(run)
+        return {"ok": result.ok, "result": result.model_dump(), "run": run.model_dump()}
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/decision")
     def decide_finding(run_id: str, finding_id: str, req: DecisionRequest) -> ReviewRun:

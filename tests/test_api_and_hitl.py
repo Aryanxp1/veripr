@@ -78,12 +78,19 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
     early_gh = client.post("/api/runs/run_hitl_1/post-github", json={"pr_ref": "org/repo#1"})
     assert early_gh.status_code == 409
 
-    # Approve finding -> apply succeeds cleanly
+    # Approve finding -> verify in isolated worktree sandbox -> apply succeeds cleanly
     approved = client.post(
         "/api/runs/run_hitl_1/findings/f-001/decision",
         json={"decision": "approved", "reason": "Confirmed bug"},
     )
     assert approved.status_code == 200
+
+    sandbox_res = client.post("/api/runs/run_hitl_1/findings/f-001/verify-sandbox")
+    assert sandbox_res.status_code == 200
+    assert sandbox_res.json()["ok"] is True
+    assert sandbox_res.json()["result"]["ran"] is True
+    wt_list = subprocess.run(["git", "worktree", "list"], cwd=str(repo), capture_output=True, text=True, check=True).stdout
+    assert len([ln for ln in wt_list.splitlines() if ln.strip()]) == 1
 
     applied = client.post("/api/runs/run_hitl_1/findings/f-001/apply")
     assert applied.status_code == 200
@@ -208,8 +215,10 @@ def test_viewer_replica_endpoints_compare_and_export(tmp_path: Path) -> None:
     # Live benchmark API executes cleanly
     bench = client.get("/api/benchmark")
     assert bench.status_code == 200
+    assert bench.json()["veripr_true_positives_kept"] == 8
     assert bench.json()["veripr_false_positives_leaked"] == 0
-    assert bench.json()["veripr_hallucinations_caught"] == 2
+    assert bench.json()["veripr_hallucinations_caught"] == 8
+    assert len(bench.json()["ablation"]) == 3
 
     # Repositories grouping endpoint
     repos = client.get("/api/repos").json()

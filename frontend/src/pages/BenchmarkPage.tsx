@@ -28,21 +28,45 @@ function topScores(rows: BenchmarkRow[], field: Metric) {
   return [...new Set(rows.map((r) => r[field]))].sort((a, b) => b - a).slice(0, trophies.length);
 }
 
+interface LiveAblationRow {
+  system: string;
+  detail: string;
+  source: string;
+  version: string;
+  tp: number;
+  fp: number;
+  traps_total: number;
+  expected_tp: number;
+  avg_faithfulness: number;
+  duration_ms: number;
+  precision: number;
+  recall: number;
+  f1: number;
+}
+
 interface LiveBenchResult {
+  cases_count?: number;
   total_candidate_findings: number;
   naive_false_positive_rate: number;
   veripr_true_positives_kept: number;
   veripr_false_positives_leaked: number;
   veripr_hallucinations_caught: number;
+  avg_faithfulness?: number;
+  duration_ms?: number;
+  eval_engines?: string[];
+  ablation?: LiveAblationRow[];
   results: Array<{
     case_id: string;
     finding: string;
     expected_valid: boolean;
     veripr_emits: boolean;
     anchored: boolean;
+    anchor_side?: string;
     relocated: boolean;
     citation_valid: boolean;
     faithfulness: number;
+    groundedness?: number;
+    eval_engine?: string;
     reasons: string[];
   }>;
 }
@@ -133,7 +157,7 @@ function ResultsTable({ edition }: { edition: BenchmarkEdition }) {
             <td>{formatDuration(row.usage.avgSeconds)}</td>
             <td>
               {row.faithfulness !== null ? `${row.faithfulness.toFixed(2)} eval` : '-'}
-              <small>{formatTokens(row.usage.avgTokens)} tokens</small>
+              <small>{row.usage.avgTokens !== null ? `${formatTokens(row.usage.avgTokens)} tokens` : `${edition.references} candidates`}</small>
             </td>
           </tr>
         ))}
@@ -145,10 +169,31 @@ function ResultsTable({ edition }: { edition: BenchmarkEdition }) {
 export default function BenchmarkPage() {
   const { editionId = latestEdition.id } = useParams();
   const [selectedId, setSelectedId] = useState(editions.some((e) => e.id === editionId) ? editionId : latestEdition.id);
-  const edition = editions.find((e) => e.id === selectedId) ?? latestEdition;
+  const baseEdition = editions.find((e) => e.id === selectedId) ?? latestEdition;
   const [liveResult, setLiveResult] = useState<LiveBenchResult | null>(null);
   const [runningLive, setRunningLive] = useState(false);
   const [liveError, setLiveError] = useState('');
+
+  const edition: BenchmarkEdition = liveResult?.ablation && baseEdition.id === 'v0.1-ablation'
+    ? {
+        ...baseEdition,
+        references: liveResult.total_candidate_findings,
+        rows: liveResult.ablation.map((a) => ({
+          model: a.system,
+          provider: a.detail,
+          source: a.source,
+          source_version: a.version,
+          f1: a.f1,
+          precision: a.precision,
+          recall: a.recall,
+          precisionDetail: `${a.tp} / ${a.tp + a.fp} kept`,
+          recallDetail: `${a.fp} / ${a.traps_total} leaked`,
+          faithfulness: a.avg_faithfulness,
+          hallucinationsLeaked: a.fp,
+          usage: { avgSeconds: a.duration_ms ? Number((a.duration_ms / Math.max(1, liveResult.total_candidate_findings) / 1000).toFixed(2)) : 0.0, avgTokens: null },
+        })),
+      }
+    : baseEdition;
 
   async function handleRunLiveBenchmark() {
     setRunningLive(true);

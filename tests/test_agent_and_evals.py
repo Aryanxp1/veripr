@@ -188,7 +188,11 @@ class _ScriptedBackend:
         return _Resp([_Choice(_Message(content="Done"))])
 
 
-def test_agent_catches_all_hallucination_classes_and_records_traces(tmp_path: Path) -> None:
+def test_agent_catches_all_hallucination_classes_and_records_traces(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("FI_API_KEY", raising=False)
+    monkeypatch.delenv("FI_SECRET_KEY", raising=False)
+    # Prevent fi.evals lazy dotenv loading from enabling remote Turing mid-test; isolate deterministic + Stage 4 gates.
+    monkeypatch.setattr("veripr.evaluation._select_eval_engine", lambda: ("local", None, False))
     repo = tmp_path / "repo"
     (repo / "api").mkdir(parents=True)
     subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
@@ -235,9 +239,12 @@ def test_benchmark_runner_and_cloud_fallback(monkeypatch) -> None:
     from veripr.benchmark import run_benchmark
 
     report = run_benchmark()
-    assert report["veripr_true_positives_kept"] == 2
+    assert report["cases_count"] == 8
+    assert report["total_candidate_findings"] == 16
+    assert report["veripr_true_positives_kept"] == 8
     assert report["veripr_false_positives_leaked"] == 0
-    assert report["veripr_hallucinations_caught"] == 2
+    assert report["veripr_hallucinations_caught"] == 8
+    assert len(report["ablation"]) == 3
 
     # Ensure Turing cloud template failure falls back cleanly to local metric
     from veripr import evaluation
@@ -273,3 +280,43 @@ def test_benchmark_runner_and_cloud_fallback(monkeypatch) -> None:
     assert passed is True
     assert "fallback(local)" in reason
     assert calls == [("groundedness", "turing"), ("groundedness", "local")]
+
+
+def test_gemini_extra_content_preserved_and_sse_events(tmp_path: Path) -> None:
+    repo = tmp_path / "gem_repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("def danger(x):\n    return eval(x)\n", encoding="utf-8")
+
+    class _FakeToolCall:
+        def __init__(self, id_: str, name: str, arguments: str, extra: dict[str, Any] | None = None):
+            self.id = id_
+            self.function = _Fn(name, arguments)
+            self.extra_content = extra
+
+    seen_extras: list[Any] = []
+
+    class _GeminiLikeBackend:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def create_completion(self, *, model: str, messages: list[dict[str, Any]], tools=None, temperature: float = 0.1):
+            if "conservative diff-proof fact-checker" in messages[0]["content"]:
+                return _Resp([_Choice(_Message(content='{"drop": []}'))])
+            self.turn += 1
+            if self.turn == 1:
+                return _Resp([_Choice(_Message(content=None, tool_calls=[
+                    _FakeToolCall("g1", "read_repo_file", json.dumps({"path": "app.py", "start_line": 1, "end_line": 5}), {"google": {"thought_signature": "sig_abc"}})
+                ]))])
+            for m in messages:
+                if m.get("role") == "assistant" and m.get("tool_calls"):
+                    seen_extras.append(m["tool_calls"][0].get("extra_content"))
+            return _Resp([_Choice(_Message(content=None, tool_calls=[
+                _FakeToolCall("g2", "task_done", json.dumps({"summary_markdown": "Checked [[obs-000001]]."}))
+            ]))])
+
+    events: list[dict[str, Any]] = []
+    agent = VeriPRAgent(backend=_GeminiLikeBackend(), model="gemini-test", memory=VeriPRMemoryStore(tmp_path / "g.db"))
+    run = agent.review_repository(repo, mode="scan", on_event=events.append)
+    assert seen_extras == [{"google": {"thought_signature": "sig_abc"}}]
+    assert run.summary_citations_valid is True
+    assert any(e.get("stage") == "tool" and e.get("name") == "read_repo_file" for e in events)

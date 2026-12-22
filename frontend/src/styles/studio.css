@@ -522,3 +522,23 @@
 .ocr-compare-bucket.new { border-left-color: #fb923c; }
 .ocr-compare-bucket.persisting { border-left-color: #fbbf24; }
 .ocr-compare-bucket.resolved { border-left-color: #2bde5e; }
+
+.ocr-stream-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #21262d;
+  background: #000000;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: #9da7b3;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.ocr-stream-line {
+  padding: 2px 0;
+}
+.ocr-stream-idx {
+  color: #2bde5e;
+  margin-right: 6px;
+}

@@ -20,6 +20,7 @@ from .github_bridge import (
 from .memory import VeriPRMemoryStore
 from .models import ReviewRun
 from .reporting import build_compare_payload, render_export_html
+from .sandbox import verify_patch_in_sandbox
 from .telemetry import flush_telemetry, init_telemetry
 
 _PROVIDER_PRESETS = {
@@ -30,8 +31,8 @@ _PROVIDER_PRESETS = {
     },
     "gemini": {
         "VERIPR_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "VERIPR_MODEL": "gemini-2.5-flash",
-        "note": "Google AI Studio Gemini OpenAI-compatible endpoint",
+        "VERIPR_MODEL": "gemini-3.5-flash-lite",
+        "note": "Google Gemini OpenAI-compatible endpoint (fast tool-calling default)",
     },
     "groq": {
         "VERIPR_BASE_URL": "https://api.groq.com/openai/v1",
@@ -184,6 +185,9 @@ def _cmd_config(args: argparse.Namespace) -> int:
         "VERIPR_BASE_URL": os.getenv("VERIPR_BASE_URL") or "https://api.openai.com/v1",
         "VERIPR_MODEL": os.getenv("VERIPR_MODEL") or "gpt-4o-mini",
         "VERIPR_API_KEY": _mask_secret(os.getenv("VERIPR_API_KEY") or os.getenv("OPENAI_API_KEY")),
+        "VERIPR_FALLBACK_BASE_URL": os.getenv("VERIPR_FALLBACK_BASE_URL") or "(unset)",
+        "VERIPR_FALLBACK_MODEL": os.getenv("VERIPR_FALLBACK_MODEL") or "(unset)",
+        "VERIPR_FALLBACK_API_KEY": _mask_secret(os.getenv("VERIPR_FALLBACK_API_KEY")),
         "FI_API_KEY": _mask_secret(os.getenv("FI_API_KEY")),
         "FI_SECRET_KEY": _mask_secret(os.getenv("FI_SECRET_KEY")),
         "FI_PROJECT_NAME": os.getenv("FI_PROJECT_NAME") or "veripr-hackathon",
@@ -224,6 +228,22 @@ def _cmd_review(args: argparse.Namespace) -> int:
 
     memory = VeriPRMemoryStore(args.db)
     agent = VeriPRAgent(model=args.model, memory=memory, min_faithfulness=args.min_faithfulness)
+
+    def _cli_progress(ev: dict[str, object]) -> None:
+        if args.json:
+            return
+        st = ev.get("stage")
+        if st == "round":
+            print(f"  [agent round {ev.get('round')}]", file=sys.stderr, flush=True)
+        elif st == "tool":
+            print(f"    -> {ev.get('name')}({ev.get('target')})", file=sys.stderr, flush=True)
+        elif st == "eval":
+            print(
+                f"  [eval {ev.get('finding_id')}] {ev.get('status')} (faith={ev.get('faithfulness')}, engine={ev.get('engine')})",
+                file=sys.stderr,
+                flush=True,
+            )
+
     run = agent.review_repository(
         args.repo,
         mode=args.mode,
@@ -234,6 +254,7 @@ def _cmd_review(args: argparse.Namespace) -> int:
         include_paths=include_paths,
         exclude_globs=exclude_globs,
         max_files=args.max_files,
+        on_event=_cli_progress,
     )
 
     if args.json:
@@ -361,6 +382,28 @@ def _cmd_decide(args: argparse.Namespace) -> int:
     memory.save_run(run)
     print(f"Recorded HITL decision '{args.decision}' for {finding.id} ({finding.title}).")
     return 0
+
+
+def _cmd_verify_patch(args: argparse.Namespace) -> int:
+    memory = VeriPRMemoryStore(args.db)
+    run = memory.get_run(args.run_id)
+    if run is None:
+        print(f"Run not found: {args.run_id}", file=sys.stderr)
+        return 1
+    finding = next((f for f in run.findings if f.id == args.finding_id), None)
+    if finding is None:
+        print(f"Finding not found: {args.finding_id}", file=sys.stderr)
+        return 1
+    result = verify_patch_in_sandbox(run.repo_path, finding)
+    finding.sandbox_verification = result
+    memory.save_run(run)
+    if args.json:
+        print(result.model_dump_json(indent=2))
+    else:
+        print(f"Sandbox verify ({'OK' if result.ok else 'FAIL'}): {result.summary}")
+        if result.output:
+            print(result.output)
+    return 0 if result.ok else 1
 
 
 def _cmd_apply(args: argparse.Namespace) -> int:
@@ -519,6 +562,12 @@ def main(argv: list[str] | None = None) -> int:
     p_app.add_argument("finding_id")
     p_app.add_argument("--approve", action="store_true", help="Explicitly mark human approval before applying")
     p_app.set_defaults(func=_cmd_apply)
+
+    p_vp = sub.add_parser("verify-patch", help="Test finding patch inside an isolated git worktree sandbox")
+    p_vp.add_argument("run_id")
+    p_vp.add_argument("finding_id")
+    p_vp.add_argument("--json", action="store_true")
+    p_vp.set_defaults(func=_cmd_verify_patch)
 
     p_gh = sub.add_parser("post-github", help="Post human-approved verified findings to a GitHub PR")
     p_gh.add_argument("run_id")

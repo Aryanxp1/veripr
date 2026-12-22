@@ -67,6 +67,16 @@ class EvalVerdict(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class SandboxVerificationResult(BaseModel):
+    ran: bool = False
+    ok: bool = False
+    command: str = ""
+    exit_code: int = 0
+    output: str = ""
+    summary: str = ""
+    duration_ms: float = 0.0
+
+
 FindingStatus = Literal[
     "verified",
     "quarantined_ungrounded",
@@ -106,6 +116,7 @@ class Finding(BaseModel):
     status: FindingStatus = "verified"
     human_decision: HumanDecision = "pending"
     filter_reason: str = ""
+    sandbox_verification: SandboxVerificationResult | None = None
 
 
 class TraceSpanSummary(BaseModel):

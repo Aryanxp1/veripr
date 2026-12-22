@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import builtins
 import os
 import re
+import threading
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from .models import AnchorResult, DiffFile, EvalVerdict, Finding
 from .telemetry import trace_span
 
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b")
+_LOCAL_EVAL_LOCK = threading.Lock()
+_LANG_BUILTINS = set(dir(builtins)) | {
+    "Error", "TypeError", "SyntaxError", "ReferenceError", "Promise", "Response", "Request",
+    "true", "false", "null", "undefined", "void", "string", "number", "boolean",
+}
 
 
 def _extract_code_identifiers(text: str) -> set[str]:
@@ -31,26 +39,31 @@ def _select_eval_engine() -> tuple[str, str | None, bool]:
 
 
 def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: bool, **kwargs: Any) -> tuple[float, bool, str, str]:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        from fi.evals import evaluate
+    def _exec() -> Any:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            from fi.evals import evaluate
 
-        eval_kwargs: dict[str, Any] = {"engine": engine}
-        if augment and model and engine == "local":
-            eval_kwargs["augment"] = True
-            eval_kwargs["model"] = model
-        elif engine == "turing" and model:
-            eval_kwargs["model"] = model
-        res = evaluate(eval_name, **eval_kwargs, **kwargs)
-        if getattr(res, "status", "completed") == "failed" and engine != "local":
-            # Graceful fallback to local metric if Turing cloud template or request fails
-            fallback = evaluate(eval_name, engine="local", **kwargs)
-            score = float(fallback.score) if fallback.score is not None else 0.0
-            passed = bool(fallback.passed) if fallback.passed is not None else score >= 0.5
-            return score, passed, f"fallback(local) after cloud failure ({res.error}): {fallback.reason or ''}", "local"
-        score = float(res.score) if res.score is not None else 0.0
-        passed = bool(res.passed) if res.passed is not None else score >= 0.5
-        return score, passed, str(res.reason or ""), engine
+            eval_kwargs: dict[str, Any] = {"engine": engine}
+            if augment and model and engine == "local":
+                eval_kwargs["augment"] = True
+                eval_kwargs["model"] = model
+            elif engine == "turing" and model:
+                eval_kwargs["model"] = model
+            res = evaluate(eval_name, **eval_kwargs, **kwargs)
+            if getattr(res, "status", "completed") == "failed" and engine != "local":
+                fallback = evaluate(eval_name, engine="local", **kwargs)
+                score = float(fallback.score) if fallback.score is not None else 0.0
+                passed = bool(fallback.passed) if fallback.passed is not None else score >= 0.5
+                return score, passed, f"fallback(local) after cloud failure ({res.error}): {fallback.reason or ''}", "local"
+            score = float(res.score) if res.score is not None else 0.0
+            passed = bool(res.passed) if res.passed is not None else score >= 0.5
+            return score, passed, str(res.reason or ""), engine
+
+    if engine == "local":
+        with _LOCAL_EVAL_LOCK:
+            return _exec()
+    return _exec()
 
 
 def evaluate_finding(
@@ -82,18 +95,35 @@ def evaluate_finding(
             if part.strip()
         )
         claim_text = f"{finding.title}. {finding.content}"
-        query_text = f"Review {finding.path} against team rule {finding.rule_matched}"
+        target_path_label = anchor.resolved_path or finding.path
+        query_text = f"Review {target_path_label} against team rule {finding.rule_matched}"
 
         reasons: list[str] = []
         details: dict[str, Any] = {}
 
-        # Run Future AGI ai-evaluation metrics:
-        # - Local metric 'faithfulness' + 'contradiction_detection' always run reliably
-        # - 'groundedness' routes to Turing cloud template ('groundedness') when FI keys are set, else local
+        # Deterministic code-symbol overlap check (runs before remote Turing calls so obvious traps fast-fail)
+        claim_ids = _extract_code_identifiers(claim_text)
+        ctx_ids = _extract_code_identifiers(context_text)
+        backticked = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_.]*)`", finding.content + " " + finding.title))
+        missing_symbols = sorted(
+            sym
+            for sym in backticked
+            if sym not in _LANG_BUILTINS
+            and sym.split(".")[0] not in _LANG_BUILTINS
+            and sym.split(".")[0] not in ctx_ids
+            and sym not in context_text
+        )
+        symbol_ratio = (
+            len(claim_ids & ctx_ids) / len(claim_ids) if claim_ids else 1.0
+        )
+
+        # Run Future AGI ai-evaluation metrics; skip remote Turing cloud calls if deterministic gates already failed
+        deterministic_ready = anchor.anchored and citation_valid and len(missing_symbols) == 0
         fi_faith = 0.0
         fi_ground = 0.0
         fi_contra = 1.0
-        effective_engine = engine
+        fi_consistent: float | None = None
+        effective_engine = engine if deterministic_ready else "local"
         try:
             fi_faith, _, faith_reason, _ = _run_fi_metric(
                 "faithfulness",
@@ -103,25 +133,6 @@ def evaluate_finding(
                 output=claim_text,
                 context=context_text,
             )
-            fi_ground, _, ground_reason, effective_engine = _run_fi_metric(
-                "groundedness",
-                engine=engine,
-                model=eval_model,
-                augment=augment,
-                input=query_text,
-                output=claim_text,
-                context=context_text,
-            )
-            if engine == "turing":
-                fi_consistent, _, consist_reason, _ = _run_fi_metric(
-                    "is_factually_consistent",
-                    engine="turing",
-                    model=eval_model,
-                    augment=False,
-                    output=claim_text,
-                    context=context_text,
-                )
-                details["fi_turing_consistent"] = {"score": round(fi_consistent, 4), "reason": consist_reason}
             fi_contra, _, contra_reason, _ = _run_fi_metric(
                 "contradiction_detection",
                 engine="local",
@@ -130,6 +141,40 @@ def evaluate_finding(
                 output=claim_text,
                 context=context_text,
             )
+            if deterministic_ready and engine == "turing":
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fut_ground = pool.submit(
+                        _run_fi_metric,
+                        "groundedness",
+                        engine="turing",
+                        model=eval_model,
+                        augment=False,
+                        input=query_text,
+                        output=claim_text,
+                        context=context_text,
+                    )
+                    fut_consist = pool.submit(
+                        _run_fi_metric,
+                        "is_factually_consistent",
+                        engine="turing",
+                        model=eval_model,
+                        augment=False,
+                        output=claim_text,
+                        context=context_text,
+                    )
+                    fi_ground, _, ground_reason, effective_engine = fut_ground.result()
+                    fi_consistent, _, consist_reason, _ = fut_consist.result()
+                details["fi_turing_consistent"] = {"score": round(fi_consistent, 4), "reason": consist_reason}
+            else:
+                fi_ground, _, ground_reason, effective_engine = _run_fi_metric(
+                    "groundedness",
+                    engine="local",
+                    model=eval_model if engine == "local" else None,
+                    augment=augment and engine == "local",
+                    input=query_text,
+                    output=claim_text,
+                    context=context_text,
+                )
             details["fi_faithfulness"] = {"score": round(fi_faith, 4), "reason": faith_reason}
             details["fi_groundedness"] = {"score": round(fi_ground, 4), "reason": ground_reason}
             details["fi_contradiction"] = {"score": round(fi_contra, 4), "reason": contra_reason}
@@ -137,35 +182,40 @@ def evaluate_finding(
             reasons.append(f"ai-evaluation error: {exc}")
             details["eval_error"] = str(exc)
 
-        # Deterministic code-symbol overlap check (compensates for prose-only NLI heuristics on code identifiers)
-        claim_ids = _extract_code_identifiers(claim_text)
-        ctx_ids = _extract_code_identifiers(context_text)
-        # Check backticked code identifiers specifically
-        backticked = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_.]*)`", finding.content + " " + finding.title))
-        missing_symbols = sorted(
-            sym
-            for sym in backticked
-            if sym.split(".")[0] not in ctx_ids and sym not in context_text
+        # Combine Future AGI metrics + deterministic code grounding without letting invalid claims pass
+        fi_signal = (
+            max(fi_faith, 0.5 * fi_ground + 0.5 * fi_consistent)
+            if fi_consistent is not None
+            else max(fi_faith, fi_ground)
         )
-        symbol_ratio = (
-            len(claim_ids & ctx_ids) / len(claim_ids) if claim_ids else 1.0
+        composite_faith = round(
+            0.45 * fi_signal + 0.30 * symbol_ratio + (0.25 if anchor.anchored else 0.0),
+            4,
         )
-
-        # Composite score combining Future AGI faithfulness/groundedness + verified anchor + symbol grounding
-        composite_faith = max(fi_faith, 0.55 * symbol_ratio + (0.45 if anchor.anchored else 0.0))
         if missing_symbols:
             composite_faith = min(composite_faith, 0.35)
             reasons.append(f"backticked symbol(s) absent from observed context: {', '.join(missing_symbols[:5])}")
 
         # contradiction_detection returns 1.0 when NO contradictions are detected and 0.0 when contradicted.
-        contradiction_detected = fi_contra < 0.5
+        turing_rejected = (
+            (fi_consistent < 0.35)
+            if fi_consistent is not None
+            else (effective_engine == "turing" and fi_ground < 0.35)
+        )
+        contradiction_detected = fi_contra < 0.5 or turing_rejected
 
         if not anchor.anchored:
             reasons.append("existing_code is not anchored in target diff/file")
         if not citation_valid:
             reasons.append("missing or invalid [[obs-xxxxxx]] citation")
         if contradiction_detected:
-            reasons.append(f"contradiction detected against context (score={fi_contra:.2f})")
+            if turing_rejected and fi_contra >= 0.5:
+                reasons.append(
+                    f"Future AGI Turing flagged factual contradiction/ungrounded claim "
+                    f"(grounded={fi_ground:.2f}, consistent={fi_consistent if fi_consistent is not None else fi_ground:.2f})"
+                )
+            else:
+                reasons.append(f"contradiction detected against context (score={fi_contra:.2f})")
         if composite_faith < min_faithfulness:
             reasons.append(f"faithfulness {composite_faith:.2f} < threshold {min_faithfulness:.2f}")
 
@@ -179,7 +229,7 @@ def evaluate_finding(
         if passed and not reasons:
             reasons.append(
                 f"grounded at {anchor.resolved_path}:{anchor.start_line}-{anchor.end_line} "
-                f"(fi_faith={fi_faith:.2f}, composite={composite_faith:.2f})"
+                f"(fi={fi_signal:.2f}, composite={composite_faith:.2f})"
             )
 
         details["symbol_overlap_ratio"] = round(symbol_ratio, 4)
@@ -191,9 +241,16 @@ def evaluate_finding(
         span.set_attribute("eval.fi_raw_faithfulness", round(fi_faith, 4))
         span.set_attribute("eval.groundedness", round(fi_ground, 4))
 
+        grounded_score = round(
+            max(
+                fi_ground,
+                composite_faith if (anchor.anchored and len(missing_symbols) == 0 and not contradiction_detected) else fi_ground,
+            ),
+            4,
+        )
         return EvalVerdict(
             faithfulness_score=round(composite_faith, 4),
-            groundedness_score=round(max(fi_ground, composite_faith if anchor.anchored else 0.0), 4),
+            groundedness_score=grounded_score,
             contradiction_score=round(fi_contra, 4),
             citation_valid=citation_valid,
             engine=f"{effective_engine}+llm_judge" if augment else effective_engine,

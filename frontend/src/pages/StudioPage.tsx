@@ -37,6 +37,16 @@ interface SessionSummary {
   metrics: Record<string, number>;
 }
 
+interface SandboxVerificationResult {
+  ran: boolean;
+  ok: boolean;
+  command: string;
+  exit_code: number;
+  output: string;
+  summary: string;
+  duration_ms: number;
+}
+
 interface FindingItem {
   id: string;
   path: string;
@@ -67,10 +77,12 @@ interface FindingItem {
     engine: string;
     passed: boolean;
     reasons: string[];
+    details?: Record<string, { score?: number; reason?: string } | unknown>;
   };
   status: string;
   human_decision: string;
   filter_reason: string;
+  sandbox_verification?: SandboxVerificationResult | null;
 }
 
 interface ObservationItem {
@@ -193,6 +205,9 @@ export default function StudioPage() {
   const [previewData, setPreviewData] = useState<PreviewResponse | null>(null);
   const [launcherStatus, setLauncherStatus] = useState('');
   const [launcherErr, setLauncherErr] = useState('');
+  const [streamLogs, setStreamLogs] = useState<string[]>([]);
+  const [sandboxBusyId, setSandboxBusyId] = useState('');
+  const [lineDiffMap, setLineDiffMap] = useState<Record<string, Array<{ kind: string; text: string }>>>({});
 
   const [repos, setRepos] = useState<RepoEntry[]>([]);
   const [repoSearch, setRepoSearch] = useState('');
@@ -301,16 +316,68 @@ export default function StudioPage() {
     }
   }
 
+  function formatStreamStep(ev: Record<string, unknown>): string {
+    const stage = String(ev.stage || '');
+    if (stage === 'rules') return `rules.match -> ${ev.files ?? 0} file(s), ${ev.rules ?? 0} rule set(s)`;
+    if (stage === 'round') return `llm.agent_round #${ev.round}${ev.grace ? ' (final grace)' : ''}`;
+    if (stage === 'tool') return `tool.${ev.name}(${ev.target || ''})`;
+    if (stage === 'eval') return `eval ${ev.finding_id}: ${ev.status} (faith=${Number(ev.faithfulness || 0).toFixed(2)}, ${ev.engine})`;
+    if (stage === 'fact_check') return `fact_check -> checked ${ev.checked}, dropped ${ev.dropped}`;
+    return JSON.stringify(ev);
+  }
+
   async function handleStartReview() {
     setRunningReview(true);
     setLauncherErr('');
     setPreviewData(null);
-    setLauncherStatus('Running agent + quote anchoring + Future AGI TraceAI & Evals…');
+    setStreamLogs([]);
+    setLauncherStatus('Connecting to VeriPR verification stream…');
     try {
-      const created = await apiJson<ReviewRun>('/api/review', {
+      const res = await fetch('/api/review/stream', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildReviewBody()),
       });
+      if (!res.ok || !res.body) {
+        const text = await res.text();
+        let detail = `HTTP ${res.status}`;
+        try { detail = JSON.parse(text).detail || detail; } catch {}
+        throw new Error(detail);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let created: ReviewRun | null = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop() || '';
+        for (const block of blocks) {
+          let evtName = 'message';
+          let dataRaw = '';
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) evtName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataRaw += line.slice(5).trim();
+          }
+          if (!dataRaw) continue;
+          const payload = JSON.parse(dataRaw);
+          if (evtName === 'step') {
+            const formatted = formatStreamStep(payload);
+            setLauncherStatus(formatted);
+            setStreamLogs((prev) => [...prev.slice(-14), formatted]);
+          } else if (evtName === 'complete') {
+            created = payload as ReviewRun;
+          } else if (evtName === 'error') {
+            throw new Error(payload.detail || 'Review failed');
+          }
+        }
+      }
+
+      if (!created) throw new Error('Review stream ended without result payload.');
       setLauncherStatus(`Done: ${created.metrics.verified_count ?? 0} verified findings.`);
       setLauncherOpen(false);
       const repoList = await apiJson<RepoEntry[]>('/api/repos');
@@ -368,6 +435,43 @@ export default function StudioPage() {
       setRun(res.run);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Patch apply failed');
+    }
+  }
+
+  async function handleVerifySandbox(findingId: string) {
+    if (!run) return;
+    setErrorMsg('');
+    setSandboxBusyId(findingId);
+    try {
+      const res = await apiJson<{ ok: boolean; result: SandboxVerificationResult; run: ReviewRun }>(
+        `/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/verify-sandbox`,
+        { method: 'POST' },
+      );
+      setRun(res.run);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Sandbox verification failed');
+    } finally {
+      setSandboxBusyId('');
+    }
+  }
+
+  async function handleToggleLineDiff(findingId: string) {
+    if (!run) return;
+    if (lineDiffMap[findingId]) {
+      setLineDiffMap((prev) => {
+        const next = { ...prev };
+        delete next[findingId];
+        return next;
+      });
+      return;
+    }
+    try {
+      const rows = await apiJson<Array<{ kind: string; text: string }>>(
+        `/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/line-diff`,
+      );
+      setLineDiffMap((prev) => ({ ...prev, [findingId]: rows }));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not compute line diff');
     }
   }
 
@@ -453,9 +557,71 @@ export default function StudioPage() {
 
         <p style={{ fontSize: 13.5, lineHeight: '22px', color: '#c9d1d9', whiteSpace: 'pre-wrap' }}>{f.content}</p>
 
+        {ev.details && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+            <span className="ocr-mono">eval: {ev.engine}</span>
+            {(ev.details as Record<string, { score?: number }>).fi_groundedness?.score !== undefined && (
+              <span className="ocr-mono">
+                grounded={Number((ev.details as Record<string, { score?: number }>).fi_groundedness.score).toFixed(2)}
+              </span>
+            )}
+            {(ev.details as Record<string, { score?: number }>).fi_turing_consistent?.score !== undefined && (
+              <span className="ocr-mono">
+                turing_consistent={Number((ev.details as Record<string, { score?: number }>).fi_turing_consistent.score).toFixed(2)}
+              </span>
+            )}
+            {(ev.details as Record<string, { score?: number }>).fi_contradiction?.score !== undefined && (
+              <span className="ocr-mono">
+                contradiction_ok={Number((ev.details as Record<string, { score?: number }>).fi_contradiction.score).toFixed(2)}
+              </span>
+            )}
+          </div>
+        )}
+
         {!isVerified && f.filter_reason && (
           <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 6, background: 'rgba(248, 81, 73, 0.14)', color: '#fca5a5', fontSize: 12.5 }}>
             <strong>Blocked ({f.status}):</strong> {f.filter_reason}
+          </div>
+        )}
+
+        {f.sandbox_verification?.ran && (
+          <div
+            style={{
+              marginTop: 10,
+              padding: '8px 12px',
+              borderRadius: 6,
+              background: f.sandbox_verification.ok ? 'rgba(43, 222, 94, 0.1)' : 'rgba(248, 81, 73, 0.14)',
+              border: `1px solid ${f.sandbox_verification.ok ? 'rgba(43, 222, 94, 0.35)' : 'rgba(248, 81, 73, 0.4)'}`,
+              color: f.sandbox_verification.ok ? '#86efac' : '#fca5a5',
+              fontSize: 12.5,
+            }}
+          >
+            <strong>{f.sandbox_verification.ok ? 'Sandbox Verified:' : 'Sandbox Failed:'}</strong> {f.sandbox_verification.summary} ({fmtDuration(f.sandbox_verification.duration_ms)})
+            {f.sandbox_verification.output && (
+              <pre style={{ marginTop: 6, marginBottom: 0, padding: 8, borderRadius: 4, background: '#000', color: '#c9d1d9', fontSize: 11.5, overflowX: 'auto' }}>
+                {f.sandbox_verification.output}
+              </pre>
+            )}
+          </div>
+        )}
+
+        {lineDiffMap[f.id] && (
+          <div className="ocr-code-panel" style={{ marginTop: 10 }}>
+            <div className="ocr-code-panel-label">LCS Line-Level Diff</div>
+            <pre style={{ margin: 0, padding: 10, background: '#000', fontSize: 12, overflowX: 'auto' }}>
+              {lineDiffMap[f.id].map((row, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    color: row.kind === 'del' ? '#fca5a5' : row.kind === 'add' ? '#86efac' : '#8b949e',
+                    background: row.kind === 'del' ? 'rgba(248,81,73,0.12)' : row.kind === 'add' ? 'rgba(43,222,94,0.12)' : 'transparent',
+                    padding: '1px 4px',
+                  }}
+                >
+                  {row.kind === 'del' ? '- ' : row.kind === 'add' ? '+ ' : '  '}{row.text}
+                </div>
+              ))}
+            </pre>
           </div>
         )}
 
@@ -502,14 +668,31 @@ export default function StudioPage() {
                   <button type="button" className="ocr-btn" onClick={() => handleHitlDecision(f.id, 'approved')}>Approve</button>
                   <button type="button" className="ocr-btn ocr-btn-danger" onClick={() => handleHitlDecision(f.id, 'rejected')}>Reject (Memory)</button>
                   {f.patch_diff && (
-                    <button
-                      type="button"
-                      className="ocr-btn ocr-btn-primary"
-                      disabled={!(f.human_decision === 'approved' && f.patch_valid)}
-                      onClick={() => handleApplyPatch(f.id)}
-                    >
-                      Apply Patch
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="ocr-btn"
+                        disabled={sandboxBusyId === f.id}
+                        onClick={() => handleVerifySandbox(f.id)}
+                      >
+                        {sandboxBusyId === f.id ? 'Testing in Worktree…' : 'Verify in Sandbox'}
+                      </button>
+                      <button
+                        type="button"
+                        className="ocr-btn"
+                        onClick={() => handleToggleLineDiff(f.id)}
+                      >
+                        {lineDiffMap[f.id] ? 'Hide Line Diff' : 'Line Diff'}
+                      </button>
+                      <button
+                        type="button"
+                        className="ocr-btn ocr-btn-primary"
+                        disabled={!(f.human_decision === 'approved' && f.patch_valid)}
+                        onClick={() => handleApplyPatch(f.id)}
+                      >
+                        Apply Patch
+                      </button>
+                    </>
                   )}
                 </>
               )}
@@ -626,6 +809,16 @@ export default function StudioPage() {
                 {launcherErr && <span style={{ color: '#fca5a5' }}>{launcherErr}</span>}
               </div>
             </div>
+
+            {streamLogs.length > 0 && (
+              <div className="ocr-stream-box">
+                {streamLogs.map((ln, idx) => (
+                  <div key={idx} className="ocr-stream-line">
+                    <span className="ocr-stream-idx">{idx + 1}.</span> {ln}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {previewData && (
               <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #21262d', fontSize: 12.5 }}>

@@ -319,7 +319,7 @@ def openai_tool_definitions() -> list[dict[str, Any]]:
                     "properties": {
                         "summary_markdown": {
                             "type": "string",
-                            "description": "Concise summary where every factual claim cites [[obs-xxxxxx]].",
+                            "description": "Concise markdown summary where every factual claim cites exact tool tags like [[obs-000001]].",
                         }
                     },
                 },

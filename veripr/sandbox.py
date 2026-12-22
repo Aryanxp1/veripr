@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from .models import Finding, SandboxVerificationResult
+
+
+def _find_targeted_tests(wt_dir: Path, target_rel: str) -> list[str]:
+    tests_dir = wt_dir / "tests"
+    if not tests_dir.is_dir():
+        return []
+    stem = Path(target_rel).stem.lower()
+    all_tests = sorted(p.relative_to(wt_dir).as_posix() for p in tests_dir.rglob("test_*.py"))
+    if not all_tests:
+        return []
+    matched = [t for t in all_tests if stem and stem != "__init__" and stem in Path(t).stem.lower()]
+    if matched:
+        return matched
+    if len(all_tests) <= 5:
+        return all_tests
+    return []
+
+
+def verify_patch_in_sandbox(
+    repo_path: str | Path,
+    finding: Finding,
+    *,
+    timeout_seconds: int = 35,
+) -> SandboxVerificationResult:
+    """Apply a finding patch inside an isolated git worktree and run syntax/test checks."""
+    started = time.perf_counter()
+    if not finding.patch_diff.strip():
+        return SandboxVerificationResult(
+            ran=False,
+            ok=False,
+            summary="No patch_diff generated for this finding.",
+        )
+
+    repo_dir = Path(repo_path).resolve()
+    if not (repo_dir / ".git").exists():
+        return SandboxVerificationResult(
+            ran=False,
+            ok=False,
+            summary="Sandbox worktree verification requires a git repository.",
+        )
+
+    wt_parent = Path(tempfile.mkdtemp(prefix="veripr-sandbox-"))
+    wt_dir = wt_parent / "worktree"
+    added_worktree = False
+    try:
+        add_proc = subprocess.run(
+            ["git", "worktree", "add", "--detach", str(wt_dir), "HEAD"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            check=False,
+        )
+        if add_proc.returncode != 0:
+            return SandboxVerificationResult(
+                ran=True,
+                ok=False,
+                command="git worktree add --detach",
+                exit_code=add_proc.returncode,
+                output=(add_proc.stderr or add_proc.stdout).strip()[:2000],
+                summary="Failed to create isolated git worktree.",
+                duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+        added_worktree = True
+
+        # Preserve uncommitted workspace diff inside the isolated worktree so workspace/staged patches apply cleanly.
+        ws_diff = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+        if ws_diff.returncode == 0 and ws_diff.stdout.strip():
+            subprocess.run(
+                ["git", "apply", "--whitespace=nowarn", "-"],
+                cwd=str(wt_dir),
+                input=ws_diff.stdout,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+
+        apply_proc = subprocess.run(
+            ["git", "apply", "--whitespace=nowarn", "-"],
+            cwd=str(wt_dir),
+            input=finding.patch_diff,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+        if apply_proc.returncode != 0:
+            return SandboxVerificationResult(
+                ran=True,
+                ok=False,
+                command="git apply",
+                exit_code=apply_proc.returncode,
+                output=(apply_proc.stderr or apply_proc.stdout).strip()[:2000],
+                summary="Patch failed to apply cleanly inside isolated worktree.",
+                duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+
+        target_rel = (finding.anchor.resolved_path or finding.path).replace("\\", "/").lstrip("/")
+        target_file = (wt_dir / target_rel).resolve()
+        suffix = Path(target_rel).suffix.lower()
+
+        cmds: list[tuple[str, list[str]]] = []
+        if suffix == ".py" and target_file.is_file():
+            cmds.append((f"py_compile {target_rel}", [sys.executable, "-m", "py_compile", target_rel]))
+            targets = _find_targeted_tests(wt_dir, target_rel)
+            if targets:
+                cmds.append((f"pytest {' '.join(targets)}", [sys.executable, "-m", "pytest", "-q", *targets]))
+        elif suffix in {".js", ".mjs", ".cjs"} and target_file.is_file() and shutil.which("node"):
+            cmds.append((f"node --check {target_rel}", ["node", "--check", target_rel]))
+        elif suffix in {".ts", ".tsx"} and (wt_dir / "tsconfig.json").is_file():
+            local_tsc = wt_dir / "node_modules" / ".bin" / ("tsc.cmd" if sys.platform.startswith("win") else "tsc")
+            if local_tsc.is_file():
+                cmds.append(("tsc --noEmit", [str(local_tsc), "--noEmit"]))
+
+        if not cmds:
+            return SandboxVerificationResult(
+                ran=True,
+                ok=True,
+                command="git apply (worktree isolated)",
+                exit_code=0,
+                output=f"Applied cleanly in isolated worktree against HEAD ({target_rel}).",
+                summary=f"Patch applies cleanly in isolated worktree; no language test runner configured for {suffix or 'file'}.",
+                duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+
+        outputs: list[str] = []
+        ran_labels: list[str] = []
+        for label, cmd in cmds:
+            ran_labels.append(label)
+            proc = subprocess.run(
+                cmd,
+                cwd=str(wt_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_seconds,
+                check=False,
+            )
+            combined = "\n".join(p for p in (proc.stdout.strip(), proc.stderr.strip()) if p).strip()
+            outputs.append(f"$ {label}\n{combined or '(exit 0)'}")
+            if proc.returncode != 0:
+                return SandboxVerificationResult(
+                    ran=True,
+                    ok=False,
+                    command=" && ".join(ran_labels),
+                    exit_code=proc.returncode,
+                    output="\n\n".join(outputs)[:3000],
+                    summary=f"Sandbox verification failed at `{label}` (exit {proc.returncode}).",
+                    duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                )
+
+        return SandboxVerificationResult(
+            ran=True,
+            ok=True,
+            command=" && ".join(ran_labels),
+            exit_code=0,
+            output="\n\n".join(outputs)[:3000],
+            summary=f"Patch verified cleanly in isolated worktree ({' && '.join(ran_labels)}).",
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+        )
+    except subprocess.TimeoutExpired as exc:
+        return SandboxVerificationResult(
+            ran=True,
+            ok=False,
+            command=str(exc.cmd),
+            exit_code=-1,
+            output=f"Command timed out after {timeout_seconds}s.",
+            summary=f"Sandbox check timed out after {timeout_seconds}s.",
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
+        )
+    finally:
+        if added_worktree:
+            subprocess.run(
+                ["git", "worktree", "remove", "--force", str(wt_dir)],
+                cwd=str(repo_dir),
+                capture_output=True,
+                check=False,
+            )
+        shutil.rmtree(wt_parent, ignore_errors=True)

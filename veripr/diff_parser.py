@@ -193,6 +193,31 @@ def _read_worktree_file(repo_dir: Path, rel_path: str, max_bytes: int = 512_000)
     return p.read_text(encoding="utf-8", errors="replace")
 
 
+_PRIORITY_SOURCE_EXTS = {
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".go", ".rs", ".java", ".kt", ".cs", ".cpp", ".c", ".rb", ".php", ".swift", ".sol", ".sql",
+}
+
+
+def _scan_priority_key(rel: str) -> tuple[int, int, str]:
+    """Rank core application source files ahead of configs, workflows, tests, and package stubs."""
+    low = rel.lower()
+    p = Path(low)
+    ext = p.suffix
+    is_config_or_ci = low.startswith(".github/") or ext in {".yaml", ".yml", ".toml", ".json", ".sh", ".ps1"}
+    is_test = "/tests/" in f"/{low}" or p.name.startswith("test_") or ".test." in p.name or ".spec." in p.name
+    is_init = p.name in {"__init__.py", "__main__.py", "setup.py"}
+    if ext in _PRIORITY_SOURCE_EXTS and not is_test and not is_init:
+        return (0, low.count("/"), rel)
+    if ext in _PRIORITY_SOURCE_EXTS and is_init:
+        return (1, low.count("/"), rel)
+    if is_test:
+        return (2, low.count("/"), rel)
+    if is_config_or_ci:
+        return (3, low.count("/"), rel)
+    return (4, low.count("/"), rel)
+
+
 def load_scan_files(
     repo_path: str | Path,
     *,
@@ -233,7 +258,7 @@ def load_scan_files(
     exc_globs = [g.strip() for g in (exclude_globs or []) if g.strip()]
 
     selected: list[DiffFile] = []
-    for rel in rel_candidates:
+    for rel in sorted(rel_candidates, key=_scan_priority_key):
         if len(selected) >= max_files:
             break
         parts = rel.split("/")
