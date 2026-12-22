@@ -9,11 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from openai import OpenAI
+from openai import OpenAI, RateLimitError
 
 from .anchor import anchor_or_relocate, build_unified_patch, validate_patch_with_git
 from .diff_parser import load_git_diff
 from .evaluation import evaluate_finding
+from .github_bridge import fetch_github_pr_diff, resolve_target_input
 from .memory import VeriPRMemoryStore
 from .models import AnchorResult, DiffFile, Finding, ReviewMetrics, ReviewRun
 from .rules import TeamRuleEngine
@@ -64,7 +65,17 @@ class OpenAIChatBackend:
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
-        return self._client.chat.completions.create(**kwargs)
+        try:
+            return self._client.chat.completions.create(**kwargs)
+        except RateLimitError:
+            time.sleep(1.5)
+            try:
+                return self._client.chat.completions.create(**kwargs)
+            except RateLimitError:
+                if model.endswith(":free") and model != "openrouter/free":
+                    kwargs["model"] = "openrouter/free"
+                    return self._client.chat.completions.create(**kwargs)
+                raise
 
 
 _SYSTEM_PROMPT = """You are VeriPR, an enterprise code-review agent designed to avoid hallucinations.
@@ -142,16 +153,36 @@ class VeriPRAgent:
         self,
         repo_path: str | Path,
         *,
-        mode: str = "workspace",
+        mode: str = "auto",
         base_ref: str | None = None,
         head_ref: str | None = None,
         commit: str | None = None,
+        pr_ref: str | None = None,
+        include_paths: list[str] | None = None,
+        exclude_globs: list[str] | None = None,
+        max_files: int = 12,
     ) -> ReviewRun:
-        repo_dir = Path(repo_path).resolve()
+        resolved_dir, resolved_pr, is_remote = resolve_target_input(str(repo_path), pr_ref=pr_ref)
+        if resolved_pr:
+            diff_files, label = fetch_github_pr_diff(resolved_pr)
+            return self.review_diff_files(resolved_dir, diff_files, target_label=label)
+
+        effective_mode = mode
+        if is_remote and mode in ("workspace", "staged"):
+            # Fresh remote clones have zero uncommitted local edits; upgrade smoothly to auto (latest commit / full scan).
+            effective_mode = "auto"
+
         diff_files, target_label = load_git_diff(
-            repo_dir, mode=mode, base_ref=base_ref, head_ref=head_ref, commit=commit  # type: ignore[arg-type]
+            resolved_dir,
+            mode=effective_mode,  # type: ignore[arg-type]
+            base_ref=base_ref,
+            head_ref=head_ref,
+            commit=commit,
+            include_paths=include_paths,
+            exclude_globs=exclude_globs,
+            max_files=max_files,
         )
-        return self.review_diff_files(repo_dir, diff_files, target_label=target_label)
+        return self.review_diff_files(resolved_dir, diff_files, target_label=target_label)
 
     def review_diff_files(
         self,
@@ -224,7 +255,7 @@ class VeriPRAgent:
                         f"### Changed Files\n{file_overview}\n\n"
                         f"### Matched Team Rules\n" + "\n\n".join(rule_prompt_blocks) + "\n\n"
                         f"### Repository Memory (Recent Human Feedback)\n{memory_block}\n\n"
-                        "Inspect the changed files, cite `[[obs-xxxxxx]]` IDs, submit findings via `submit_finding`, and call `task_done`."
+                        f"You have {self.max_rounds} tool-calling rounds. Batch `inspect_diff_hunks` calls across files early, submit confirmed bugs via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` as soon as your inspection is complete."
                     ),
                 },
             ]

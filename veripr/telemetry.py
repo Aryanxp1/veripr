@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import logging
 import os
+
+os.environ.setdefault("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "1024")
+
 import threading
 from collections import deque
 from typing import Any, Iterator
@@ -92,6 +96,7 @@ def shutdown_telemetry() -> None:
 def init_telemetry(project_name: str | None = None) -> dict[str, Any]:
     """Initialize Future AGI OpenTelemetry tracing + traceai-openai + local span recorder."""
     global _TRACER_PROVIDER, _FI_REGISTERED, _INSTRUMENTED_OPENAI, _ATEXIT_REGISTERED
+    logging.getLogger("opentelemetry.attributes").setLevel(logging.ERROR)
     with _INIT_LOCK:
         proj = project_name or os.getenv("FI_PROJECT_NAME") or "veripr-hackathon"
         has_fi_keys = bool(os.getenv("FI_API_KEY") and os.getenv("FI_SECRET_KEY"))

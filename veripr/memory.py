@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 from .models import ReviewRun
 
@@ -29,8 +31,17 @@ class VeriPRMemoryStore:
         conn.row_factory = sqlite3.Row
         return conn
 
+    @contextlib.contextmanager
+    def _session(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS review_runs (
@@ -72,8 +83,10 @@ class VeriPRMemoryStore:
     @staticmethod
     def infer_mode(target_label: str) -> str:
         label = (target_label or "").strip().lower()
-        if label.startswith("github:") or label.startswith("pr #") or label.startswith("pr:"):
+        if label.startswith("github:") or label.startswith("pr #") or label.startswith("pr "):
             return "github-pr"
+        if label.startswith("scan:") or label.startswith("scan "):
+            return "scan"
         if label.startswith("commit:") or label.startswith("commit "):
             return "commit"
         if ".." in label:
@@ -83,7 +96,7 @@ class VeriPRMemoryStore:
         return "workspace"
 
     def save_run(self, run: ReviewRun) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO review_runs (run_id, repo_path, target_label, created_at, model, payload_json)
@@ -93,14 +106,14 @@ class VeriPRMemoryStore:
             )
 
     def get_run(self, run_id: str) -> ReviewRun | None:
-        with self._connect() as conn:
+        with self._session() as conn:
             row = conn.execute("SELECT payload_json FROM review_runs WHERE run_id = ?", (run_id,)).fetchone()
         if not row:
             return None
         return ReviewRun.model_validate_json(row["payload_json"])
 
     def list_runs(self, limit: int = 25) -> list[dict[str, object]]:
-        with self._connect() as conn:
+        with self._session() as conn:
             rows = conn.execute(
                 "SELECT run_id, repo_path, target_label, created_at, model, payload_json FROM review_runs ORDER BY created_at DESC LIMIT ?",
                 (limit,),
@@ -179,7 +192,7 @@ class VeriPRMemoryStore:
     ) -> None:
         fp = self.fingerprint(path, title, existing_code)
         now = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 """
                 INSERT INTO repo_feedback (repo_path, fingerprint, decision, rule_matched, title, reason, created_at)
@@ -189,7 +202,7 @@ class VeriPRMemoryStore:
             )
 
     def dismissed_fingerprints(self, repo_path: str) -> set[str]:
-        with self._connect() as conn:
+        with self._session() as conn:
             rows = conn.execute(
                 "SELECT fingerprint FROM repo_feedback WHERE repo_path = ? AND decision = 'rejected'",
                 (repo_path,),
@@ -197,7 +210,7 @@ class VeriPRMemoryStore:
         return {row["fingerprint"] for row in rows}
 
     def recent_feedback_notes(self, repo_path: str, limit: int = 8) -> list[str]:
-        with self._connect() as conn:
+        with self._session() as conn:
             rows = conn.execute(
                 """
                 SELECT decision, rule_matched, title, reason

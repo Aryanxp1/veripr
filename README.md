@@ -73,17 +73,31 @@ FI_SECRET_KEY=your_future_agi_secret_key
 FI_PROJECT_NAME=veripr-hackathon
 ```
 
-### 3. Run Live
+### 3. Run Live (CLI + Web Studio)
 
 ```bash
-# Check environment, keys, and Future AGI OpenTelemetry status
-veripr doctor
+# Check environment, provider config, LLM connectivity, and Future AGI OpenTelemetry status
+veripr doctor --probe
+veripr config show
+veripr config set --preset openrouter VERIPR_API_KEY=your_key
 
-# Review uncommitted workspace changes on any local git repo
+# Review uncommitted workspace changes, staged changes, or any GitHub repository URL directly
 veripr review --repo /path/to/repo --mode workspace
+veripr review --repo https://github.com/owner/repo
+veripr review --pr owner/repo#123
 
-# Review a live GitHub PR (requires authenticated `gh` CLI)
-veripr review --repo /path/to/repo --pr owner/repo#123
+# Full-repository audit (works on clean repos with zero uncommitted diffs)
+veripr scan --repo https://github.com/owner/repo --max-files 12
+
+# Inspect saved repositories, sessions, diffs, compare runs, approve/reject, apply patches, or export HTML
+veripr repos
+veripr sessions list
+veripr sessions show <run_id> --evidence --spans
+veripr sessions compare <before_run_id> <after_run_id>
+veripr sessions export <run_id> --out report.html
+veripr decide <run_id> <finding_id> --decision approved
+veripr apply-patch <run_id> <finding_id>
+veripr post-github <run_id> --pr owner/repo#123
 
 # Launch the VeriPR Web Portal & Studio (http://127.0.0.1:8787)
 # Includes: Landing (/), Benchmark (/benchmark), Docs (/docs), Blog (/blog), and Live Studio (/studio)

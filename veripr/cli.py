@@ -8,15 +8,92 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .agent import VeriPRAgent
-from .github_bridge import apply_approved_patch, fetch_github_pr_diff
+from .agent import OpenAIChatBackend, VeriPRAgent
+from .diff_parser import load_git_diff
+from .evaluation import _run_fi_metric
+from .github_bridge import (
+    apply_approved_patch,
+    fetch_github_pr_diff,
+    post_github_pr_comment,
+    resolve_target_input,
+)
 from .memory import VeriPRMemoryStore
+from .models import ReviewRun
+from .reporting import build_compare_payload, render_export_html
 from .telemetry import flush_telemetry, init_telemetry
 
+_PROVIDER_PRESETS = {
+    "openrouter": {
+        "VERIPR_BASE_URL": "https://openrouter.ai/api/v1",
+        "VERIPR_MODEL": "nvidia/nemotron-3.5-lightning:free",
+        "note": "OpenRouter OpenAI-compatible API (also supports openrouter/free)",
+    },
+    "gemini": {
+        "VERIPR_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "VERIPR_MODEL": "gemini-2.5-flash",
+        "note": "Google AI Studio Gemini OpenAI-compatible endpoint",
+    },
+    "groq": {
+        "VERIPR_BASE_URL": "https://api.groq.com/openai/v1",
+        "VERIPR_MODEL": "llama-3.3-70b-versatile",
+        "note": "Groq Cloud free-tier fast inference",
+    },
+    "openai": {
+        "VERIPR_BASE_URL": "https://api.openai.com/v1",
+        "VERIPR_MODEL": "gpt-4o-mini",
+        "note": "Official OpenAI endpoint",
+    },
+    "ollama": {
+        "VERIPR_BASE_URL": "http://127.0.0.1:11434/v1",
+        "VERIPR_MODEL": "qwen2.5-coder:7b",
+        "note": "Local Ollama (set VERIPR_API_KEY=ollama)",
+    },
+}
 
-def _cmd_doctor(_args: argparse.Namespace) -> int:
+
+def _mask_secret(val: str | None) -> str:
+    if not val:
+        return "(unset)"
+    if len(val) <= 10:
+        return "*" * len(val)
+    return f"{val[:6]}...{val[-4:]}"
+
+
+def _print_run_report(run: ReviewRun) -> None:
+    m = run.metrics
+    caught = max(0, m.total_candidates - m.verified_count)
+    print(f"Run ID: {run.run_id} | Repo: {run.repo_path} | Target: {run.target_label} | Trace ID: {run.trace_id}")
+    print(
+        f"Files: {m.files_changed} | Verified: {m.verified_count} | "
+        f"Quarantined={caught} (ungrounded={m.quarantined_ungrounded}, citation={m.quarantined_citation}, "
+        f"eval={m.quarantined_eval}, fact_check={m.quarantined_fact_check}, memory={m.suppressed_memory})"
+    )
+    print(
+        f"Avg Faithfulness: {m.avg_faithfulness:.2f} | Avg Groundedness: {m.avg_groundedness:.2f} | "
+        f"LLM Calls: {m.llm_calls} | Tokens: {m.total_tokens} | Duration: {m.duration_ms:.0f}ms\n"
+    )
+    if not run.findings:
+        print("No findings emitted.")
+    for f in run.findings:
+        loc = f"{f.anchor.resolved_path}:{f.anchor.start_line}-{f.anchor.end_line}" if f.anchor.anchored else f.path
+        cites = ", ".join(f"[[{c}]]" for c in f.citations)
+        print(f"[{f.status.upper()}] {f.id} ({f.severity}/{f.category}) {f.title} @ {loc}")
+        print(
+            f"  Rule: {f.rule_matched} | Faithfulness: {f.eval_verdict.faithfulness_score:.2f} | "
+            f"HITL: {f.human_decision} | Citations: {cites or 'none'}"
+        )
+        if f.filter_reason:
+            print(f"  Filter reason: {f.filter_reason}")
+        print(f"  {f.content}\n")
+    if run.warnings:
+        print("Warnings:")
+        for w in run.warnings:
+            print(f"  - {w}")
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
     tel = init_telemetry()
-    info = {
+    info: dict[str, object] = {
         "python": sys.version.split()[0],
         "llm_api_key_set": bool(os.getenv("VERIPR_API_KEY") or os.getenv("OPENAI_API_KEY")),
         "llm_base_url": os.getenv("VERIPR_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1",
@@ -24,45 +101,265 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         "future_agi_keys_set": bool(os.getenv("FI_API_KEY") and os.getenv("FI_SECRET_KEY")),
         "telemetry": tel,
     }
+    if getattr(args, "probe", False):
+        probe: dict[str, object] = {}
+        try:
+            backend = OpenAIChatBackend()
+            resp = backend.create_completion(
+                model=str(info["llm_model"]),
+                messages=[{"role": "user", "content": "Reply with OK"}],
+                tools=None,
+            )
+            probe["llm"] = {"ok": True, "reply": (resp.choices[0].message.content or "").strip()[:60]}
+        except Exception as exc:
+            probe["llm"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        if info["future_agi_keys_set"]:
+            try:
+                s, passed, _, eng = _run_fi_metric(
+                    "groundedness",
+                    engine="turing",
+                    model="turing_flash",
+                    augment=False,
+                    input="Probe",
+                    output="SQL injection in f-string",
+                    context="cur.execute(f'SELECT * FROM u WHERE id={uid}')",
+                )
+                probe["future_agi_eval"] = {"ok": eng == "turing", "engine": eng, "score": s, "passed": passed}
+            except Exception as exc:
+                probe["future_agi_eval"] = {"ok": False, "error": str(exc)}
+        flush_telemetry()
+        info["probe"] = probe
+
     print(json.dumps(info, indent=2))
     return 0
 
 
+def _cmd_config(args: argparse.Namespace) -> int:
+    action = getattr(args, "config_cmd", None) or "show"
+    env_path = Path(args.env_file).resolve()
+
+    if action == "providers":
+        print(json.dumps(_PROVIDER_PRESETS, indent=2))
+        return 0
+
+    if action == "set":
+        updates: dict[str, str] = {}
+        if args.preset:
+            if args.preset not in _PROVIDER_PRESETS:
+                print(f"Unknown preset {args.preset!r}. Choices: {', '.join(_PROVIDER_PRESETS)}", file=sys.stderr)
+                return 1
+            for k, v in _PROVIDER_PRESETS[args.preset].items():
+                if k != "note":
+                    updates[k] = v
+        for kv in args.pairs or []:
+            if "=" not in kv:
+                print(f"Expected KEY=VALUE, got {kv!r}", file=sys.stderr)
+                return 1
+            k, v = kv.split("=", 1)
+            updates[k.strip()] = v.strip()
+        if not updates:
+            print("Provide --preset <name> and/or KEY=VALUE arguments.", file=sys.stderr)
+            return 1
+
+        existing = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+        remaining = dict(updates)
+        new_lines: list[str] = []
+        for line in existing:
+            matched = False
+            for k in list(remaining):
+                if line.startswith(f"{k}="):
+                    new_lines.append(f"{k}={remaining.pop(k)}")
+                    matched = True
+                    break
+            if not matched:
+                new_lines.append(line)
+        for k, v in remaining.items():
+            new_lines.append(f"{k}={v}")
+        env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        print(f"Updated {env_path} ({', '.join(updates.keys())}).")
+        return 0
+
+    payload = {
+        "env_file": str(env_path),
+        "VERIPR_BASE_URL": os.getenv("VERIPR_BASE_URL") or "https://api.openai.com/v1",
+        "VERIPR_MODEL": os.getenv("VERIPR_MODEL") or "gpt-4o-mini",
+        "VERIPR_API_KEY": _mask_secret(os.getenv("VERIPR_API_KEY") or os.getenv("OPENAI_API_KEY")),
+        "FI_API_KEY": _mask_secret(os.getenv("FI_API_KEY")),
+        "FI_SECRET_KEY": _mask_secret(os.getenv("FI_SECRET_KEY")),
+        "FI_PROJECT_NAME": os.getenv("FI_PROJECT_NAME") or "veripr-hackathon",
+        "VERIPR_ALLOWED_HOSTS": os.getenv("VERIPR_ALLOWED_HOSTS") or "127.0.0.1,localhost,testserver",
+    }
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
 def _cmd_review(args: argparse.Namespace) -> int:
+    include_paths = [p.strip() for p in args.path.split(",") if p.strip()] if getattr(args, "path", None) else None
+    exclude_globs = [g.strip() for g in args.exclude.split(",") if g.strip()] if getattr(args, "exclude", None) else None
+
+    if args.dry_run:
+        resolved_dir, resolved_pr, is_remote = resolve_target_input(args.repo, pr_ref=args.pr)
+        if resolved_pr:
+            files, label = fetch_github_pr_diff(resolved_pr)
+        else:
+            eff_mode = "auto" if (is_remote and args.mode in ("workspace", "staged")) else args.mode
+            files, label = load_git_diff(
+                resolved_dir,
+                mode=eff_mode,  # type: ignore[arg-type]
+                base_ref=args.base,
+                head_ref=args.head,
+                commit=args.commit,
+                include_paths=include_paths,
+                exclude_globs=exclude_globs,
+                max_files=args.max_files,
+            )
+        preview = {
+            "repo_path": str(resolved_dir),
+            "target_label": label,
+            "files_count": len(files),
+            "files": [{"path": df.display_path, "status": df.status, "hunks": len(df.hunks)} for df in files],
+        }
+        print(json.dumps(preview, indent=2))
+        return 0
+
     memory = VeriPRMemoryStore(args.db)
     agent = VeriPRAgent(model=args.model, memory=memory, min_faithfulness=args.min_faithfulness)
-    if args.pr:
-        files, label = fetch_github_pr_diff(args.pr)
-        run = agent.review_diff_files(args.repo, files, target_label=label)
-    else:
-        run = agent.review_repository(
-            args.repo,
-            mode=args.mode,
-            base_ref=args.base,
-            head_ref=args.head,
-            commit=args.commit,
-        )
+    run = agent.review_repository(
+        args.repo,
+        mode=args.mode,
+        base_ref=args.base,
+        head_ref=args.head,
+        commit=args.commit,
+        pr_ref=args.pr,
+        include_paths=include_paths,
+        exclude_globs=exclude_globs,
+        max_files=args.max_files,
+    )
 
     if args.json:
         print(run.model_dump_json(indent=2))
         return 0
+    _print_run_report(run)
+    return 0
 
-    m = run.metrics
-    print(f"Run ID: {run.run_id} | Target: {run.target_label} | Trace ID: {run.trace_id}")
-    print(
-        f"Files: {m.files_changed} | Verified: {m.verified_count} | "
-        f"Quarantined (ungrounded={m.quarantined_ungrounded}, citation={m.quarantined_citation}, "
-        f"eval={m.quarantined_eval}, fact_check={m.quarantined_fact_check}, memory={m.suppressed_memory})"
+
+def _cmd_repos(args: argparse.Namespace) -> int:
+    memory = VeriPRMemoryStore(args.db)
+    repos = memory.list_repos()
+    if args.json:
+        print(json.dumps(repos, indent=2))
+        return 0
+    if not repos:
+        print("No repositories reviewed yet.")
+        return 0
+    for r in repos:
+        print(
+            f"{r['repo_name']} ({r['repo_id']}) | sessions={r['session_count']} | "
+            f"verified={r['verified_total']} | caught={r['quarantined_total']} | {r['repo_path']}"
+        )
+    return 0
+
+
+def _cmd_sessions(args: argparse.Namespace) -> int:
+    memory = VeriPRMemoryStore(args.db)
+    sub = getattr(args, "sessions_cmd", None) or "list"
+
+    if sub == "list":
+        runs = memory.list_runs(limit=args.limit)
+        if args.repo:
+            rid = memory.repo_id_for_path(args.repo)
+            runs = [r for r in runs if r["repo_id"] == rid or args.repo.lower() in str(r["repo_path"]).lower()]
+        if args.json:
+            print(json.dumps(runs, indent=2))
+            return 0
+        if not runs:
+            print("No sessions recorded.")
+            return 0
+        for r in runs:
+            m = r.get("metrics") or {}
+            ver = int(m.get("verified_count", 0) or 0)
+            tot = int(m.get("total_candidates", 0) or 0)
+            print(
+                f"{r['run_id']} | {r['repo_name']} | {r['mode']} | {r['model']} | "
+                f"verified={ver}/{tot} | {r['target_label']} | {r['created_at']}"
+            )
+        return 0
+
+    if sub == "show":
+        run = memory.get_run(args.run_id)
+        if run is None:
+            print(f"Run not found: {args.run_id}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(run.model_dump_json(indent=2))
+            return 0
+        _print_run_report(run)
+        if args.evidence:
+            print("Observations:")
+            for o in run.observations:
+                print(f"  [[{o.obs_id}]] {o.tool_name}({o.target}) ok={o.ok} — {o.summary}")
+        if args.spans:
+            print("OTel Spans:")
+            for s in run.spans:
+                print(f"  {s.name} ({s.duration_ms:.2f}ms) [{s.status}] {s.attributes}")
+        return 0
+
+    if sub == "compare":
+        try:
+            payload = build_compare_payload(memory, args.before, args.after, scope=args.scope)
+        except (KeyError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return 0
+        print(f"Compare {payload['before']['run_id']} -> {payload['after']['run_id']} ({payload['repo_name']})")
+        if payload["warning"]:
+            print(f"Warning: {payload['warning']}")
+        for bucket in payload["buckets"]:
+            items = bucket["findings"]
+            print(f"\n== {bucket['title']} ({len(items)}) ==")
+            for f in items:
+                print(f"  [{f['severity'].upper()}] {f['path']}: {f['title']}")
+        return 0
+
+    if sub == "export":
+        run = memory.get_run(args.run_id)
+        if run is None:
+            print(f"Run not found: {args.run_id}", file=sys.stderr)
+            return 1
+        static_dir = Path(__file__).resolve().parent / "web" / "static"
+        html_doc = render_export_html(run, static_dir)
+        out_path = Path(args.out or f"veripr-{run.run_id}.html")
+        out_path.write_text(html_doc, encoding="utf-8")
+        print(f"Exported standalone session report to {out_path.resolve()}")
+        return 0
+
+    return 1
+
+
+def _cmd_decide(args: argparse.Namespace) -> int:
+    memory = VeriPRMemoryStore(args.db)
+    run = memory.get_run(args.run_id)
+    if run is None:
+        print(f"Run not found: {args.run_id}", file=sys.stderr)
+        return 1
+    finding = next((f for f in run.findings if f.id == args.finding_id), None)
+    if finding is None:
+        print(f"Finding not found: {args.finding_id}", file=sys.stderr)
+        return 1
+    finding.human_decision = args.decision
+    memory.record_feedback(
+        repo_path=run.repo_path,
+        path=finding.path,
+        title=finding.title,
+        existing_code=finding.existing_code,
+        decision=args.decision,
+        rule_matched=finding.rule_matched,
+        reason=args.reason or "",
     )
-    print(f"Avg Faithfulness: {m.avg_faithfulness:.2f} | LLM Calls: {m.llm_calls} | Tokens: {m.total_tokens}\n")
-    for f in run.findings:
-        loc = f"{f.anchor.resolved_path}:{f.anchor.start_line}-{f.anchor.end_line}" if f.anchor.anchored else f.path
-        cites = ", ".join(f"[[{c}]]" for c in f.citations)
-        print(f"[{f.status.upper()}] {f.id} ({f.severity}/{f.category}) {f.title} @ {loc}")
-        print(f"  Rule: {f.rule_matched} | Faithfulness: {f.eval_verdict.faithfulness_score:.2f} | Citations: {cites}")
-        if f.filter_reason:
-            print(f"  Filter reason: {f.filter_reason}")
-        print(f"  {f.content}\n")
+    memory.save_run(run)
+    print(f"Recorded HITL decision '{args.decision}' for {finding.id} ({finding.title}).")
     return 0
 
 
@@ -82,6 +379,20 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     if ok:
         finding.human_decision = "applied"
         memory.save_run(run)
+        print(msg)
+        return 0
+    print(msg, file=sys.stderr)
+    return 1
+
+
+def _cmd_post_github(args: argparse.Namespace) -> int:
+    memory = VeriPRMemoryStore(args.db)
+    run = memory.get_run(args.run_id)
+    if run is None:
+        print(f"Run not found: {args.run_id}", file=sys.stderr)
+        return 1
+    ok, msg = post_github_pr_comment(args.pr, run.findings)
+    if ok:
         print(msg)
         return 0
     print(msg, file=sys.stderr)
@@ -112,19 +423,96 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_doc = sub.add_parser("doctor", help="Check LLM, Future AGI tracing/evals, and environment status")
+    p_doc.add_argument("--probe", action="store_true", help="Run live LLM completion + Future AGI Turing connectivity probe")
     p_doc.set_defaults(func=_cmd_doctor)
 
-    p_rev = sub.add_parser("review", help="Run grounded PR/diff review on a git repository")
-    p_rev.add_argument("--repo", default=".", help="Path to local git repository")
-    p_rev.add_argument("--mode", choices=["workspace", "staged", "range", "commit"], default="workspace")
+    p_cfg = sub.add_parser("config", help="Inspect or update .env provider configuration")
+    p_cfg.add_argument("--env-file", default=".env", help="Path to .env file")
+    cfg_sub = p_cfg.add_subparsers(dest="config_cmd")
+    cfg_sub.add_parser("show", help="Show masked current configuration")
+    cfg_sub.add_parser("providers", help="Show built-in provider presets (openrouter, gemini, groq, openai, ollama)")
+    p_cfg_set = cfg_sub.add_parser("set", help="Write provider preset or KEY=VALUE entries to .env")
+    p_cfg_set.add_argument("--preset", choices=list(_PROVIDER_PRESETS.keys()), default=None)
+    p_cfg_set.add_argument("pairs", nargs="*", help="KEY=VALUE pairs")
+    p_cfg.set_defaults(func=_cmd_config)
+
+    p_rev = sub.add_parser("review", help="Run grounded PR/diff review on a local repo, GitHub repo URL, or PR")
+    p_rev.add_argument("--repo", default=".", help="Local path, GitHub URL (https://github.com/owner/repo), or PR URL")
+    p_rev.add_argument("--mode", choices=["auto", "workspace", "staged", "range", "commit", "scan"], default="auto")
     p_rev.add_argument("--base", default=None, help="Base ref for --mode range")
     p_rev.add_argument("--head", default=None, help="Head ref for --mode range")
     p_rev.add_argument("--commit", default=None, help="Commit SHA for --mode commit")
-    p_rev.add_argument("--pr", default=None, help="Optional GitHub PR ref (owner/repo#123 or URL)")
+    p_rev.add_argument("--pr", default=None, help="GitHub PR ref (owner/repo#123 or URL)")
+    p_rev.add_argument("--path", default=None, help="Comma-separated repo paths for scan mode")
+    p_rev.add_argument("--exclude", default=None, help="Comma-separated exclude globs")
+    p_rev.add_argument("--max-files", type=int, default=12, help="Max files in scan mode")
     p_rev.add_argument("--model", default=None, help="Override LLM model")
     p_rev.add_argument("--min-faithfulness", type=float, default=0.45)
+    p_rev.add_argument("--dry-run", action="store_true", help="Preview files to inspect with zero LLM calls")
     p_rev.add_argument("--json", action="store_true", help="Output complete ReviewRun JSON")
     p_rev.set_defaults(func=_cmd_review)
+
+    p_scan = sub.add_parser("scan", help="Full-file repository security/quality scan (alias for review --mode scan)")
+    p_scan.add_argument("--repo", default=".", help="Local path or GitHub repo URL")
+    p_scan.add_argument("--path", default=None, help="Comma-separated subpaths to scan")
+    p_scan.add_argument("--exclude", default=None, help="Comma-separated exclude globs")
+    p_scan.add_argument("--max-files", type=int, default=12)
+    p_scan.add_argument("--model", default=None)
+    p_scan.add_argument("--min-faithfulness", type=float, default=0.45)
+    p_scan.add_argument("--dry-run", action="store_true")
+    p_scan.add_argument("--json", action="store_true")
+    p_scan.set_defaults(
+        func=lambda a: _cmd_review(
+            argparse.Namespace(
+                db=a.db,
+                repo=a.repo,
+                mode="scan",
+                base=None,
+                head=None,
+                commit=None,
+                pr=None,
+                path=a.path,
+                exclude=a.exclude,
+                max_files=a.max_files,
+                model=a.model,
+                min_faithfulness=a.min_faithfulness,
+                dry_run=a.dry_run,
+                json=a.json,
+            )
+        )
+    )
+
+    p_repos = sub.add_parser("repos", help="List reviewed repositories in SQLite store")
+    p_repos.add_argument("--json", action="store_true")
+    p_repos.set_defaults(func=_cmd_repos)
+
+    p_sess = sub.add_parser("sessions", help="List, inspect, compare, or export review sessions")
+    sess_sub = p_sess.add_subparsers(dest="sessions_cmd")
+    p_s_list = sess_sub.add_parser("list", help="List saved review runs")
+    p_s_list.add_argument("--repo", default=None)
+    p_s_list.add_argument("--limit", type=int, default=30)
+    p_s_list.add_argument("--json", action="store_true")
+    p_s_show = sess_sub.add_parser("show", help="Show run findings, evidence, and traces")
+    p_s_show.add_argument("run_id")
+    p_s_show.add_argument("--evidence", action="store_true")
+    p_s_show.add_argument("--spans", action="store_true")
+    p_s_show.add_argument("--json", action="store_true")
+    p_s_cmp = sess_sub.add_parser("compare", help="Compare two runs on the same repository")
+    p_s_cmp.add_argument("before")
+    p_s_cmp.add_argument("after")
+    p_s_cmp.add_argument("--scope", choices=["verified", "all"], default="verified")
+    p_s_cmp.add_argument("--json", action="store_true")
+    p_s_exp = sess_sub.add_parser("export", help="Export standalone offline HTML session report")
+    p_s_exp.add_argument("run_id")
+    p_s_exp.add_argument("--out", default=None)
+    p_sess.set_defaults(func=_cmd_sessions, repo=None, limit=30, json=False)
+
+    p_dec = sub.add_parser("decide", help="Approve or reject (record to memory) a finding")
+    p_dec.add_argument("run_id")
+    p_dec.add_argument("finding_id")
+    p_dec.add_argument("--decision", choices=["approved", "rejected"], required=True)
+    p_dec.add_argument("--reason", default="")
+    p_dec.set_defaults(func=_cmd_decide)
 
     p_app = sub.add_parser("apply-patch", help="Apply an approved finding patch via git apply")
     p_app.add_argument("run_id")
@@ -132,12 +520,23 @@ def main(argv: list[str] | None = None) -> int:
     p_app.add_argument("--approve", action="store_true", help="Explicitly mark human approval before applying")
     p_app.set_defaults(func=_cmd_apply)
 
-    p_srv = sub.add_parser("serve", help="Start VeriPR Web Studio")
+    p_gh = sub.add_parser("post-github", help="Post human-approved verified findings to a GitHub PR")
+    p_gh.add_argument("run_id")
+    p_gh.add_argument("--pr", required=True, help="owner/repo#123 or PR URL")
+    p_gh.set_defaults(func=_cmd_post_github)
+
+    p_srv = sub.add_parser("serve", help="Start VeriPR Web Portal & Studio")
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8787)
     p_srv.set_defaults(func=_cmd_serve)
 
+    p_vw = sub.add_parser("viewer", help="Alias for serve")
+    p_vw.add_argument("--host", default="127.0.0.1")
+    p_vw.add_argument("--port", type=int, default=8787)
+    p_vw.set_defaults(func=_cmd_serve)
+
     p_ev = sub.add_parser("eval", help="Run the built-in hallucination & faithfulness eval benchmark")
+    p_ev.add_argument("--json", action="store_true")
     p_ev.set_defaults(func=_cmd_eval)
 
     parsed = parser.parse_args(argv)

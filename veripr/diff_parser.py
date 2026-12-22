@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import subprocess
@@ -7,6 +8,25 @@ from pathlib import Path
 from typing import Literal
 
 from .models import DiffFile, DiffLine, Hunk
+
+_SKIP_SCAN_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    "dist",
+    "build",
+    ".next",
+    ".turbo",
+    ".pytest_cache",
+}
+_SCAN_EXTENSIONS = {
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".go", ".rs", ".java", ".kt", ".cs", ".cpp", ".c", ".h", ".hpp",
+    ".rb", ".php", ".swift", ".sol", ".sh", ".ps1", ".sql",
+    ".yaml", ".yml", ".toml", ".json",
+}
 
 _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 
@@ -173,27 +193,170 @@ def _read_worktree_file(repo_dir: Path, rel_path: str, max_bytes: int = 512_000)
     return p.read_text(encoding="utf-8", errors="replace")
 
 
+def load_scan_files(
+    repo_path: str | Path,
+    *,
+    include_paths: list[str] | None = None,
+    exclude_globs: list[str] | None = None,
+    max_files: int = 12,
+    max_lines_per_file: int = 250,
+) -> tuple[list[DiffFile], str]:
+    """Audit full repository source files cleanly when running in scan mode or on repos with no uncommitted diffs."""
+    repo_dir = Path(repo_path).resolve()
+    if not repo_dir.is_dir():
+        raise ValueError(f"Repository directory does not exist: {repo_path}")
+
+    rel_candidates: list[str] = []
+    if (repo_dir / ".git").exists():
+        proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "ls-files"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode == 0:
+            rel_candidates = [ln.strip().replace("\\", "/") for ln in proc.stdout.splitlines() if ln.strip()]
+
+    if not rel_candidates:
+        for root_dir, dirnames, filenames in os.walk(repo_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_SCAN_DIRS and not d.startswith("."))
+            for fname in sorted(filenames):
+                full = Path(root_dir) / fname
+                rel = full.relative_to(repo_dir).as_posix()
+                rel_candidates.append(rel)
+
+    inc_norms = [p.strip().replace("\\", "/").strip("/") for p in (include_paths or []) if p.strip()]
+    exc_globs = [g.strip() for g in (exclude_globs or []) if g.strip()]
+
+    selected: list[DiffFile] = []
+    for rel in rel_candidates:
+        if len(selected) >= max_files:
+            break
+        parts = rel.split("/")
+        if any(p in _SKIP_SCAN_DIRS for p in parts[:-1]):
+            continue
+        if inc_norms and not any(rel == inc or rel.startswith(inc + "/") or fnmatch.fnmatch(rel, inc) for inc in inc_norms):
+            continue
+        if exc_globs and any(fnmatch.fnmatch(rel, ex) for ex in exc_globs):
+            continue
+        suffix = Path(rel).suffix.lower()
+        if suffix not in _SCAN_EXTENSIONS:
+            continue
+        if rel.endswith(("package-lock.json", "yarn.lock", "pnpm-lock.yaml")):
+            continue
+        text = _read_worktree_file(repo_dir, rel, max_bytes=128_000)
+        if not text or "\x00" in text:
+            continue
+        all_lines = text.splitlines()
+        excerpt_lines = all_lines[:max_lines_per_file]
+        if not excerpt_lines:
+            continue
+        diff_lines = [
+            DiffLine(kind="added", old_line=None, new_line=idx + 1, content=ln)
+            for idx, ln in enumerate(excerpt_lines)
+        ]
+        hunk = Hunk(
+            old_start=0,
+            old_count=0,
+            new_start=1,
+            new_count=len(excerpt_lines),
+            header=f"scan {rel}",
+            lines=diff_lines,
+        )
+        raw_lines = [
+            f"diff --git a/{rel} b/{rel}",
+            "new file mode 100644",
+            "--- /dev/null",
+            f"+++ b/{rel}",
+            f"@@ -0,0 +1,{len(excerpt_lines)} @@ scan",
+            *[f"+{ln}" for ln in excerpt_lines],
+        ]
+        selected.append(
+            DiffFile(
+                old_path="/dev/null",
+                new_path=rel,
+                status="added",
+                raw_diff="\n".join(raw_lines),
+                hunks=[hunk],
+                new_content=text,
+                old_content="",
+            )
+        )
+
+    scope_desc = ", ".join(inc_norms) if inc_norms else "repository"
+    return selected, f"scan: {scope_desc} ({len(selected)} files)"
+
+
+def _has_git_commit(repo_dir: Path, ref: str = "HEAD") -> bool:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", ref],
+        cwd=str(repo_dir),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
 def load_git_diff(
     repo_path: str | Path,
     *,
-    mode: Literal["workspace", "staged", "range", "commit"] = "workspace",
+    mode: Literal["auto", "workspace", "staged", "range", "commit", "scan"] = "workspace",
     base_ref: str | None = None,
     head_ref: str | None = None,
     commit: str | None = None,
+    include_paths: list[str] | None = None,
+    exclude_globs: list[str] | None = None,
+    max_files: int = 12,
 ) -> tuple[list[DiffFile], str]:
-    """Load unified diff and file contents from a local git repository."""
+    """Load unified diff or full-file scan contents cleanly from a local git repository."""
     repo_dir = Path(repo_path).resolve()
+    if not repo_dir.is_dir():
+        raise ValueError(
+            f"Repository path does not exist locally: {repo_path}. Pass a local folder path, a GitHub repo URL (https://github.com/owner/repo), or a GitHub PR URL."
+        )
+
+    if mode == "scan":
+        return load_scan_files(
+            repo_dir,
+            include_paths=include_paths,
+            exclude_globs=exclude_globs,
+            max_files=max_files,
+        )
+
     if not (repo_dir / ".git").exists():
-        # Support worktrees or nested subdirectories inside a git repo
-        top = _run_git(repo_dir, ["rev-parse", "--show-toplevel"]).strip()
-        repo_dir = Path(top)
+        try:
+            top = _run_git(repo_dir, ["rev-parse", "--show-toplevel"]).strip()
+            repo_dir = Path(top)
+        except Exception:
+            if mode == "auto":
+                return load_scan_files(repo_dir, include_paths=include_paths, exclude_globs=exclude_globs, max_files=max_files)
+            raise
+
+    if mode == "auto":
+        if _has_git_commit(repo_dir, "HEAD"):
+            ws_files, ws_label = load_git_diff(repo_dir, mode="workspace")
+            if ws_files:
+                return ws_files, ws_label
+        st_files, st_label = load_git_diff(repo_dir, mode="staged")
+        if st_files:
+            return st_files, st_label
+        if _has_git_commit(repo_dir, "HEAD~1"):
+            rng_files, rng_label = load_git_diff(repo_dir, mode="range", base_ref="HEAD~1", head_ref="HEAD")
+            if rng_files:
+                return rng_files, rng_label
+        return load_scan_files(repo_dir, include_paths=include_paths, exclude_globs=exclude_globs, max_files=max_files)
 
     if mode == "commit":
-        if not commit:
-            raise ValueError("commit is required when mode='commit'")
-        raw_diff = _run_git(repo_dir, ["show", "--format=", "--unified=5", commit])
-        label = f"commit {commit[:12]}"
-        old_ref, new_ref = f"{commit}~1", commit
+        target_commit = commit or "HEAD"
+        raw_diff = _run_git(repo_dir, ["show", "--format=", "--unified=5", target_commit])
+        label = f"commit {target_commit[:12]}"
+        old_ref, new_ref = f"{target_commit}~1", target_commit
     elif mode == "range":
         b_ref = base_ref or "HEAD~1"
         h_ref = head_ref or "HEAD"
@@ -205,15 +368,20 @@ def load_git_diff(
         label = "staged changes"
         old_ref, new_ref = "HEAD", None
     else:
-        raw_diff = _run_git(repo_dir, ["diff", "HEAD", "--unified=5"])
-        label = "workspace diff vs HEAD"
-        old_ref, new_ref = "HEAD", None
+        if _has_git_commit(repo_dir, "HEAD"):
+            raw_diff = _run_git(repo_dir, ["diff", "HEAD", "--unified=5"])
+            label = "workspace diff vs HEAD"
+            old_ref, new_ref = "HEAD", None
+        else:
+            raw_diff = _run_git(repo_dir, ["diff", "--cached", "--unified=5"])
+            label = "staged changes"
+            old_ref, new_ref = "HEAD", None
 
     files = parse_unified_diff(raw_diff)
     for df in files:
         if df.is_binary:
             continue
-        if df.old_path and df.old_path != "/dev/null":
+        if df.old_path and df.old_path != "/dev/null" and _has_git_commit(repo_dir, old_ref):
             df.old_content = _try_git_show(repo_dir, old_ref, df.old_path)
         if df.new_path and df.new_path != "/dev/null":
             if new_ref is None:
