@@ -26,6 +26,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0.0"]
+trajectdb = ["trajectdb @ git+https://github.com/future-agi/trajectdb.git#subdirectory=sdk/python"]
 
 [project.scripts]
 veripr = "veripr.cli:main"

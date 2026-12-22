@@ -7,7 +7,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Protocol
 
 from openai import APIStatusError, OpenAI, RateLimitError
 
@@ -16,10 +16,20 @@ from .diff_parser import load_git_diff
 from .evaluation import _select_eval_engine, evaluate_finding
 from .github_bridge import fetch_github_pr_diff, resolve_target_input
 from .memory import VeriPRMemoryStore
-from .models import AnchorResult, DiffFile, Finding, ReviewMetrics, ReviewRun
+from .models import (
+    AnchorResult,
+    DiffFile,
+    Finding,
+    ReviewMetrics,
+    ReviewRun,
+    TrajectoryStepCheckpoint,
+)
 from .rules import TeamRuleEngine
 from .telemetry import current_trace_id, flush_telemetry, get_recorder, init_telemetry, trace_span
 from .tools import ObservationLedger, RepoToolchain, openai_tool_definitions
+
+if TYPE_CHECKING:
+    from .trajectory import VeriPRTrajectLayer
 
 
 class ChatBackend(Protocol):
@@ -54,6 +64,7 @@ class OpenAIChatBackend:
         fb_url = os.getenv("VERIPR_FALLBACK_BASE_URL")
         fb_model = os.getenv("VERIPR_FALLBACK_MODEL")
         self._fallback_model = fb_model or ""
+        self._fallback_url = fb_url or ""
         if fb_key and (fb_key != key or fb_url != url):
             fb_kwargs: dict[str, Any] = {"api_key": fb_key, "timeout": 90.0}
             if fb_url:
@@ -61,6 +72,17 @@ class OpenAIChatBackend:
             self._fallback_client: OpenAI | None = OpenAI(**fb_kwargs)
         else:
             self._fallback_client = None
+
+    def _prefers_fallback_client(self, model: str) -> bool:
+        if self._fallback_client is None:
+            return False
+        if self._fallback_model and model == self._fallback_model:
+            return True
+        if "/" in model and "googleapis.com" in self._base_url.lower():
+            return True
+        if model.endswith(":free") and "openrouter" in self._fallback_url.lower():
+            return True
+        return False
 
     def create_completion(
         self,
@@ -79,6 +101,9 @@ class OpenAIChatBackend:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
 
+        primary_client = self._fallback_client if self._prefers_fallback_client(model) else self._client
+        assert primary_client is not None
+
         def _is_transient(exc: Exception) -> bool:
             if isinstance(exc, RateLimitError):
                 return True
@@ -88,14 +113,14 @@ class OpenAIChatBackend:
 
         last_err: Exception | None = None
         try:
-            return self._client.chat.completions.create(**kwargs)
+            return primary_client.chat.completions.create(**kwargs)
         except Exception as exc:
             if not _is_transient(exc):
                 raise
             last_err = exc
             time.sleep(1.2)
             try:
-                return self._client.chat.completions.create(**kwargs)
+                return primary_client.chat.completions.create(**kwargs)
             except Exception as retry_exc:
                 if not _is_transient(retry_exc):
                     raise
@@ -104,13 +129,13 @@ class OpenAIChatBackend:
         if model.endswith(":free") and model != "openrouter/free":
             try:
                 free_kwargs = dict(kwargs, model="openrouter/free")
-                return self._client.chat.completions.create(**free_kwargs)
+                return primary_client.chat.completions.create(**free_kwargs)
             except Exception as free_exc:
                 if not _is_transient(free_exc):
                     raise
                 last_err = free_exc
 
-        if self._fallback_client is not None:
+        if primary_client is self._client and self._fallback_client is not None:
             fb_kwargs = dict(kwargs, model=self._fallback_model or model)
             try:
                 return self._fallback_client.chat.completions.create(**fb_kwargs)
@@ -175,6 +200,19 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
             return {}
 
 
+def _compact_messages(messages: list[dict[str, Any]], max_content_chars: int = 16000) -> list[dict[str, Any]]:
+    snapshot: list[dict[str, Any]] = []
+    for msg in messages:
+        copied = dict(msg)
+        content = copied.get("content")
+        if isinstance(content, str) and len(content) > max_content_chars:
+            copied["content"] = content[:max_content_chars] + "\n...[truncated in checkpoint]"
+        if "tool_calls" in copied and isinstance(copied["tool_calls"], list):
+            copied["tool_calls"] = [dict(tc) if isinstance(tc, dict) else tc for tc in copied["tool_calls"]]
+        snapshot.append(copied)
+    return snapshot
+
+
 class VeriPRAgent:
     """Multi-stage grounded PR review agent with deterministic anchor + Future AGI trace & eval gate."""
 
@@ -187,6 +225,7 @@ class VeriPRAgent:
         max_rounds: int = 12,
         min_faithfulness: float = 0.45,
         enable_fact_check: bool = True,
+        traject_layer: "VeriPRTrajectLayer | None" = None,
     ) -> None:
         init_telemetry()
         self.model = model or os.getenv("VERIPR_MODEL") or "gpt-4o-mini"
@@ -195,6 +234,7 @@ class VeriPRAgent:
         self.max_rounds = max_rounds
         self.min_faithfulness = min_faithfulness
         self.enable_fact_check = enable_fact_check
+        self.traject_layer = traject_layer
 
     def review_repository(
         self,
@@ -239,6 +279,163 @@ class VeriPRAgent:
         *,
         target_label: str = "diff",
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        rule_preset: str | None = None,
+        rule_override_text: str | None = None,
+        prompt_override: str | None = None,
+        branch_name: str = "main",
+    ) -> ReviewRun:
+        return self._execute_review(
+            Path(repo_path).resolve(),
+            diff_files,
+            target_label=target_label,
+            on_event=on_event,
+            rule_preset=rule_preset,
+            rule_override_text=rule_override_text,
+            prompt_override=prompt_override,
+            branch_name=branch_name,
+        )
+
+    def branch_review(
+        self,
+        parent_run: ReviewRun,
+        *,
+        from_step: int = 0,
+        branch_name: str | None = None,
+        model: str | None = None,
+        rule_preset: str | None = None,
+        rule_override_text: str | None = None,
+        prompt_override: str | None = None,
+        min_faithfulness: float | None = None,
+        enable_fact_check: bool | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> ReviewRun:
+        """Fork an existing ReviewRun at `from_step` and genuinely re-run VeriPR live."""
+        if not parent_run.diff_files:
+            raise ValueError(f"Parent run {parent_run.run_id} has no stored diff files to branch from.")
+
+        from .trajectory import VeriPRTrajectLayer, canonical_trace_id
+
+        layer = self.traject_layer or VeriPRTrajectLayer()
+        effective_model = (model or parent_run.model).strip()
+        effective_branch = (branch_name or "").strip()
+        if not effective_branch:
+            tag = (rule_preset or effective_model.split("/")[-1].split(":")[0] or "alt").replace(" ", "_")
+            tag = re.sub(r"[^a-zA-Z0-9._-]+", "-", tag)[:24].strip("-") or "alt"
+            effective_branch = f"cf/{tag}-s{max(0, int(from_step))}-{uuid.uuid4().hex[:6]}"
+
+        # Query TrajectDB replay endpoint first when reachable (real checkpoint lineage).
+        parent_tid = canonical_trace_id(parent_run.trace_id, parent_run.run_id)
+        replay_meta = layer.create_replay_checkpoint(parent_tid, max(0, int(from_step)))
+
+        # Build alternate execution agent using caller's model/faithfulness overrides cleanly.
+        orig_model = self.model
+        orig_min_faith = self.min_faithfulness
+        orig_fc = self.enable_fact_check
+        self.model = effective_model
+        if min_faithfulness is not None:
+            self.min_faithfulness = min_faithfulness
+        if enable_fact_check is not None:
+            self.enable_fact_check = enable_fact_check
+
+        try:
+            # Rule override from step 0 vs mid-trajectory branch preserving exact observation ledger & message prefix
+            use_mid_checkpoint = from_step > 0 and bool(parent_run.checkpoints) and not rule_preset
+            seed_ledger: ObservationLedger | None = None
+            seed_messages: list[dict[str, Any]] | None = None
+            seed_candidates: list[Finding] | None = None
+            preserved_checkpoints: list[TrajectoryStepCheckpoint] = []
+            start_round = 0
+            rules_matched_seed: dict[str, str] | None = None
+
+            if use_mid_checkpoint:
+                chosen_cp: TrajectoryStepCheckpoint | None = None
+                for cp in parent_run.checkpoints:
+                    if cp.step_index <= from_step and cp.messages_snapshot:
+                        chosen_cp = cp
+                if chosen_cp is not None and chosen_cp.step_index > 0:
+                    obs_slice = parent_run.observations[: chosen_cp.obs_count]
+                    seed_ledger = ObservationLedger.from_records(obs_slice)
+                    seed_messages = _compact_messages(chosen_cp.messages_snapshot)
+                    # Reset candidate statuses freshly for downstream gate re-eval
+                    seed_candidates = []
+                    for c in parent_run.findings[: chosen_cp.candidate_count]:
+                        c_copy = c.model_copy(deep=True)
+                        c_copy.status = "verified"
+                        c_copy.filter_reason = ""
+                        c_copy.human_decision = "pending"
+                        c_copy.sandbox_verification = None
+                        seed_candidates.append(c_copy)
+                    rules_matched_seed = dict(parent_run.rules_matched)
+                    start_round = int(chosen_cp.attributes.get("next_round", 1))
+                    if start_round >= self.max_rounds:
+                        start_round = max(0, self.max_rounds - 2)
+
+                    steer_parts: list[str] = [
+                        f"[COUNTERFACTUAL BRANCH `{effective_branch}` FROM STEP {chosen_cp.step_index}]",
+                        f"You are continuing from preserved observations obs-000001..obs-{len(obs_slice):06d} under model `{effective_model}`.",
+                    ]
+                    if rule_override_text:
+                        steer_parts.append(f"New rule override:\n{rule_override_text}")
+                    if prompt_override:
+                        steer_parts.append(f"Counterfactual focus:\n{prompt_override}")
+                    if not rule_override_text and not prompt_override:
+                        steer_parts.append(
+                            "Re-evaluate the codebase evidence independently from this checkpoint: verify if existing findings hold, inspect any missed risks, call `submit_finding` for additional confirmed issues if warranted, and finish with `task_done`."
+                        )
+                    seed_messages.append({"role": "user", "content": "\n\n".join(steer_parts)})
+
+                    for cp in parent_run.checkpoints:
+                        if cp.step_index <= chosen_cp.step_index:
+                            cp_copy = cp.model_copy(deep=True)
+                            cp_copy.attributes["preserved_from_parent"] = parent_run.run_id
+                            preserved_checkpoints.append(cp_copy)
+
+            return self._execute_review(
+                Path(parent_run.repo_path).resolve(),
+                [df.model_copy(deep=True) for df in parent_run.diff_files],
+                target_label=f"{parent_run.target_label} [branch:{effective_branch}]",
+                on_event=on_event,
+                rule_preset=rule_preset,
+                rule_override_text=rule_override_text,
+                prompt_override=prompt_override,
+                parent_run=parent_run,
+                parent_trace_id=parent_tid,
+                replay_meta=replay_meta,
+                branch_name=effective_branch,
+                from_step=from_step,
+                seed_ledger=seed_ledger,
+                seed_messages=seed_messages,
+                seed_candidates=seed_candidates,
+                seed_rules_matched=rules_matched_seed,
+                preserved_checkpoints=preserved_checkpoints,
+                start_round=start_round,
+            )
+        finally:
+            self.model = orig_model
+            self.min_faithfulness = orig_min_faith
+            self.enable_fact_check = orig_fc
+
+    def _execute_review(
+        self,
+        repo_dir: Path,
+        diff_files: list[DiffFile],
+        *,
+        target_label: str = "diff",
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+        rule_preset: str | None = None,
+        rule_override_text: str | None = None,
+        prompt_override: str | None = None,
+        parent_run: ReviewRun | None = None,
+        parent_trace_id: str = "",
+        replay_meta: dict[str, Any] | None = None,
+        branch_name: str = "main",
+        from_step: int | None = None,
+        seed_ledger: ObservationLedger | None = None,
+        seed_messages: list[dict[str, Any]] | None = None,
+        seed_candidates: list[Finding] | None = None,
+        seed_rules_matched: dict[str, str] | None = None,
+        preserved_checkpoints: list[TrajectoryStepCheckpoint] | None = None,
+        start_round: int = 0,
     ) -> ReviewRun:
         def _emit(event: dict[str, Any]) -> None:
             if on_event is not None:
@@ -247,20 +444,32 @@ class VeriPRAgent:
                 except Exception:
                     pass
         started = time.perf_counter()
-        repo_dir = Path(repo_path).resolve()
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         created_at = datetime.now(timezone.utc).isoformat()
-        ledger = ObservationLedger()
+        ledger = seed_ledger or ObservationLedger()
         rules_engine = TeamRuleEngine(repo_dir)
         toolchain = RepoToolchain(repo_dir, diff_files, rules_engine, ledger)
         warnings: list[str] = []
         llm_calls = 0
         total_tokens = 0
+        checkpoints: list[TrajectoryStepCheckpoint] = list(preserved_checkpoints or [])
+        next_step_idx = (checkpoints[-1].step_index + 1) if checkpoints else 0
+        last_valid_messages: list[dict[str, Any]] = []
 
-        with trace_span(
-            "veripr.review",
-            {"veripr.run_id": run_id, "veripr.repo": str(repo_dir), "veripr.files": len(diff_files)},
-        ) as root_span:
+        span_attrs: dict[str, Any] = {
+            "veripr.run_id": run_id,
+            "veripr.repo": str(repo_dir),
+            "veripr.files": len(diff_files),
+            "veripr.branch": branch_name,
+            "veripr.model": self.model,
+        }
+        if parent_run is not None:
+            span_attrs["veripr.parent_run_id"] = parent_run.run_id
+            span_attrs["veripr.parent_trace_id"] = parent_trace_id
+            if from_step is not None:
+                span_attrs["veripr.forked_from_step"] = from_step
+
+        with trace_span("veripr.review", span_attrs) as root_span:
             trace_id = current_trace_id()
             if not diff_files:
                 run = ReviewRun(
@@ -270,59 +479,88 @@ class VeriPRAgent:
                     created_at=created_at,
                     model=self.model,
                     trace_id=trace_id,
+                    parent_run_id=parent_run.run_id if parent_run else None,
+                    branch_name=branch_name,
+                    branch_from_step=from_step,
                     summary_markdown="No changes detected in target diff.",
                     metrics=ReviewMetrics(duration_ms=round((time.perf_counter() - started) * 1000, 2)),
                 )
                 self.memory.save_run(run)
                 return run
 
-            # Stage 1: Deterministic rule matching
-            rules_matched: dict[str, str] = {}
-            rule_prompt_blocks: list[str] = []
-            with trace_span("rules.match", {"files.count": len(diff_files)}):
-                seen_rules: set[str] = set()
-                for df in diff_files:
-                    if df.is_binary:
-                        continue
-                    rname, rtext = rules_engine.resolve_for_file(df)
-                    rules_matched[df.display_path] = rname
-                    if rname not in seen_rules:
-                        seen_rules.add(rname)
-                        rule_prompt_blocks.append(f"### Team Rule `{rname}`\n{rtext}")
-                _emit({"stage": "rules", "files": len(diff_files), "rules": len(seen_rules)})
-
-            # Repo memory context
+            # Stage 1: Deterministic rule matching (or seed restore when mid-trajectory branching)
             dismissed_fps = self.memory.dismissed_fingerprints(str(repo_dir))
-            feedback_notes = self.memory.recent_feedback_notes(str(repo_dir))
-            memory_block = "\n".join(feedback_notes) if feedback_notes else "(no prior feedback in this repository)"
+            if seed_messages is not None:
+                messages = seed_messages
+                rules_matched = dict(seed_rules_matched or {})
+                candidates = list(seed_candidates or [])
+                last_valid_messages = _compact_messages(messages)
+            else:
+                rules_matched = {}
+                rule_prompt_blocks: list[str] = []
+                with trace_span("rules.match", {"files.count": len(diff_files)}):
+                    seen_rules: set[str] = set()
+                    for df in diff_files:
+                        if df.is_binary:
+                            continue
+                        if rule_preset:
+                            rname = rule_preset
+                            rtext = rules_engine.read_rule_doc(rule_preset)
+                        else:
+                            rname, rtext = rules_engine.resolve_for_file(df)
+                        rules_matched[df.display_path] = rname
+                        if rname not in seen_rules:
+                            seen_rules.add(rname)
+                            rule_prompt_blocks.append(f"### Team Rule `{rname}`\n{rtext}")
+                    if rule_override_text:
+                        seen_rules.add("custom_override")
+                        rule_prompt_blocks.append(f"### Counterfactual Rule Override\n{rule_override_text.strip()}")
+                    _emit({"stage": "rules", "files": len(diff_files), "rules": len(seen_rules)})
 
-            file_overview = "\n".join(
-                f"- `{df.display_path}` ({df.status}, {len(df.hunks)} hunk(s), rule=`{rules_matched.get(df.display_path, 'default.md')}`)"
-                for df in diff_files
-                if not df.is_binary
-            )
+                feedback_notes = self.memory.recent_feedback_notes(str(repo_dir))
+                memory_block = "\n".join(feedback_notes) if feedback_notes else "(no prior feedback in this repository)"
+                file_overview = "\n".join(
+                    f"- `{df.display_path}` ({df.status}, {len(df.hunks)} hunk(s), rule=`{rules_matched.get(df.display_path, 'default.md')}`)"
+                    for df in diff_files
+                    if not df.is_binary
+                )
+                extra_focus = f"\n\n### Review Focus Override\n{prompt_override.strip()}" if prompt_override else ""
+                messages = [
+                    {"role": "system", "content": _SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Repository: `{repo_dir}`\nTarget: {target_label}\n\n"
+                            f"### Changed Files\n{file_overview}\n\n"
+                            f"### Matched Team Rules\n" + "\n\n".join(rule_prompt_blocks) + "\n\n"
+                            f"### Repository Memory (Recent Human Feedback)\n{memory_block}"
+                            f"{extra_focus}\n\n"
+                            f"You have {self.max_rounds} tool-calling rounds. In round 1, batch `inspect_diff_hunks` calls for ALL listed changed files together in parallel, submit any confirmed issues via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` as soon as done (aim for 2-4 rounds total)."
+                        ),
+                    },
+                ]
+                candidates = []
+                last_valid_messages = _compact_messages(messages)
+                checkpoints.append(
+                    TrajectoryStepCheckpoint(
+                        step_index=next_step_idx,
+                        kind="GUARDRAIL",
+                        name="rules.match",
+                        label=f"Matched {len(seen_rules)} rule set(s) across {len(diff_files)} file(s)",
+                        obs_count=0,
+                        candidate_count=0,
+                        messages_snapshot=last_valid_messages,
+                        attributes={"rules_matched": rules_matched, "next_round": 0},
+                    )
+                )
+                next_step_idx += 1
 
-            messages: list[dict[str, Any]] = [
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": (
-                        f"Repository: `{repo_dir}`\nTarget: {target_label}\n\n"
-                        f"### Changed Files\n{file_overview}\n\n"
-                        f"### Matched Team Rules\n" + "\n\n".join(rule_prompt_blocks) + "\n\n"
-                        f"### Repository Memory (Recent Human Feedback)\n{memory_block}\n\n"
-                        f"You have {self.max_rounds} tool-calling rounds. In round 1, batch `inspect_diff_hunks` calls for ALL listed changed files together in parallel, submit any confirmed issues via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` as soon as done (aim for 2-4 rounds total)."
-                    ),
-                },
-            ]
-
-            candidates: list[Finding] = []
             summary_markdown = ""
             tools = openai_tool_definitions()
             done = False
 
             # Stage 2: Tool-calling agent loop (+ grace round)
-            for round_idx in range(self.max_rounds + 1):
+            for round_idx in range(start_round, self.max_rounds + 1):
                 is_grace = round_idx == self.max_rounds
                 active_tools = (
                     [t for t in tools if t["function"]["name"] in ("submit_finding", "task_done")]
@@ -338,7 +576,9 @@ class VeriPRAgent:
                         }
                     )
 
-                with trace_span("llm.agent_round", {"round": round_idx + 1, "grace": is_grace}):
+                round_started = time.perf_counter()
+                round_tokens = 0
+                with trace_span("llm.agent_round", {"round": round_idx + 1, "grace": is_grace, "model": self.model}):
                     _emit({"stage": "round", "round": round_idx + 1, "grace": is_grace})
                     resp = self.backend.create_completion(
                         model=self.model, messages=messages, tools=active_tools
@@ -346,7 +586,8 @@ class VeriPRAgent:
                     llm_calls += 1
                     usage = getattr(resp, "usage", None)
                     if usage is not None:
-                        total_tokens += int(getattr(usage, "total_tokens", 0) or 0)
+                        round_tokens = int(getattr(usage, "total_tokens", 0) or 0)
+                        total_tokens += round_tokens
 
                 msg = resp.choices[0].message
                 tool_calls = getattr(msg, "tool_calls", None) or []
@@ -375,7 +616,24 @@ class VeriPRAgent:
                     assistant_entry["tool_calls"] = serialized_calls
                 messages.append(assistant_entry)
 
+                round_dur_ms = round((time.perf_counter() - round_started) * 1000, 2)
                 if not tool_calls:
+                    last_valid_messages = _compact_messages(messages)
+                    checkpoints.append(
+                        TrajectoryStepCheckpoint(
+                            step_index=next_step_idx,
+                            kind="LLM",
+                            name="llm.agent_round",
+                            label=f"Round {round_idx + 1} response ({round_tokens} tokens)",
+                            obs_count=len(ledger.all_records()),
+                            candidate_count=len(candidates),
+                            messages_snapshot=last_valid_messages,
+                            tokens=round_tokens,
+                            duration_ms=round_dur_ms,
+                            attributes={"round": round_idx + 1, "next_round": round_idx + 1, "tool_calls": 0},
+                        )
+                    )
+                    next_step_idx += 1
                     if is_grace or msg.content:
                         summary_markdown = msg.content or summary_markdown
                         break
@@ -384,9 +642,32 @@ class VeriPRAgent:
                     )
                     continue
 
+                # Add LLM round checkpoint first, then record tool checkpoints, attaching snapshot once per completed round.
+                checkpoints.append(
+                    TrajectoryStepCheckpoint(
+                        step_index=next_step_idx,
+                        kind="LLM",
+                        name="llm.agent_round",
+                        label=f"Round {round_idx + 1} ({len(tool_calls)} tool call(s), {round_tokens} tok)",
+                        obs_count=len(ledger.all_records()),
+                        candidate_count=len(candidates),
+                        tokens=round_tokens,
+                        duration_ms=round_dur_ms,
+                        attributes={
+                            "round": round_idx + 1,
+                            "next_round": round_idx + 1,
+                            "tool_calls": len(tool_calls),
+                        },
+                    )
+                )
+                next_step_idx += 1
+
+                tool_cp_indices: list[int] = []
                 for tc in tool_calls:
                     name = tc.function.name
                     args = _parse_json_object(tc.function.arguments)
+                    t_started = time.perf_counter()
+                    obs_before = len(ledger.all_records())
                     with trace_span(f"tool.{name}", {"tool.name": name}):
                         target_arg = str(args.get("path") or args.get("query") or "")
                         _emit({"stage": "tool", "name": name, "target": target_arg})
@@ -417,7 +698,7 @@ class VeriPRAgent:
                                 content=str(args.get("content", "")),
                                 category=str(args.get("category", "bug")),  # type: ignore[arg-type]
                                 severity=str(args.get("severity", "medium")),  # type: ignore[arg-type]
-                                rule_matched=rules_matched.get(f_path, rules_engine.default_rule_name),
+                                rule_matched=rule_preset or rules_matched.get(f_path, rules_engine.default_rule_name),
                                 existing_code=str(args.get("existing_code", "")),
                                 suggestion_code=str(args.get("suggestion_code", "")),
                                 citations=cites,
@@ -431,6 +712,42 @@ class VeriPRAgent:
                         else:
                             out = f"Error: unknown tool {name}"
                     messages.append({"role": "tool", "tool_call_id": tc.id, "content": out})
+                    obs_after = ledger.all_records()
+                    new_obs_id = obs_after[-1].obs_id if len(obs_after) > obs_before else ""
+                    new_obs_ok = obs_after[-1].ok if len(obs_after) > obs_before else True
+                    cp_label = f"{name}({target_arg})" + (f" -> [[{new_obs_id}]]" if new_obs_id else "")
+                    if name == "submit_finding" and candidates:
+                        cp_label = f"submit_finding {candidates[-1].id}: {candidates[-1].title}"
+                    elif name == "task_done":
+                        cp_label = "task_done"
+                    tool_cp_indices.append(len(checkpoints))
+                    checkpoints.append(
+                        TrajectoryStepCheckpoint(
+                            step_index=next_step_idx,
+                            kind="TOOL",
+                            name=f"tool.{name}",
+                            label=cp_label,
+                            obs_count=len(obs_after),
+                            candidate_count=len(candidates),
+                            duration_ms=round((time.perf_counter() - t_started) * 1000, 2),
+                            status="OK" if new_obs_ok else "ERROR",
+                            attributes={
+                                "tool_name": name,
+                                "target": target_arg,
+                                "obs_id": new_obs_id,
+                                "summary": out[:180],
+                                "next_round": round_idx + 1,
+                            },
+                        )
+                    )
+                    next_step_idx += 1
+
+                # Round boundary completed: store valid message prefix once on final round tool step.
+                last_valid_messages = _compact_messages(messages)
+                if tool_cp_indices:
+                    checkpoints[tool_cp_indices[-1]].messages_snapshot = last_valid_messages
+                    checkpoints[tool_cp_indices[-1]].obs_count = len(ledger.all_records())
+                    checkpoints[tool_cp_indices[-1]].candidate_count = len(candidates)
 
                 if done:
                     break
@@ -505,6 +822,31 @@ class VeriPRAgent:
                     finding.filter_reason = "; ".join(verdict.reasons)
                 else:
                     finding.status = "verified"
+
+                checkpoints.append(
+                    TrajectoryStepCheckpoint(
+                        step_index=next_step_idx,
+                        kind="EVAL",
+                        name=f"eval.{finding.id}",
+                        label=(
+                            f"Verified {finding.id} (faith={verdict.faithfulness_score:.2f})"
+                            if finding.status == "verified"
+                            else f"Quarantined {finding.id} ({finding.status}): {finding.filter_reason[:90]}"
+                        ),
+                        obs_count=len(ledger.all_records()),
+                        candidate_count=len(candidates),
+                        status="OK" if finding.status == "verified" else "ERROR",
+                        attributes={
+                            "finding_id": finding.id,
+                            "eval_engine": verdict.engine,
+                            "faithfulness": verdict.faithfulness_score,
+                            "groundedness": verdict.groundedness_score,
+                            "status": finding.status,
+                        },
+                    )
+                )
+                next_step_idx += 1
+
                 _emit({
                     "stage": "eval",
                     "finding_id": finding.id,
@@ -520,6 +862,7 @@ class VeriPRAgent:
             # Stage 4: Conservative Diff-Proof Fact-Checker (OCR REVIEW_FILTER_TASK)
             verified_candidates = [f for f in candidates if f.status == "verified"]
             if self.enable_fact_check and verified_candidates:
+                fc_started = time.perf_counter()
                 drops, fc_tokens = self._fact_check_findings(verified_candidates, diff_files)
                 llm_calls += 1
                 total_tokens += fc_tokens
@@ -527,6 +870,21 @@ class VeriPRAgent:
                     if f.id in drops:
                         f.status = "quarantined_fact_check"
                         f.filter_reason = drops[f.id]
+                checkpoints.append(
+                    TrajectoryStepCheckpoint(
+                        step_index=next_step_idx,
+                        kind="GUARDRAIL",
+                        name="fact_check.execute",
+                        label=f"Fact-checked {len(verified_candidates)} candidate(s), dropped {len(drops)}",
+                        obs_count=len(ledger.all_records()),
+                        candidate_count=len(candidates),
+                        tokens=fc_tokens,
+                        duration_ms=round((time.perf_counter() - fc_started) * 1000, 2),
+                        status="OK",
+                        attributes={"checked": len(verified_candidates), "dropped": len(drops)},
+                    )
+                )
+                next_step_idx += 1
                 _emit({"stage": "fact_check", "checked": len(verified_candidates), "dropped": len(drops)})
 
             # Validate summary citations
@@ -580,6 +938,7 @@ class VeriPRAgent:
             if verified_list
             else (candidates[0].eval_verdict.engine if candidates else _select_eval_engine()[0])
         )
+        override_desc = rule_preset or ("custom-rules" if rule_override_text else "")
         run = ReviewRun(
             run_id=run_id,
             repo_path=str(repo_dir),
@@ -588,16 +947,30 @@ class VeriPRAgent:
             model=self.model,
             eval_engine=eval_engine,
             trace_id=trace_id,
+            parent_run_id=parent_run.run_id if parent_run else None,
+            branch_name=branch_name,
+            branch_from_step=from_step,
+            branch_rule_override=override_desc or None,
+            branch_prompt_override=prompt_override,
             rules_matched=rules_matched,
             diff_files=diff_files,
             findings=candidates,
             observations=ledger.all_records(),
             spans=spans,
+            checkpoints=checkpoints,
             summary_markdown=summary_markdown,
             summary_citations_valid=sum_ok,
             warnings=warnings,
             metrics=metrics,
         )
+        if replay_meta and replay_meta.get("checkpoint", {}).get("checkpoint_id"):
+            cp_id = replay_meta["checkpoint"]["checkpoint_id"]
+            run.warnings.append(f"trajectdb_replay_checkpoint:{cp_id}")
+
+        from .trajectory import VeriPRTrajectLayer
+
+        layer = self.traject_layer or VeriPRTrajectLayer()
+        layer.record_run(run)
         self.memory.save_run(run)
         return run
 

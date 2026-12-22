@@ -22,6 +22,7 @@ from .models import ReviewRun
 from .reporting import build_compare_payload, render_export_html
 from .sandbox import verify_patch_in_sandbox
 from .telemetry import flush_telemetry, init_telemetry
+from .trajectory import VeriPRTrajectLayer, run_counterfactual_demo
 
 _PROVIDER_PRESETS = {
     "openrouter": {
@@ -101,6 +102,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "llm_model": os.getenv("VERIPR_MODEL") or "gpt-4o-mini",
         "future_agi_keys_set": bool(os.getenv("FI_API_KEY") and os.getenv("FI_SECRET_KEY")),
         "telemetry": tel,
+        "trajectdb": VeriPRTrajectLayer(timeout=1.0).status(),
     }
     if getattr(args, "probe", False):
         probe: dict[str, object] = {}
@@ -128,6 +130,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 probe["future_agi_eval"] = {"ok": eng == "turing", "engine": eng, "score": s, "passed": passed}
             except Exception as exc:
                 probe["future_agi_eval"] = {"ok": False, "error": str(exc)}
+        layer = VeriPRTrajectLayer(timeout=1.5)
+        tdb_st = layer.status()
+        if tdb_st.get("reachable"):
+            try:
+                q_res = layer.query_sql("SELECT COUNT(*) AS spans FROM spans")
+                probe["trajectdb"] = {"ok": True, "spans": (q_res.get("rows") or [{}])[0].get("spans", 0)}
+            except Exception as exc:
+                probe["trajectdb"] = {"ok": False, "error": str(exc)}
+        else:
+            probe["trajectdb"] = {"ok": False, "error": tdb_st.get("error") or "unreachable"}
         flush_telemetry()
         info["probe"] = probe
 
@@ -380,6 +392,7 @@ def _cmd_decide(args: argparse.Namespace) -> int:
         reason=args.reason or "",
     )
     memory.save_run(run)
+    VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, args.decision, args.reason or "")
     print(f"Recorded HITL decision '{args.decision}' for {finding.id} ({finding.title}).")
     return 0
 
@@ -397,6 +410,7 @@ def _cmd_verify_patch(args: argparse.Namespace) -> int:
     result = verify_patch_in_sandbox(run.repo_path, finding)
     finding.sandbox_verification = result
     memory.save_run(run)
+    VeriPRTrajectLayer(timeout=1.5).record_sandbox_event(run, finding)
     if args.json:
         print(result.model_dump_json(indent=2))
     else:
@@ -422,6 +436,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     if ok:
         finding.human_decision = "applied"
         memory.save_run(run)
+        VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, "applied", msg)
         print(msg)
         return 0
     print(msg, file=sys.stderr)
@@ -457,6 +472,103 @@ def _cmd_eval(_args: argparse.Namespace) -> int:
 
     print(json.dumps(run_benchmark(), indent=2))
     return 0
+
+
+def _cmd_trajectdb(args: argparse.Namespace) -> int:
+    sub = getattr(args, "tdb_cmd", None) or "status"
+    layer = VeriPRTrajectLayer(timeout=3.0)
+    memory = VeriPRMemoryStore(args.db)
+
+    if sub == "status":
+        st = layer.status()
+        print(json.dumps(st, indent=2))
+        return 0 if st.get("reachable") else 1
+
+    if sub == "start":
+        res = layer.start_server(bind=args.bind)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if sub == "stop":
+        res = layer.stop_server()
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if sub == "sync":
+        res = layer.sync_all_runs(memory)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("failed", 0) == 0 else 1
+
+    if sub == "query":
+        try:
+            res = layer.query_sql(args.sql)
+            print(json.dumps(res, indent=2))
+            return 0
+        except Exception as exc:
+            print(f"Query failed: {exc}", file=sys.stderr)
+            return 1
+
+    if sub == "timeline":
+        run = memory.get_run(args.run_id)
+        if run is None:
+            print(f"Run not found: {args.run_id}", file=sys.stderr)
+            return 1
+        tl = layer.get_timeline(run, memory)
+        print(json.dumps(tl, indent=2))
+        return 0
+
+    if sub == "branch":
+        parent = memory.get_run(args.run_id)
+        if parent is None:
+            print(f"Run not found: {args.run_id}", file=sys.stderr)
+            return 1
+        agent = VeriPRAgent(model=args.model or parent.model, memory=memory, traject_layer=layer)
+        branched = agent.branch_review(
+            parent,
+            from_step=args.from_step,
+            branch_name=args.name,
+            model=args.model,
+            rule_preset=args.rule,
+            prompt_override=args.prompt,
+        )
+        diff = layer.diff_trajectories(parent, branched)
+        if args.json:
+            print(json.dumps({"run": json.loads(branched.model_dump_json()), "diff": diff}, indent=2))
+        else:
+            _print_run_report(branched)
+            print(f"\nCounterfactual Diff vs {parent.run_id}: verified_delta={diff['deltas']['verified_delta']:+d}, faithfulness_delta={diff['deltas']['faithfulness_delta']:+.4f}")
+        return 0
+
+    if sub == "diff":
+        base_run = memory.get_run(args.base_run_id)
+        br_run = memory.get_run(args.branch_run_id)
+        if base_run is None or br_run is None:
+            print("One or both run IDs not found.", file=sys.stderr)
+            return 1
+        print(json.dumps(layer.diff_trajectories(base_run, br_run), indent=2))
+        return 0
+
+    if sub == "demo":
+        res = run_counterfactual_demo(
+            memory,
+            run_id=args.run_id,
+            alt_model=args.model,
+            rule_preset=args.rule,
+            traject_layer=layer,
+        )
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            d = res["diff"]
+            print(f"Question: {res['question']}")
+            print(f"Baseline:       {d['base']['run_id']} ({d['base']['model']}, verified={d['base']['verified_count']}/{d['base']['findings_count']}, faith={d['base']['avg_faithfulness']:.2f})")
+            print(f"Counterfactual: {d['branch']['run_id']} ({d['branch']['model']}, verified={d['branch']['verified_count']}/{d['branch']['findings_count']}, faith={d['branch']['avg_faithfulness']:.2f})")
+            print(f"New findings discovered on counterfactual branch: {len(d['only_branch'])}")
+            for f in d["only_branch"]:
+                print(f"  + [{f['severity']}/{f['status']}] {f['title']} @ {f['path']}:{f['anchor'].get('start_line', 0)}")
+        return 0
+
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -587,6 +699,35 @@ def main(argv: list[str] | None = None) -> int:
     p_ev = sub.add_parser("eval", help="Run the built-in hallucination & faithfulness eval benchmark")
     p_ev.add_argument("--json", action="store_true")
     p_ev.set_defaults(func=_cmd_eval)
+
+    p_tdb = sub.add_parser("trajectdb", help="Inspect, query, start, backfill, and branch TrajectDB trajectories")
+    tdb_sub = p_tdb.add_subparsers(dest="tdb_cmd")
+    tdb_sub.add_parser("status", help="Show TrajectDB SDK, binary, OTLP, and server health")
+    p_t_start = tdb_sub.add_parser("start", help="Start managed local TrajectDB server")
+    p_t_start.add_argument("--bind", default="127.0.0.1:4318")
+    tdb_sub.add_parser("stop", help="Stop managed local TrajectDB server")
+    tdb_sub.add_parser("sync", help="Backfill existing SQLite review runs into TrajectDB")
+    p_t_q = tdb_sub.add_parser("query", help="Run read-only SQL/ATQL query against TrajectDB")
+    p_t_q.add_argument("sql")
+    p_t_tl = tdb_sub.add_parser("timeline", help="Inspect trajectory steps and TrajectDB timeline for a run")
+    p_t_tl.add_argument("run_id")
+    p_t_br = tdb_sub.add_parser("branch", help="Fork and genuinely re-run VeriPR from a checkpoint step")
+    p_t_br.add_argument("run_id")
+    p_t_br.add_argument("--from-step", type=int, default=0)
+    p_t_br.add_argument("--name", default=None)
+    p_t_br.add_argument("--model", default=None)
+    p_t_br.add_argument("--rule", default=None, help="Rule preset e.g. security_api.md, python.md, default.md")
+    p_t_br.add_argument("--prompt", default=None)
+    p_t_br.add_argument("--json", action="store_true")
+    p_t_diff = tdb_sub.add_parser("diff", help="Diff baseline and counterfactual branch runs")
+    p_t_diff.add_argument("base_run_id")
+    p_t_diff.add_argument("branch_run_id")
+    p_t_demo = tdb_sub.add_parser("demo", help="Run the side-by-side counterfactual demo")
+    p_t_demo.add_argument("--run-id", default=None)
+    p_t_demo.add_argument("--model", default=None)
+    p_t_demo.add_argument("--rule", default="security_api.md")
+    p_t_demo.add_argument("--json", action="store_true")
+    p_tdb.set_defaults(func=_cmd_trajectdb)
 
     parsed = parser.parse_args(argv)
     return int(parsed.func(parsed))

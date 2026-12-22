@@ -542,3 +542,105 @@
   color: #2bde5e;
   margin-right: 6px;
 }
+
+/* TrajectDB Trajectory Explorer */
+.ocr-tdb-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.ocr-tdb-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 18px;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  margin-bottom: 18px;
+}
+
+.ocr-tdb-status-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ocr-tdb-alert {
+  padding: 10px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+.ocr-tdb-alert.ok {
+  border: 1px solid rgba(43, 222, 94, 0.4);
+  background: rgba(43, 222, 94, 0.1);
+  color: #86efac;
+}
+.ocr-tdb-alert.err {
+  border: 1px solid rgba(248, 81, 73, 0.45);
+  background: rgba(248, 81, 73, 0.12);
+  color: #fca5a5;
+}
+
+.ocr-tdb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.ocr-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 460px;
+  overflow-y: auto;
+}
+
+.ocr-timeline-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #21262d;
+  background: #000000;
+}
+.ocr-timeline-row.is-selected {
+  border-color: #2bde5e;
+  background: rgba(43, 222, 94, 0.05);
+}
+
+.ocr-timeline-step {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #2bde5e;
+  min-width: 34px;
+  padding-top: 2px;
+}
+
+.ocr-timeline-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ocr-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+  background: #000000;
+  color: #e6edf3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  resize: vertical;
+}
+.ocr-textarea:focus {
+  outline: 2px solid #2bde5e;
+  outline-offset: -1px;
+}

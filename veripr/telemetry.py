@@ -8,10 +8,14 @@ import os
 os.environ.setdefault("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "1024")
 
 import threading
+import time
+import urllib.error
+import urllib.request
 from collections import deque
 from typing import Any, Iterator
 
 from opentelemetry import trace as trace_api
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
@@ -71,6 +75,127 @@ _TRACER_PROVIDER: TracerProvider | None = None
 _FI_REGISTERED = False
 _INSTRUMENTED_OPENAI = False
 _ATEXIT_REGISTERED = False
+_TRAJECTDB_EXPORTER: "_TrajectDBOTLPSpanExporter | None" = None
+
+
+def _trajectdb_base_url() -> str:
+    explicit_otlp = (os.getenv("TRAJECTDB_OTLP_ENDPOINT") or "").strip()
+    if explicit_otlp:
+        if explicit_otlp.endswith("/v1/traces"):
+            return explicit_otlp[: -len("/v1/traces")].rstrip("/")
+        return explicit_otlp.rstrip("/")
+    return (os.getenv("TRAJECTDB_URL") or "http://127.0.0.1:4318").strip().rstrip("/")
+
+
+class _TrajectDBOTLPSpanExporter(SpanExporter):
+    """Non-blocking OTLP HTTP/protobuf exporter targeting TrajectDB /v1/traces when online."""
+
+    def __init__(self, *, cooldown_secs: float = 15.0) -> None:
+        self._lock = threading.Lock()
+        self._cooldown_secs = cooldown_secs
+        self._cached_ok: bool | None = None
+        self._checked_at: float = 0.0
+        self._cached_endpoint: str = ""
+        self._inner: OTLPSpanExporter | None = None
+        self.exported_batches: int = 0
+        self.last_error: str = ""
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._cached_ok = None
+            self._checked_at = 0.0
+            self._cached_endpoint = ""
+            self._inner = None
+
+    @staticmethod
+    def _probe_health(base_url: str, timeout: float = 0.25) -> tuple[bool, str]:
+        req = urllib.request.Request(f"{base_url}/health", method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if 200 <= int(resp.status) < 300:
+                    return True, ""
+                return False, f"HTTP {resp.status}"
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {exc}"
+
+    def is_active(self, *, force_probe: bool = False) -> tuple[bool, str, str]:
+        if (os.getenv("TRAJECTDB_OTLP_ENABLED") or "1").strip().lower() in {"0", "false", "no", "off"}:
+            return False, "", "TRAJECTDB_OTLP_ENABLED disabled"
+        base_url = _trajectdb_base_url()
+        endpoint = (os.getenv("TRAJECTDB_OTLP_ENDPOINT") or f"{base_url}/v1/traces").strip()
+        now = time.monotonic()
+        with self._lock:
+            if (
+                not force_probe
+                and self._cached_ok is not None
+                and self._cached_endpoint == endpoint
+                and (now - self._checked_at) < self._cooldown_secs
+            ):
+                return self._cached_ok, endpoint, self.last_error
+
+        ok, err = self._probe_health(base_url)
+        with self._lock:
+            self._cached_ok = ok
+            self._checked_at = now
+            self._cached_endpoint = endpoint
+            self.last_error = err
+            if ok and (self._inner is None or getattr(self._inner, "_endpoint", "") != endpoint):
+                headers: dict[str, str] = {}
+                api_key = (os.getenv("TRAJECTDB_API_KEY") or "").strip()
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                self._inner = OTLPSpanExporter(endpoint=endpoint, headers=headers or None, timeout=2.0)
+            return ok, endpoint, err
+
+    def export(self, spans: Any) -> SpanExportResult:
+        ok, _, _ = self.is_active()
+        if not ok:
+            return SpanExportResult.SUCCESS
+        with self._lock:
+            inner = self._inner
+        if inner is None:
+            return SpanExportResult.SUCCESS
+        try:
+            res = inner.export(spans)
+            if res == SpanExportResult.SUCCESS:
+                with self._lock:
+                    self.exported_batches += 1
+                    self.last_error = ""
+            else:
+                with self._lock:
+                    self._cached_ok = False
+                    self._checked_at = time.monotonic()
+                    self.last_error = f"OTLP export returned {res}"
+            return res
+        except Exception as exc:
+            with self._lock:
+                self._cached_ok = False
+                self._checked_at = time.monotonic()
+                self.last_error = f"{type(exc).__name__}: {exc}"
+            return SpanExportResult.FAILURE
+
+    def shutdown(self) -> None:
+        with self._lock:
+            inner = self._inner
+            self._inner = None
+        if inner is not None:
+            try:
+                inner.shutdown()
+            except Exception:
+                pass
+
+
+def refresh_trajectdb_exporter() -> dict[str, Any]:
+    """Re-probe TrajectDB OTLP endpoint immediately (e.g., after starting trajectdb serve)."""
+    if _TRAJECTDB_EXPORTER is None:
+        return init_telemetry()
+    _TRAJECTDB_EXPORTER.invalidate()
+    ok, endpoint, err = _TRAJECTDB_EXPORTER.is_active(force_probe=True)
+    return {
+        "trajectdb_otlp_enabled": ok,
+        "trajectdb_otlp_endpoint": endpoint,
+        "trajectdb_otlp_error": err,
+    }
 
 
 def flush_telemetry(timeout_millis: int = 5000) -> None:
@@ -94,9 +219,10 @@ def shutdown_telemetry() -> None:
 
 
 def init_telemetry(project_name: str | None = None) -> dict[str, Any]:
-    """Initialize Future AGI OpenTelemetry tracing + traceai-openai + local span recorder."""
-    global _TRACER_PROVIDER, _FI_REGISTERED, _INSTRUMENTED_OPENAI, _ATEXIT_REGISTERED
+    """Initialize Future AGI OpenTelemetry tracing + TrajectDB OTLP + traceai-openai + local recorder."""
+    global _TRACER_PROVIDER, _FI_REGISTERED, _INSTRUMENTED_OPENAI, _ATEXIT_REGISTERED, _TRAJECTDB_EXPORTER
     logging.getLogger("opentelemetry.attributes").setLevel(logging.ERROR)
+    logging.getLogger("opentelemetry.exporter.otlp").setLevel(logging.ERROR)
     with _INIT_LOCK:
         proj = project_name or os.getenv("FI_PROJECT_NAME") or "veripr-hackathon"
         has_fi_keys = bool(os.getenv("FI_API_KEY") and os.getenv("FI_SECRET_KEY"))
@@ -117,6 +243,8 @@ def init_telemetry(project_name: str | None = None) -> dict[str, Any]:
                 provider = TracerProvider(resource=Resource.create({"service.name": proj}))
                 trace_api.set_tracer_provider(provider)
             provider.add_span_processor(SimpleSpanProcessor(_RECORDER))
+            _TRAJECTDB_EXPORTER = _TrajectDBOTLPSpanExporter()
+            provider.add_span_processor(SimpleSpanProcessor(_TRAJECTDB_EXPORTER))
             _TRACER_PROVIDER = provider
             if not _ATEXIT_REGISTERED:
                 atexit.register(shutdown_telemetry)
@@ -131,10 +259,16 @@ def init_telemetry(project_name: str | None = None) -> dict[str, Any]:
             except Exception:
                 _INSTRUMENTED_OPENAI = False
 
+        tdb_ok, tdb_endpoint, tdb_err = (
+            _TRAJECTDB_EXPORTER.is_active() if _TRAJECTDB_EXPORTER is not None else (False, "", "not initialized")
+        )
         return {
             "project_name": proj,
             "future_agi_remote_export": _FI_REGISTERED,
             "openai_instrumented": _INSTRUMENTED_OPENAI,
+            "trajectdb_otlp_enabled": tdb_ok,
+            "trajectdb_otlp_endpoint": tdb_endpoint,
+            "trajectdb_otlp_error": tdb_err,
         }
 
 

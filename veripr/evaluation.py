@@ -12,6 +12,10 @@ from .models import AnchorResult, DiffFile, EvalVerdict, Finding
 from .telemetry import trace_span
 
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b")
+_OMISSION_CLAIM_RE = re.compile(
+    r"(?:missing|without(?:\s+any)?|lacks?|never\s+(?:sets?|passes?))\s+(?:a\s+)?`?([A-Za-z_][A-Za-z0-9_]{2,})`?",
+    re.IGNORECASE,
+)
 _LOCAL_EVAL_LOCK = threading.Lock()
 _LANG_BUILTINS = set(dir(builtins)) | {
     "Error", "TypeError", "SyntaxError", "ReferenceError", "Promise", "Response", "Request",
@@ -39,7 +43,23 @@ def _select_eval_engine() -> tuple[str, str | None, bool]:
 
 
 def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: bool, **kwargs: Any) -> tuple[float, bool, str, str]:
-    def _exec() -> Any:
+    def _run_local(fallback_note: str = "") -> tuple[float, bool, str, str]:
+        with _LOCAL_EVAL_LOCK:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                from fi.evals import evaluate
+
+                local_metric = "faithfulness" if eval_name == "is_factually_consistent" else eval_name
+                local_kwargs = dict(kwargs)
+                if local_metric == "faithfulness":
+                    local_kwargs.pop("input", None)
+                fallback = evaluate(local_metric, engine="local", **local_kwargs)
+                score = float(fallback.score) if fallback.score is not None else 0.0
+                passed = bool(fallback.passed) if fallback.passed is not None else score >= 0.5
+                prefix = f"fallback(local) {fallback_note}: " if fallback_note else ""
+                return score, passed, f"{prefix}{fallback.reason or ''}".strip(), "local"
+
+    def _exec() -> tuple[float, bool, str, str]:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             from fi.evals import evaluate
@@ -50,15 +70,30 @@ def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: b
                 eval_kwargs["model"] = model
             elif engine == "turing" and model:
                 eval_kwargs["model"] = model
-            res = evaluate(eval_name, **eval_kwargs, **kwargs)
-            if getattr(res, "status", "completed") == "failed" and engine != "local":
-                fallback = evaluate(eval_name, engine="local", **kwargs)
-                score = float(fallback.score) if fallback.score is not None else 0.0
-                passed = bool(fallback.passed) if fallback.passed is not None else score >= 0.5
-                return score, passed, f"fallback(local) after cloud failure ({res.error}): {fallback.reason or ''}", "local"
+            try:
+                res = evaluate(eval_name, **eval_kwargs, **kwargs)
+            except Exception as exc:
+                if engine != "local":
+                    return _run_local(str(exc))
+                raise
+
+            res_err = getattr(res, "error", None)
+            res_status = str(getattr(res, "status", "completed") or "completed").lower()
+            res_reason = str(getattr(res, "reason", "") or "")
+            failed_cloud = engine != "local" and (
+                res_status == "failed"
+                or res.score is None
+                or bool(res_err)
+                or "rate_limit" in res_reason.lower()
+                or "failed to evaluate" in res_reason.lower()
+            )
+            if failed_cloud:
+                err_note = str(res_err or res_reason or f"status={res_status}, score=None")
+                return _run_local(err_note)
+
             score = float(res.score) if res.score is not None else 0.0
             passed = bool(res.passed) if res.passed is not None else score >= 0.5
-            return score, passed, str(res.reason or ""), engine
+            return score, passed, res_reason, engine
 
     if engine == "local":
         with _LOCAL_EVAL_LOCK:
@@ -104,11 +139,15 @@ def evaluate_finding(
         # Deterministic code-symbol overlap check (runs before remote Turing calls so obvious traps fast-fail)
         claim_ids = _extract_code_identifiers(claim_text)
         ctx_ids = _extract_code_identifiers(context_text)
+        rule_tokens = {r.strip() for r in (finding.rule_matched or "").split("+") if r.strip()}
+        rule_tokens |= {r.removesuffix(".md") for r in rule_tokens}
+        allowed_doc_refs = rule_tokens | {target_path_label, os.path.basename(target_path_label)}
         backticked = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_.]*)`", finding.content + " " + finding.title))
         missing_symbols = sorted(
             sym
             for sym in backticked
             if sym not in _LANG_BUILTINS
+            and sym not in allowed_doc_refs
             and sym.split(".")[0] not in _LANG_BUILTINS
             and sym.split(".")[0] not in ctx_ids
             and sym not in context_text
@@ -163,8 +202,14 @@ def evaluate_finding(
                         context=context_text,
                     )
                     fi_ground, _, ground_reason, effective_engine = fut_ground.result()
-                    fi_consistent, _, consist_reason, _ = fut_consist.result()
-                details["fi_turing_consistent"] = {"score": round(fi_consistent, 4), "reason": consist_reason}
+                    fi_consistent, _, consist_reason, consist_engine = fut_consist.result()
+                details["fi_turing_consistent"] = {
+                    "score": round(fi_consistent, 4),
+                    "engine": consist_engine,
+                    "reason": consist_reason,
+                }
+                if consist_engine != "turing":
+                    fi_consistent = None
             else:
                 fi_ground, _, ground_reason, effective_engine = _run_fi_metric(
                     "groundedness",
@@ -197,19 +242,29 @@ def evaluate_finding(
             reasons.append(f"backticked symbol(s) absent from observed context: {', '.join(missing_symbols[:5])}")
 
         # contradiction_detection returns 1.0 when NO contradictions are detected and 0.0 when contradicted.
+        omission_conflict = ""
+        if anchor.anchored and anchor.anchor_side != "old_hunk" and finding.existing_code:
+            for m in _OMISSION_CLAIM_RE.finditer(claim_text):
+                kw = m.group(1)
+                if re.search(rf"\b{re.escape(kw)}\s*=", finding.existing_code):
+                    omission_conflict = f"claim asserts missing `{kw}`, which is explicitly assigned in quoted code"
+                    break
+
         turing_rejected = (
             (fi_consistent < 0.35)
             if fi_consistent is not None
             else (effective_engine == "turing" and fi_ground < 0.35)
         )
-        contradiction_detected = fi_contra < 0.5 or turing_rejected
+        contradiction_detected = fi_contra < 0.5 or turing_rejected or bool(omission_conflict)
 
         if not anchor.anchored:
             reasons.append("existing_code is not anchored in target diff/file")
         if not citation_valid:
             reasons.append("missing or invalid [[obs-xxxxxx]] citation")
         if contradiction_detected:
-            if turing_rejected and fi_contra >= 0.5:
+            if omission_conflict:
+                reasons.append(omission_conflict)
+            elif turing_rejected and fi_contra >= 0.5:
                 reasons.append(
                     f"Future AGI Turing flagged factual contradiction/ungrounded claim "
                     f"(grounded={fi_ground:.2f}, consistent={fi_consistent if fi_consistent is not None else fi_ground:.2f})"

@@ -1,7 +1,7 @@
 # VeriPR — Grounded PR Reviewer & Safe-Patch Agent
 
 **Track:** Track 02 — Engineering at Enterprise Scale (`Future AGI Hacks`)  
-**Stack:** Python 3.12 · OpenAI-compatible Tool-Calling Agent (Gemini / OpenRouter / Groq / OpenAI / Ollama with automatic cross-provider failover) · FastAPI (SSE streaming + REST) · React 18 + TypeScript + Tailwind/Vite Web Portal & Studio · SQLite Repo Memory · Isolated Git Worktree Sandbox · Future AGI `traceAI` (`fi-instrumentation-otel`, `traceai-openai`) + `ai-evaluation` (`turing` + local)
+**Stack:** Python 3.12 · OpenAI-compatible Tool-Calling Agent (Gemini / OpenRouter / Groq / OpenAI / Ollama with automatic cross-provider failover) · FastAPI (SSE streaming + REST) · React 18 + TypeScript + Tailwind/Vite Web Portal & Studio · SQLite Repo Memory · **TrajectDB Trajectory Layer (OTLP `/v1/traces`, ATQL/SQL, CoW Branching & Checkpoints)** · Isolated Git Worktree Sandbox · Future AGI `traceAI` (`fi-instrumentation-otel`, `traceai-openai`) + `ai-evaluation` (`turing` + local)
 
 ---
 
@@ -27,7 +27,8 @@ Git Diff / GitHub URL / GitHub PR
    ├─► 3. Deterministic Quote Anchor + Unique Cross-File Relocation + Hard Quarantine
    ├─► 4. Future AGI Turing ai-evaluation Gate + Backticked-Symbol Validation
    ├─► 5. Conservative Diff-Proof Fact-Checker
-   └─► 6. Isolated Git Worktree Sandbox Verify + HITL Patch Gate (Approve / Reject → Memory)
+   ├─► 6. Isolated Git Worktree Sandbox Verify + HITL Patch Gate (Approve / Reject → Memory)
+   └─► 7. TrajectDB Trajectory Layer (OTLP + Lifecycle Spans/Scores + CoW Branching & Counterfactual Replay)
 ```
 
 ---
@@ -36,6 +37,9 @@ Git Diff / GitHub URL / GitHub PR
 
 ### Grounded Review, Turing Evals & Isolated Worktree Sandbox Verification
 ![VeriPR Live Studio Findings and Sandbox Verification](docs/screenshots/studio-live-review.png)
+
+### TrajectDB Trajectory Explorer, Live SQL/ATQL & Counterfactual Branching
+![VeriPR Trajectory Explorer and Counterfactual Branching](docs/screenshots/studio-trajectory-explorer.png)
 
 ### Evidence Ledger & OpenTelemetry / TraceAI Span Waterfall
 ![VeriPR Evidence Ledger and Trace Waterfall](docs/screenshots/studio-trace-waterfall.png)
@@ -63,6 +67,8 @@ python -m venv .venv
 # source .venv/bin/activate
 
 pip install -e ".[dev]"
+# Optional TrajectDB Python SDK (for SQL, OTLP, CoW branching & counterfactual replay):
+pip install -e ".[dev,trajectdb]"
 ```
 
 ### 2. Configure `.env`
@@ -110,6 +116,14 @@ veripr sessions export <run_id> --out report.html
 # Launch VeriPR Portal & Live Studio (http://127.0.0.1:8787)
 # Routes: Landing (/), Benchmark (/benchmark), Docs (/docs), Blog (/blog), Live Studio (/studio), Swagger API (/api/docs)
 veripr serve
+
+# TrajectDB Trajectory Explorer, OTLP, SQL Queries & Live Counterfactual Branching
+veripr trajectdb start              # start local TrajectDB (127.0.0.1:4318 HTTP+OTLP)
+veripr trajectdb status             # honest health/SDK/span/branch diagnostics
+veripr trajectdb sync               # backfill existing SQLite runs into TrajectDB
+veripr trajectdb query "SELECT trace_id, model, conversation_id, status, duration_ms FROM spans LIMIT 10"
+veripr trajectdb branch <run_id> --from-step 0 --rule security_api.md
+veripr trajectdb demo               # live counterfactual experiment ("What if different model or rule set?")
 ```
 
 ### 4. Run Tests & Eval Benchmark

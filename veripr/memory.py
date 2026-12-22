@@ -133,6 +133,11 @@ class VeriPRMemoryStore:
                     "mode": self.infer_mode(row["target_label"]),
                     "eval_engine": data.get("eval_engine", "local"),
                     "trace_id": data.get("trace_id", ""),
+                    "parent_run_id": data.get("parent_run_id"),
+                    "branch_name": data.get("branch_name", "main"),
+                    "branch_from_step": data.get("branch_from_step"),
+                    "branch_rule_override": data.get("branch_rule_override"),
+                    "trajectdb_synced": bool(data.get("trajectdb_synced", False)),
                     "metrics": data.get("metrics", {}),
                 }
             )

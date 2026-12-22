@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import TrajectoryExplorer from '../components/TrajectoryExplorer';
 import searchIcon from '../assets/icons/icon-search.svg';
 import '../styles/studio.css';
 
@@ -10,6 +11,9 @@ interface HealthInfo {
   has_llm_key: boolean;
   has_future_agi_keys: boolean;
   model: string;
+  fallback_model?: string;
+  trajectdb_reachable?: boolean;
+  trajectdb_url?: string;
 }
 
 interface RepoEntry {
@@ -34,6 +38,9 @@ interface SessionSummary {
   created_at: string;
   model: string;
   previous_run_id: string | null;
+  branch_name?: string;
+  parent_run_id?: string | null;
+  trajectdb_synced?: boolean;
   metrics: Record<string, number>;
 }
 
@@ -121,11 +128,18 @@ interface ReviewRun {
   model: string;
   eval_engine: string;
   trace_id: string;
+  parent_run_id?: string | null;
+  branch_name?: string;
+  branch_from_step?: number | null;
+  branch_rule_override?: string | null;
+  trajectdb_synced?: boolean;
+  trajectdb_error?: string;
   rules_matched: Record<string, string>;
   diff_files: DiffFileItem[];
   findings: FindingItem[];
   observations: ObservationItem[];
   spans: SpanItem[];
+  checkpoints?: Array<unknown>;
   summary_markdown: string;
   summary_citations_valid: boolean;
   warnings: string[];
@@ -227,8 +241,10 @@ export default function StudioPage() {
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [globalExplorerOpen, setGlobalExplorerOpen] = useState(false);
 
-  const activeTab = searchParams.get('tab') === 'analysis' ? 'analysis' : 'review';
+  const tabParam = searchParams.get('tab');
+  const activeTab = tabParam === 'analysis' ? 'analysis' : tabParam === 'trajectory' ? 'trajectory' : 'review';
 
   useEffect(() => {
     apiJson<HealthInfo>('/api/health').then(setHealth).catch(() => setHealth(null));
@@ -491,6 +507,20 @@ export default function StudioPage() {
     }
   }
 
+  async function openRunById(targetRunId: string) {
+    try {
+      const targetRun = await apiJson<ReviewRun>(`/api/runs/${encodeURIComponent(targetRunId)}`);
+      const repoList = await apiJson<RepoEntry[]>('/api/repos');
+      const matched = repoList.find((r) => r.repo_path === targetRun.repo_path) || repoList[0];
+      if (matched) {
+        setGlobalExplorerOpen(false);
+        navigate(`/studio/r/${encodeURIComponent(matched.repo_id)}/${encodeURIComponent(targetRunId)}?tab=trajectory`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not open run');
+    }
+  }
+
   const filteredRepos = useMemo(() => {
     const q = repoSearch.trim().toLowerCase();
     if (!q) return repos;
@@ -740,9 +770,18 @@ export default function StudioPage() {
             <span className="ocr-status-text">
               <span className={`ocr-status-dot ${health?.has_llm_key ? 'ready' : ''}`} />
               {health
-                ? `${health.model} · ${health.has_future_agi_keys ? 'TraceAI Cloud' : 'OTel Local'}`
+                ? `${health.model} · ${health.has_future_agi_keys ? 'TraceAI Cloud' : 'OTel Local'} · ${health.trajectdb_reachable ? 'TrajectDB Live' : 'TrajectDB Offline'}`
                 : 'Connecting…'}
             </span>
+            {!repoId && (
+              <button
+                type="button"
+                className="ocr-btn"
+                onClick={() => setGlobalExplorerOpen((v) => !v)}
+              >
+                {globalExplorerOpen ? 'Hide Trajectory Lab' : 'Trajectory Lab & Demo'}
+              </button>
+            )}
             <button
               type="button"
               className={`ocr-btn ${launcherOpen ? '' : 'ocr-btn-primary'}`}
@@ -846,6 +885,16 @@ export default function StudioPage() {
         {/* VIEW 1: REPOSITORIES */}
         {!loading && !repoId && (
           <section>
+            {globalExplorerOpen && (
+              <div style={{ marginBottom: 24 }}>
+                <TrajectoryExplorer
+                  defaultModel={health?.model}
+                  fallbackModel={health?.fallback_model}
+                  onBranchCreated={loadRouteData}
+                  onOpenRun={openRunById}
+                />
+              </div>
+            )}
             <div className="ocr-page-heading">
               <h1>Repositories</h1>
               <div className="ocr-search-field">
@@ -926,7 +975,12 @@ export default function StudioPage() {
                     const caught = Math.max(0, Number(m.total_candidates || 0) - ver);
                     return (
                       <tr key={s.run_id}>
-                        <td><Link className="row-link" to={`/studio/r/${encodeURIComponent(repoId)}/${encodeURIComponent(s.run_id)}`}><span className="ocr-mono">{trunc(s.run_id, 14)}</span></Link></td>
+                        <td>
+                          <Link className="row-link" to={`/studio/r/${encodeURIComponent(repoId)}/${encodeURIComponent(s.run_id)}`}><span className="ocr-mono">{trunc(s.run_id, 14)}</span></Link>
+                          {s.branch_name && s.branch_name !== 'main' && (
+                            <span className="ocr-badge warn" style={{ marginLeft: 6 }}>{s.branch_name}</span>
+                          )}
+                        </td>
                         <td><span className="ocr-mono">{s.target_label}</span></td>
                         <td>{s.mode}</td>
                         <td>{s.model}</td>
@@ -970,8 +1024,15 @@ export default function StudioPage() {
               <span><strong>CWD</strong> <span className="ocr-mono">{run.repo_path}</span></span>
               <span><strong>Target</strong> <span className="ocr-mono">{run.target_label}</span></span>
               <span><strong>Model</strong> <span className="ocr-mono">{run.model}</span></span>
+              <span><strong>Branch</strong> <span className="ocr-mono">{run.branch_name || 'main'}</span></span>
               <span><strong>Eval</strong> <span className="ocr-mono">{run.eval_engine}</span></span>
               <span><strong>Trace</strong> <span className="ocr-mono">{run.trace_id || '-'}</span></span>
+              <span>
+                <strong>TrajectDB</strong>{' '}
+                <span className={`ocr-badge ${run.trajectdb_synced ? 'verified' : 'warn'}`}>
+                  {run.trajectdb_synced ? 'synced' : 'local-only'}
+                </span>
+              </span>
             </div>
 
             <div className="ocr-tabs">
@@ -981,9 +1042,22 @@ export default function StudioPage() {
               <button type="button" className="ocr-tab" aria-current={activeTab === 'analysis' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'analysis' })}>
                 Analysis &amp; Traces ({run.observations.length} obs · {run.spans.length} spans)
               </button>
+              <button type="button" className="ocr-tab" aria-current={activeTab === 'trajectory' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'trajectory' })}>
+                Trajectory Explorer ({run.checkpoints?.length || run.observations.length} steps)
+              </button>
             </div>
 
-            {activeTab === 'review' ? (
+            {activeTab === 'trajectory' ? (
+              <TrajectoryExplorer
+                runId={run.run_id}
+                repoId={repoId}
+                repoPath={run.repo_path}
+                defaultModel={health?.model || run.model}
+                fallbackModel={health?.fallback_model}
+                onBranchCreated={loadRouteData}
+                onOpenRun={openRunById}
+              />
+            ) : activeTab === 'review' ? (
               <>
                 <div className="ocr-outcome-bar">
                   <span><strong>Status:</strong> <span style={{ color: '#3fb950', fontWeight: 600 }}>complete</span></span>

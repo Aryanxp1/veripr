@@ -148,6 +148,20 @@ class ReviewMetrics(BaseModel):
     duration_ms: float = 0.0
 
 
+class TrajectoryStepCheckpoint(BaseModel):
+    step_index: int
+    kind: str
+    name: str
+    label: str
+    obs_count: int = 0
+    candidate_count: int = 0
+    messages_snapshot: list[dict[str, Any]] = Field(default_factory=list)
+    tokens: int = 0
+    duration_ms: float = 0.0
+    status: str = "OK"
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+
 class ReviewRun(BaseModel):
     run_id: str
     repo_path: str
@@ -156,11 +170,19 @@ class ReviewRun(BaseModel):
     model: str
     eval_engine: str = "local"
     trace_id: str = ""
+    parent_run_id: str | None = None
+    branch_name: str = "main"
+    branch_from_step: int | None = None
+    branch_rule_override: str | None = None
+    branch_prompt_override: str | None = None
+    trajectdb_synced: bool = False
+    trajectdb_error: str = ""
     rules_matched: dict[str, str] = Field(default_factory=dict)
     diff_files: list[DiffFile] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
     observations: list[ObservationRecord] = Field(default_factory=list)
     spans: list[TraceSpanSummary] = Field(default_factory=list)
+    checkpoints: list[TrajectoryStepCheckpoint] = Field(default_factory=list)
     summary_markdown: str = ""
     summary_citations_valid: bool = True
     warnings: list[str] = Field(default_factory=list)

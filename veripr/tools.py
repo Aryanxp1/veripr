@@ -37,6 +37,16 @@ class ObservationLedger:
         self._ordered: list[ObservationRecord] = []
         self._counter = 0
 
+    @classmethod
+    def from_records(cls, records: list[ObservationRecord]) -> "ObservationLedger":
+        ledger = cls()
+        for rec in records:
+            copied = rec.model_copy(deep=True)
+            ledger._records[copied.obs_id] = copied
+            ledger._ordered.append(copied)
+        ledger._counter = len(ledger._ordered)
+        return ledger
+
     def record(
         self,
         tool_name: str,
