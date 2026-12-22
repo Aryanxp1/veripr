@@ -1,57 +1,134 @@
-# VeriPR — Grounded PR Reviewer & Safe-Patch Agent
+<div align="center">
 
-**Track:** Track 02 — Engineering at Enterprise Scale (`Future AGI Hacks`)  
-**Stack:** Python 3.12 · OpenAI-compatible Tool-Calling Agent (Gemini / OpenRouter / Groq / OpenAI / Ollama with automatic cross-provider failover) · FastAPI (SSE streaming + REST) · React 18 + TypeScript + Tailwind/Vite Web Portal & Studio · SQLite Repo Memory · **TrajectDB Trajectory Layer (OTLP `/v1/traces`, ATQL/SQL, CoW Branching & Checkpoints)** · Isolated Git Worktree Sandbox · Future AGI `traceAI` (`fi-instrumentation-otel`, `traceai-openai`) + `ai-evaluation` (`turing` + local)
+<img src="docs/assets/veripr-logo.svg" alt="VeriPR Logo" width="380" />
+
+### Grounded Enterprise PR Review & Safe-Patch Agent
+
+*Deterministic Quote Anchoring · Immutable `[[obs-xxxxxx]]` Evidence · Future AGI `traceAI` & `turing` Evals · TrajectDB OTLP/ATQL & Counterfactual Branching · Isolated Git Worktree Sandbox*
+
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20React%2018-009688?logo=fastapi&logoColor=white)](veripr/server.py)
+[![Future AGI](https://img.shields.io/badge/Future%20AGI-TraceAI%20%2B%20Turing%20Evals-2BDE5E)](veripr/telemetry.py)
+[![TrajectDB](https://img.shields.io/badge/TrajectDB-OTLP%20%2B%20ATQL%20%2B%20CoW-EC4899)](veripr/trajectory.py)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
+
+<br />
+
+**Supported Model Providers (OpenAI-Compatible + Auto Failover)**
+
+<img src="frontend/src/assets/providers/gemini.svg" alt="Gemini" width="22" /> &nbsp;
+<img src="frontend/src/assets/providers/openai.svg" alt="OpenAI" width="22" /> &nbsp;
+<img src="frontend/src/assets/providers/anthropic.svg" alt="Anthropic" width="22" /> &nbsp;
+<img src="frontend/src/assets/providers/deepseek.svg" alt="DeepSeek" width="22" /> &nbsp;
+<img src="frontend/src/assets/providers/mistral.svg" alt="Mistral" width="22" /> &nbsp;
+<img src="frontend/src/assets/providers/qwen.svg" alt="Qwen" width="22" /> &nbsp;
+<img src="frontend/src/assets/providers/xai.svg" alt="xAI" width="22" /> &nbsp;
+<img src="frontend/src/assets/providers/kimi.svg" alt="Kimi" width="22" /> &nbsp;
+<img src="frontend/src/assets/providers/minimax.svg" alt="MiniMax" width="22" /> &nbsp;
+<img src="frontend/src/assets/providers/zai.svg" alt="Z.ai" width="22" />
+
+<br />
+
+**Track:** Track 02 — Engineering at Enterprise Scale (`Future AGI Hacks`) · **Author:** [Aryan Vishwakarma](https://github.com/Aryanxp1)
+
+</div>
 
 ---
 
 ## Problem Solved
 
-Engineering teams waste hours triaging pull requests while standard AI reviewers either emit generic lint advice, ignore team rules, hallucinate line numbers or nonexistent APIs, or suggest unverified edits. **VeriPR** inspects real local diffs, full repositories, and GitHub PR URLs against your team's rules (`.veripr/rules.json`), anchors every finding to verbatim code and immutable tool observations, validates claims with **Future AGI Evals (`turing`)**, tests suggested patches inside an **isolated `git worktree` sandbox**, and enforces **explicit human approval** before applying patches or posting to GitHub.
+Engineering teams lose hours triaging noisy AI pull-request reviews because standard assistants emit generic lint comments, ignore repository rules, hallucinate line numbers or nonexistent APIs, or propose unvalidated patches.
 
----
-
-## How VeriPR Avoids Hallucinating
-
-VeriPR prevents and quarantines hallucinations through sequential deterministic and semantic gates before any finding reaches a developer: first, every repository tool call (`inspect_diff_hunks`, `read_repo_file`, `search_codebase`, `inspect_python_symbols`) records an immutable `[[obs-xxxxxx]]` ID in `ObservationLedger`, rejecting findings or summary claims with missing, malformed, or failed citations (`quarantined_citation`). Second, models never invent line numbers—VeriPR deterministically resolves quoted `existing_code` across new-side diff hunks, full files, old-side deleted hunks, and unique cross-file locations (running at most one focused re-location pass before hard-quarantining unlocatable or ambiguous claims as `quarantined_ungrounded`). Third, Future AGI `ai-evaluation` (`groundedness`, `is_factually_consistent` on `turing`, plus local `faithfulness` and `contradiction_detection`) pairs with deterministic backticked-symbol validation (`missing_backticked_symbols`) to trap semantic contradictions and invented APIs (`quarantined_eval`). Fourth, a conservative diff-proof fact-checker guards against context contradictions (`quarantined_fact_check`), and every proposed fix can be executed inside a detached `git worktree` sandbox (`py_compile` / `pytest` / `tsc`) before human sign-off.
+**VeriPR** inspects real local diffs, full repositories, and GitHub PR URLs against your team's rulebook ([`.veripr/rules.json`](.veripr/rules.json)), anchors every claim to verbatim code and immutable tool observations, gates outputs through **Future AGI Evals (`turing` + local fallback)**, verifies candidate patches inside an isolated **`git worktree` sandbox**, streams full execution trajectories into **TrajectDB**, and requires **explicit human sign-off** before applying patches or commenting on GitHub.
 
 ---
 
 ## Architecture
 
-```text
-Git Diff / GitHub URL / GitHub PR
-   │
-   ├─► 1. TeamRuleEngine (.veripr/rules.json + security content sniffer)
-   ├─► 2. Tool-Calling Agent + SQLite Repo Memory (cites [[obs-xxxxxx]], SSE streamed)
-   ├─► 3. Deterministic Quote Anchor + Unique Cross-File Relocation + Hard Quarantine
-   ├─► 4. Future AGI Turing ai-evaluation Gate + Backticked-Symbol Validation
-   ├─► 5. Conservative Diff-Proof Fact-Checker
-   ├─► 6. Isolated Git Worktree Sandbox Verify + HITL Patch Gate (Approve / Reject → Memory)
-   └─► 7. TrajectDB Trajectory Layer (OTLP + Lifecycle Spans/Scores + CoW Branching & Counterfactual Replay)
+```mermaid
+flowchart TD
+    In["Git Diff / Local Repo / GitHub Repo or PR URL"] --> Rules["1. TeamRuleEngine (.veripr/rules.json + security sniffer)"]
+    Rules --> Loop["2. Tool-Calling Agent Loop + Checkpoints + SQLite Repo Memory"]
+    Loop --> Ledger["ObservationLedger [[obs-000001]]..N"]
+    Loop --> Anchor["3. Deterministic Quote Anchor + Cross-File Relocation"]
+    Anchor --> Gate["4. Future AGI Turing ai-evaluation + Symbol & Omission Traps"]
+    Gate --> FC["5. Conservative Diff-Proof Fact-Checker"]
+    FC -->|Passed| Verified["Verified Finding + Unified Git Patch"]
+    FC -->|Failed| Quarantined["Hard Quarantine (ungrounded / citation / eval / fact_check / memory)"]
+    Verified --> Sandbox["6. Isolated git worktree Sandbox (py_compile / pytest / tsc)"]
+    Sandbox --> HITL["7. Human-in-the-Loop Gate (Approve / Reject -> Memory / GitHub PR)"]
+    Loop --> Telemetry["Future AGI TraceAI + OpenTelemetry OTLP (/v1/traces)"]
+    Telemetry --> TrajectDB["TrajectDB (:4318 Observatory / :4319 Engine) - ATQL, Scores, CoW Branches & Replay"]
 ```
+
+### Verification Pipeline (Zero Hallucinations Shipped)
+
+1. **Observation Ledger (`[[obs-xxxxxx]]`):** Every `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, and `inspect_python_symbols` call mints an immutable observation ID. Findings or summary claims lacking valid observations are blocked (`quarantined_citation`).
+2. **Deterministic Quote Anchoring:** LLMs never guess line numbers. VeriPR matches quoted `existing_code` verbatim across added diff lines, full files, deleted old-side hunks, and unique cross-file locations before hard-quarantining unlocatable/ambiguous claims (`quarantined_ungrounded`).
+3. **Future AGI Evals (`turing`) + Deterministic Guards:** Combines `groundedness` and `is_factually_consistent` on Future AGI Turing (with rate-limit local fallback) with backticked-symbol checking and missing-parameter omission detection (`quarantined_eval`).
+4. **Diff-Proof Fact-Checker:** Conservative pass filtering claims contradicted directly by the diff (`quarantined_fact_check`).
+5. **TrajectDB Trajectory Layer & Counterfactual Branching:** Streams OpenTelemetry spans + full lifecycle stages + HITL scores into TrajectDB without replacing SQLite, allowing interactive SQL/ATQL history exploration and genuine live counterfactual re-execution (`branch_review`) from any checkpoint step under alternate models or rule sets.
 
 ---
 
-## Live Studio & Future AGI Traces Showcase
+## Live Portal, Studio & TrajectDB Observatory Showcase
 
-### Grounded Review, Turing Evals & Isolated Worktree Sandbox Verification
+### 1. VeriPR Portal Hero (`http://127.0.0.1:8787/`)
+![VeriPR Portal Home](docs/screenshots/portal-hero.png)
+
+### 2. Grounded Review, Turing Evals & Worktree Sandbox Verification
 ![VeriPR Live Studio Findings and Sandbox Verification](docs/screenshots/studio-live-review.png)
 
-### TrajectDB Trajectory Explorer, Live SQL/ATQL & Counterfactual Branching
+### 3. TrajectDB Trajectory Explorer, Live SQL/ATQL & Counterfactual Branching
 ![VeriPR Trajectory Explorer and Counterfactual Branching](docs/screenshots/studio-trajectory-explorer.png)
 
-### TrajectDB Observatory (Inverted Crimson-Magenta VeriPR Theme at `:4318` & `/observatory`)
+### 4. TrajectDB Observatory — Inverted Crimson-Magenta Edition (`http://127.0.0.1:4318/` & `/observatory`)
 ![TrajectDB Observatory UI](docs/screenshots/trajectdb-observatory-4318.png)
 
-### Evidence Ledger & OpenTelemetry / TraceAI Span Waterfall
+### 5. Evidence Ledger & Future AGI TraceAI Span Waterfall
 ![VeriPR Evidence Ledger and Trace Waterfall](docs/screenshots/studio-trace-waterfall.png)
 
-### 8-Scenario / 16-Candidate Anti-Hallucination Ablation Benchmark
+### 6. 8-Scenario / 16-Candidate Anti-Hallucination Ablation Benchmark
 ![VeriPR Benchmark Ablation](docs/screenshots/benchmark-live.png)
 
-### VeriPR Portal Overview
-![VeriPR Portal Home](docs/screenshots/portal-hero.png)
+---
+
+## How VeriPR Was Built
+
+1. **Architecture Study with REA (`Reverse Engineer Anything`):** Analyzed proven diff-anchoring patterns (`AnchorResult` / old-side vs new-side hunk anchoring), cross-file quote relocation, ordered rule maps (`.veripr/rules.json`), conservative diff-proof filtering, and minimalist code-review UI workflows—then engineered VeriPR natively in Python, FastAPI, and React 18 around verifiable hallucination blocking.
+2. **Agent Core & Resilience ([`veripr/agent.py`](veripr/agent.py), [`veripr/tools.py`](veripr/tools.py)):** Built a provider-agnostic OpenAI-compatible tool-calling loop supporting Google Gemini (preserving `thought_signature` `extra_content` across tool turns), OpenRouter failover (`VERIPR_FALLBACK_*`), and strict path-traversal sandboxing.
+3. **Future AGI Tracing & Turing Evals ([`veripr/telemetry.py`](veripr/telemetry.py), [`veripr/evaluation.py`](veripr/evaluation.py)):** Wired `fi-instrumentation-otel` + `traceai-openai` alongside `ai-evaluation` (`turing` + local fallback with quota cooldown protection).
+4. **TrajectDB Trajectory Layer & Observatory ([`veripr/trajectory.py`](veripr/trajectory.py), [`veripr/observatory_proxy.py`](veripr/observatory_proxy.py)):** Layered TrajectDB alongside SQLite over OTLP `/v1/traces`, ATQL (`SHOW TREE`, `SHOW TIMELINE`, `DIFF TRAJECTORIES`), CoW branches, genuine step-level counterfactual re-execution, and an inverted crimson-magenta Observatory UI matching VeriPR's design system on port `4318` and `/observatory`.
+
+### Project Structure
+
+```text
+veripr/
+├── veripr/
+│   ├── agent.py              # Grounded tool-calling agent, Gemini thought_signature & branch_review
+│   ├── anchor.py             # Deterministic quote anchoring, cross-file relocation & git patch checks
+│   ├── diff_parser.py        # Unified diff parser & source-prioritized repo scanner
+│   ├── evaluation.py         # Future AGI Turing + local fallback + symbol & omission traps
+│   ├── github_bridge.py      # Safe local/PR resolution, gh CLI integration & human patch application
+│   ├── memory.py             # SQLite session store & dismissed false-positive feedback memory
+│   ├── models.py             # Pydantic models (ReviewRun, Finding, ObservationRecord, Checkpoints)
+│   ├── observatory_proxy.py  # Transparent TrajectDB gateway serving inverted VeriPR UI on :4318
+│   ├── reporting.py          # Cross-session compare & self-contained HTML export
+│   ├── rules.py              # Glob rule matcher + security content-sniffer (.veripr/rules.json)
+│   ├── sandbox.py            # Detached git worktree sandbox verification
+│   ├── server.py             # FastAPI REST/SSE portal + /api/trajectdb + /api/v1 passthrough
+│   ├── telemetry.py          # Future AGI traceAI + OpenTelemetry OTLP exporter to TrajectDB
+│   ├── trajectory.py         # TrajectDB OTLP/SQL/ATQL/CoW branching & counterfactual demo
+│   ├── cli.py                # Full CLI (doctor, config, review, scan, sessions, trajectdb, serve)
+│   └── web/                  # Built React portal assets served by both :8787 and :4318
+├── frontend/                 # Vite + React 18 + TypeScript + Tailwind SPA + NeuralMatrixCanvas
+├── benchmarks/               # 8-scenario / 16-candidate hallucination benchmark dataset
+├── tests/                    # Automated test suite (anchoring, ledger, agent, HITL, TrajectDB)
+├── .veripr/                  # Team rule manifest & domain markdown policies
+├── docs/screenshots/         # Captured UI & Studio verification screenshots
+├── LICENSE                   # MIT License
+└── pyproject.toml
+```
 
 ---
 
@@ -69,10 +146,10 @@ python -m venv .venv
 # macOS / Linux:
 # source .venv/bin/activate
 
-pip install -e ".[dev]"
-# Optional TrajectDB Python SDK (for SQL, OTLP, CoW branching & counterfactual replay):
 pip install -e ".[dev,trajectdb]"
 ```
+
+> **TrajectDB Engine Binary (Optional for SQL/ATQL & Observatory):** Download the official binary for your platform from [`future-agi/trajectdb` releases](https://github.com/future-agi/trajectdb/releases) into `~/.veripr/bin/` (e.g. `trajectdb.exe` on Windows) or add `trajectdb` to `PATH`. VeriPR automatically degrades cleanly to SQLite when TrajectDB is offline.
 
 ### 2. Configure `.env`
 
@@ -80,67 +157,57 @@ pip install -e ".[dev,trajectdb]"
 cp .env.example .env
 ```
 
-Or configure cleanly via CLI (never committed — `.env` is ignored by `.gitignore`):
+Or configure cleanly via CLI (`.env` is git-ignored):
 
 ```bash
 veripr config providers
 veripr config set --preset gemini VERIPR_API_KEY=your_gemini_key FI_API_KEY=your_fi_key FI_SECRET_KEY=your_fi_secret
-# Optional automatic failover provider on 429 / 503:
+# Optional automatic failover provider:
 veripr config set VERIPR_FALLBACK_BASE_URL=https://openrouter.ai/api/v1 VERIPR_FALLBACK_MODEL=nvidia/nemotron-3.5-lightning:free VERIPR_FALLBACK_API_KEY=your_openrouter_key
 ```
 
-### 3. Run Live (CLI + Web Studio)
+### 3. Run Live (CLI + Web Studio + Observatory)
 
 ```bash
-# Verify LLM connectivity + Future AGI TraceAI & Turing Evals live
+# Verify LLM connectivity + Future AGI TraceAI & Turing Evals + TrajectDB
 veripr doctor --probe
-veripr config show
+
+# Start TrajectDB engine (:4319) + VeriPR Observatory Gateway (:4318 HTTP/OTLP/UI)
+veripr trajectdb start
+veripr trajectdb sync
+veripr trajectdb demo        # Live counterfactual: default rules vs security_api.md
 
 # Review local workspace/staged/range diffs, any GitHub repository URL, or GitHub PR
 veripr review --repo . --mode auto
 veripr review --repo https://github.com/Aryanxp1/catizen
 veripr review --pr owner/repo#123
-veripr review --repo . --dry-run
+veripr scan --repo . --max-files 10
 
-# Source-prioritized full repository security/quality scan
-veripr scan --repo https://github.com/Aryanxp1/catizen --max-files 10
-
-# Inspect repositories, sessions, compare runs, verify patches in isolated git worktree, approve/apply, or export HTML
-veripr repos
+# Inspect, verify patches in isolated git worktree, approve/apply, query trajectories
 veripr sessions list
-veripr sessions show <run_id> --evidence --spans
-veripr sessions compare <before_run_id> <after_run_id>
 veripr verify-patch <run_id> <finding_id>
 veripr decide <run_id> <finding_id> --decision approved
 veripr apply-patch <run_id> <finding_id>
-veripr post-github <run_id> --pr owner/repo#123
-veripr sessions export <run_id> --out report.html
+veripr trajectdb query "SELECT model, conversation_id AS branch, COUNT(*) AS spans FROM spans GROUP BY model, branch"
+veripr trajectdb branch <run_id> --from-step 0 --rule security_api.md
 
 # Launch VeriPR Portal & Live Studio (http://127.0.0.1:8787)
-# Routes: Landing (/), Benchmark (/benchmark), Docs (/docs), Blog (/blog), Live Studio (/studio), Swagger API (/api/docs)
+# Routes: / (Portal), /studio (Live Studio), /observatory (TrajectDB Observatory), /benchmark, /docs, /blog, /api/docs
 veripr serve
-
-# TrajectDB Trajectory Explorer, OTLP, SQL Queries & Live Counterfactual Branching
-veripr trajectdb start              # start local TrajectDB (127.0.0.1:4318 HTTP+OTLP)
-veripr trajectdb status             # honest health/SDK/span/branch diagnostics
-veripr trajectdb sync               # backfill existing SQLite runs into TrajectDB
-veripr trajectdb query "SELECT trace_id, model, conversation_id, status, duration_ms FROM spans LIMIT 10"
-veripr trajectdb branch <run_id> --from-step 0 --rule security_api.md
-veripr trajectdb demo               # live counterfactual experiment ("What if different model or rule set?")
 ```
 
 ### 4. Run Tests & Eval Benchmark
 
 ```bash
 veripr eval
-pytest -v
+pytest tests -v
 ```
 
 ---
 
 ## Future AGI Tracing & Evals (Measured Results & Fixes)
 
-Running `veripr eval` over [benchmarks/pr_eval_dataset.json](benchmarks/pr_eval_dataset.json) (**8 realistic PR/diff scenarios, 16 candidates: 8 true positives + 8 hallucination traps**, evaluated live with Future AGI `turing`):
+Running `veripr eval` over [benchmarks/pr_eval_dataset.json](benchmarks/pr_eval_dataset.json) (**8 realistic PR/diff scenarios, 16 candidates: 8 true positives + 8 hallucination traps**):
 
 | System Configuration | Precision | Recall | F1 Score | True Positives Kept | Hallucinations Leaked |
 |---|---:|---:|---:|---:|---:|
@@ -148,9 +215,15 @@ Running `veripr eval` over [benchmarks/pr_eval_dataset.json](benchmarks/pr_eval_
 | Anchoring + Ledger Only (no AI eval / symbol trap) | 72.73% | 100.00% | 84.21% | 8 / 8 | 3 / 8 leaked |
 | Naive Diff Prompting Baseline | 50.00% | 100.00% | 66.67% | 8 / 8 | 8 / 8 leaked |
 
-### Concrete bugs caught & fixed via traces and evals
+### Reliability Improvements Verified via Traces & Evals
 
-1. **`contradiction_detection` score polarity & Turing semantic-contradiction gating:** Initial evals showed local `ContradictionDetection` returning `1.0` when *no* contradictions exist (which earlier logic inverted) AND missing factual diff contradictions (`"missing timeout"` when `timeout=10` was explicitly present in the quoted line — `case-06`). Coupling live Future AGI `turing` (`groundedness` + `is_factually_consistent`) caught `0.00` semantic contradictions that deterministic anchoring alone leaked (`84.21%` -> `100.00%` F1).
-2. **Thread-safety & latency in Future AGI eval runs:** Parallelizing `turing` cloud eval calls cut 16-candidate evaluation runtime from ~3 minutes to ~19 seconds while serializing local `fi.evals` heuristics behind `_LOCAL_EVAL_LOCK` prevented concurrent local NLI corruption (`score=0.00` false drops).
-3. **Gemini 3.x `thought_signature` preservation & `scan` prioritization:** Live OpenTelemetry traces revealed Gemini 3.5 tool calls attach `extra_content.google.thought_signature` across turns (fixed in `agent.py`), and `load_scan_files` now ranks application source files before `.github/` YAML and configs (`~11.7s` for 10 files in 2 LLM calls).
-4. **Built-in symbol allowlist & CLI OpenTelemetry flushing:** Filtering standard Python/TS builtins (`KeyboardInterrupt`, `Exception`, `Error`) prevented valid exception findings from triggering invented-symbol traps, while `force_flush()` / `shutdown_telemetry()` ensured short-lived CLI commands export spans completely.
+1. **`turing` HTTP 429 Fallback & Omission Contradiction Detector:** Detected that `ai-evaluation` could return `score=None` on cloud rate-limit windows without raising; fixed fallback to `local` scoring plus deterministic missing-argument contradiction detection (`timeout=10` vs `"without any timeout"`), maintaining `8/8` (`100%`) benchmark accuracy even during cloud quota limits.
+2. **Thread-Safety & Rule Reference Grounding:** Serialized `local` `fi.evals` heuristics behind `_LOCAL_EVAL_LOCK` to stop concurrent NLI corruption and exempted matched rule doc names (`security_api.md`) from false missing-symbol drops.
+3. **Gemini `thought_signature` & `scan` Prioritization:** Preserved `extra_content.google.thought_signature` across tool-calling rounds and ranked source files above config YAML during full-repo scans.
+4. **Cross-Origin Loopback Proxy Hygiene:** Stripped conflicting `Origin` and `zstd` negotiation mismatches in [veripr/observatory_proxy.py](veripr/observatory_proxy.py) while forwarding OTLP, ClickHouse HTTP SQL, REST, and MCP traffic transparently to TrajectDB.
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Aryan Vishwakarma.
