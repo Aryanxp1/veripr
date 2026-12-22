@@ -7,14 +7,15 @@
 *Deterministic Quote Anchoring · Immutable `[[obs-xxxxxx]]` Evidence · Future AGI `traceAI` & `turing` Evals · TrajectDB OTLP/ATQL & Counterfactual Branching · Isolated Git Worktree Sandbox*
 
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20React%2018-009688?logo=fastapi&logoColor=white)](veripr/server.py)
+[![FastAPI + React](https://img.shields.io/badge/Stack-FastAPI%20%2B%20React%2018-009688?logo=fastapi&logoColor=white)](veripr/server.py)
 [![Future AGI](https://img.shields.io/badge/Future%20AGI-TraceAI%20%2B%20Turing%20Evals-2BDE5E)](veripr/telemetry.py)
 [![TrajectDB](https://img.shields.io/badge/TrajectDB-OTLP%20%2B%20ATQL%20%2B%20CoW-EC4899)](veripr/trajectory.py)
+[![Render Ready](https://img.shields.io/badge/Deploy-Render%20Blueprint-46E3B7?logo=render&logoColor=black)](render.yaml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 <br />
 
-**Supported Model Providers (OpenAI-Compatible + Auto Failover)**
+**Supported Model Providers (OpenAI-Compatible + Automatic Cross-Provider Failover)**
 
 <img src="frontend/src/assets/providers/gemini.svg" alt="Gemini" width="22" /> &nbsp;
 <img src="frontend/src/assets/providers/openai.svg" alt="OpenAI" width="22" /> &nbsp;
@@ -29,7 +30,7 @@
 
 <br />
 
-**Track:** Track 02 — Engineering at Enterprise Scale (`Future AGI Hacks`) · **Author:** [Aryan Vishwakarma](https://github.com/Aryanxp1)
+**Track:** Track 02 — Engineering at Enterprise Scale (`Future AGI Hacks`) + TrajectDB Side Quest · **Author:** [Aryan Vishwakarma](https://github.com/Aryanxp1)
 
 </div>
 
@@ -45,29 +46,17 @@ Engineering teams lose hours triaging noisy AI pull-request reviews because stan
 
 ## Architecture
 
-```mermaid
-flowchart TD
-    In["Git Diff / Local Repo / GitHub Repo or PR URL"] --> Rules["1. TeamRuleEngine (.veripr/rules.json + security sniffer)"]
-    Rules --> Loop["2. Tool-Calling Agent Loop + Checkpoints + SQLite Repo Memory"]
-    Loop --> Ledger["ObservationLedger [[obs-000001]]..N"]
-    Loop --> Anchor["3. Deterministic Quote Anchor + Cross-File Relocation"]
-    Anchor --> Gate["4. Future AGI Turing ai-evaluation + Symbol & Omission Traps"]
-    Gate --> FC["5. Conservative Diff-Proof Fact-Checker"]
-    FC -->|Passed| Verified["Verified Finding + Unified Git Patch"]
-    FC -->|Failed| Quarantined["Hard Quarantine (ungrounded / citation / eval / fact_check / memory)"]
-    Verified --> Sandbox["6. Isolated git worktree Sandbox (py_compile / pytest / tsc)"]
-    Sandbox --> HITL["7. Human-in-the-Loop Gate (Approve / Reject -> Memory / GitHub PR)"]
-    Loop --> Telemetry["Future AGI TraceAI + OpenTelemetry OTLP (/v1/traces)"]
-    Telemetry --> TrajectDB["TrajectDB (:4318 Observatory / :4319 Engine) - ATQL, Scores, CoW Branches & Replay"]
-```
+<p align="center">
+  <img src="docs/assets/veripr-architecture.svg" alt="VeriPR Grounded Verification and TrajectDB Architecture" width="100%" />
+</p>
 
-### Verification Pipeline (Zero Hallucinations Shipped)
+### 4-Layer Anti-Hallucination & Trajectory Pipeline
 
 1. **Observation Ledger (`[[obs-xxxxxx]]`):** Every `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, and `inspect_python_symbols` call mints an immutable observation ID. Findings or summary claims lacking valid observations are blocked (`quarantined_citation`).
-2. **Deterministic Quote Anchoring:** LLMs never guess line numbers. VeriPR matches quoted `existing_code` verbatim across added diff lines, full files, deleted old-side hunks, and unique cross-file locations before hard-quarantining unlocatable/ambiguous claims (`quarantined_ungrounded`).
-3. **Future AGI Evals (`turing`) + Deterministic Guards:** Combines `groundedness` and `is_factually_consistent` on Future AGI Turing (with rate-limit local fallback) with backticked-symbol checking and missing-parameter omission detection (`quarantined_eval`).
-4. **Diff-Proof Fact-Checker:** Conservative pass filtering claims contradicted directly by the diff (`quarantined_fact_check`).
-5. **TrajectDB Trajectory Layer & Counterfactual Branching:** Streams OpenTelemetry spans + full lifecycle stages + HITL scores into TrajectDB without replacing SQLite, allowing interactive SQL/ATQL history exploration and genuine live counterfactual re-execution (`branch_review`) from any checkpoint step under alternate models or rule sets.
+2. **Deterministic Quote Anchoring:** Models never guess line numbers. VeriPR matches quoted `existing_code` verbatim across added diff lines, full files, deleted old-side hunks, and unique cross-file locations before hard-quarantining unlocatable/ambiguous claims (`quarantined_ungrounded`).
+3. **Future AGI Evals (`turing`) + Deterministic Guards:** Combines `groundedness` and `is_factually_consistent` on Future AGI Turing (with automatic rate-limit fallback to local heuristics) alongside backticked-symbol checking and keyword-omission contradiction detection (`quarantined_eval`).
+4. **Diff-Proof Fact-Checker & Worktree Sandbox:** Conservative diff-proof filtering (`quarantined_fact_check`), followed by detached `git worktree` patch compilation/testing (`py_compile`, `pytest`, `tsc`) and explicit human approval before `git apply` or GitHub PR posting.
+5. **TrajectDB Trajectory Layer & Counterfactual Branching:** Streams OTLP spans (`/v1/traces`), lifecycle stages, and HITL scores into TrajectDB alongside SQLite without replacing local persistence—enabling live SQL/ATQL queries (`SHOW TREE`, `ANALYZE CACHE`, `DIFF TRAJECTORIES`) and genuine live counterfactual re-execution (`branch_review`) from any checkpoint step under alternate models or rule sets.
 
 ---
 
@@ -95,10 +84,10 @@ flowchart TD
 
 ## How VeriPR Was Built
 
-1. **Architecture Study with REA (`Reverse Engineer Anything`):** Analyzed proven diff-anchoring patterns (`AnchorResult` / old-side vs new-side hunk anchoring), cross-file quote relocation, ordered rule maps (`.veripr/rules.json`), conservative diff-proof filtering, and minimalist code-review UI workflows—then engineered VeriPR natively in Python, FastAPI, and React 18 around verifiable hallucination blocking.
-2. **Agent Core & Resilience ([`veripr/agent.py`](veripr/agent.py), [`veripr/tools.py`](veripr/tools.py)):** Built a provider-agnostic OpenAI-compatible tool-calling loop supporting Google Gemini (preserving `thought_signature` `extra_content` across tool turns), OpenRouter failover (`VERIPR_FALLBACK_*`), and strict path-traversal sandboxing.
-3. **Future AGI Tracing & Turing Evals ([`veripr/telemetry.py`](veripr/telemetry.py), [`veripr/evaluation.py`](veripr/evaluation.py)):** Wired `fi-instrumentation-otel` + `traceai-openai` alongside `ai-evaluation` (`turing` + local fallback with quota cooldown protection).
-4. **TrajectDB Trajectory Layer & Observatory ([`veripr/trajectory.py`](veripr/trajectory.py), [`veripr/observatory_proxy.py`](veripr/observatory_proxy.py)):** Layered TrajectDB alongside SQLite over OTLP `/v1/traces`, ATQL (`SHOW TREE`, `SHOW TIMELINE`, `DIFF TRAJECTORIES`), CoW branches, genuine step-level counterfactual re-execution, and an inverted crimson-magenta Observatory UI matching VeriPR's design system on port `4318` and `/observatory`.
+1. **Architecture Study with REA (`Reverse Engineer Anything`):** Analyzed proven diff-anchoring mechanics (old-side vs new-side hunk anchoring), cross-file quote relocation, ordered rule maps (`.veripr/rules.json`), conservative diff-proof filtering, and dark minimalist review viewer workflows—then engineered VeriPR from scratch in Python, FastAPI, and React 18 around verifiable hallucination quarantine.
+2. **Agent Core & Provider Failover ([`veripr/agent.py`](veripr/agent.py), [`veripr/tools.py`](veripr/tools.py)):** Built a provider-agnostic OpenAI-compatible tool-calling loop preserving Gemini 3.x `extra_content.google.thought_signature` across tool turns, automatic cross-provider failover (`VERIPR_FALLBACK_*`), and path-traversal sandboxing.
+3. **Future AGI TraceAI & Turing Evals ([`veripr/telemetry.py`](veripr/telemetry.py), [`veripr/evaluation.py`](veripr/evaluation.py)):** Integrated `fi-instrumentation-otel` + `traceai-openai` + `ai-evaluation` (`turing` + thread-safe local fallback).
+4. **TrajectDB Layer & Observatory ([`veripr/trajectory.py`](veripr/trajectory.py), [`veripr/observatory_proxy.py`](veripr/observatory_proxy.py)):** Added non-blocking OTLP export, structured span/score ingestion, genuine step-level counterfactual re-execution, and an inverted crimson-magenta Observatory UI matching VeriPR's design system at `:4318` and `/observatory`.
 
 ### Project Structure
 
@@ -120,12 +109,15 @@ veripr/
 │   ├── telemetry.py          # Future AGI traceAI + OpenTelemetry OTLP exporter to TrajectDB
 │   ├── trajectory.py         # TrajectDB OTLP/SQL/ATQL/CoW branching & counterfactual demo
 │   ├── cli.py                # Full CLI (doctor, config, review, scan, sessions, trajectdb, serve)
-│   └── web/                  # Built React portal assets served by both :8787 and :4318
+│   └── web/                  # Pre-built React portal assets served by both :8787 and :4318
 ├── frontend/                 # Vite + React 18 + TypeScript + Tailwind SPA + NeuralMatrixCanvas
+├── scripts/                  # Render build & startup automation scripts
 ├── benchmarks/               # 8-scenario / 16-candidate hallucination benchmark dataset
-├── tests/                    # Automated test suite (anchoring, ledger, agent, HITL, TrajectDB)
-├── .veripr/                  # Team rule manifest & domain markdown policies
-├── docs/screenshots/         # Captured UI & Studio verification screenshots
+├── tests/                    # Automated test suite (18 tests: anchoring, ledger, agent, HITL, TrajectDB)
+├── docs/assets/              # Vector brand logo & architecture diagram SVGs
+├── docs/screenshots/         # Captured UI, Studio & Observatory verification screenshots
+├── render.yaml               # One-click Render Blueprint deployment manifest
+├── CONTEXT.md                # Full engineering & IDE handoff context
 ├── LICENSE                   # MIT License
 └── pyproject.toml
 ```
@@ -134,7 +126,7 @@ veripr/
 
 ## Setup & Usage (Reproducible Steps)
 
-### 1. Install
+### 1. Local Install
 
 ```bash
 git clone https://github.com/Aryanxp1/veripr.git
@@ -149,7 +141,7 @@ python -m venv .venv
 pip install -e ".[dev,trajectdb]"
 ```
 
-> **TrajectDB Engine Binary (Optional for SQL/ATQL & Observatory):** Download the official binary for your platform from [`future-agi/trajectdb` releases](https://github.com/future-agi/trajectdb/releases) into `~/.veripr/bin/` (e.g. `trajectdb.exe` on Windows) or add `trajectdb` to `PATH`. VeriPR automatically degrades cleanly to SQLite when TrajectDB is offline.
+> **TrajectDB Engine Binary (Optional for SQL/ATQL & Observatory):** Download the official binary for your platform from [`future-agi/trajectdb` releases](https://github.com/future-agi/trajectdb/releases) into `~/.veripr/bin/` (e.g. `trajectdb.exe` on Windows) or add `trajectdb` to `PATH`. VeriPR degrades cleanly to SQLite when TrajectDB is offline.
 
 ### 2. Configure `.env`
 
@@ -196,7 +188,15 @@ veripr trajectdb branch <run_id> --from-step 0 --rule security_api.md
 veripr serve
 ```
 
-### 4. Run Tests & Eval Benchmark
+### 4. Deploy to Render (One-Click Blueprint)
+
+[`render.yaml`](render.yaml), [`scripts/render_build.sh`](scripts/render_build.sh), and [`scripts/render_start.sh`](scripts/render_start.sh) bundle VeriPR, the React portal, and the Linux TrajectDB engine behind Render's single public `$PORT`:
+
+1. In Render Dashboard → **New +** → **Blueprint** → select `Aryanxp1/veripr`.
+2. Fill in secret env vars (`VERIPR_API_KEY`, `FI_API_KEY`, `FI_SECRET_KEY`, and optionally `VERIPR_FALLBACK_API_KEY` / `GITHUB_TOKEN`).
+3. Deploy — Studio serves at `/studio` and the inverted crimson-magenta TrajectDB Observatory serves at `/observatory`.
+
+### 5. Run Tests & Eval Benchmark
 
 ```bash
 veripr eval
@@ -217,13 +217,14 @@ Running `veripr eval` over [benchmarks/pr_eval_dataset.json](benchmarks/pr_eval_
 
 ### Reliability Improvements Verified via Traces & Evals
 
-1. **`turing` HTTP 429 Fallback & Omission Contradiction Detector:** Detected that `ai-evaluation` could return `score=None` on cloud rate-limit windows without raising; fixed fallback to `local` scoring plus deterministic missing-argument contradiction detection (`timeout=10` vs `"without any timeout"`), maintaining `8/8` (`100%`) benchmark accuracy even during cloud quota limits.
-2. **Thread-Safety & Rule Reference Grounding:** Serialized `local` `fi.evals` heuristics behind `_LOCAL_EVAL_LOCK` to stop concurrent NLI corruption and exempted matched rule doc names (`security_api.md`) from false missing-symbol drops.
-3. **Gemini `thought_signature` & `scan` Prioritization:** Preserved `extra_content.google.thought_signature` across tool-calling rounds and ranked source files above config YAML during full-repo scans.
-4. **Cross-Origin Loopback Proxy Hygiene:** Stripped conflicting `Origin` and `zstd` negotiation mismatches in [veripr/observatory_proxy.py](veripr/observatory_proxy.py) while forwarding OTLP, ClickHouse HTTP SQL, REST, and MCP traffic transparently to TrajectDB.
+1. **`turing` HTTP 429 Fallback & Omission Contradiction Detector:** Detected that `ai-evaluation` could return `score=None` on cloud rate-limit windows without raising; fixed automatic fallback to `local` scoring plus deterministic missing-argument contradiction detection (`timeout=10` vs `"without any timeout"`), preserving `8/8` (`100%`) accuracy during cloud quota limits.
+2. **Thread-Safety & Rule Reference Grounding:** Serialized local `fi.evals` heuristics behind `_LOCAL_EVAL_LOCK` to prevent concurrent NLI corruption and exempted matched rule doc names (`security_api.md`) from false missing-symbol drops.
+3. **Gemini `thought_signature` & `scan` Prioritization:** Preserved `extra_content.google.thought_signature` across tool-calling rounds and prioritized source code over config YAML during repository scans.
+4. **Loopback Observatory Proxy Hygiene:** Stripped conflicting `Origin` and `zstd` negotiation mismatches in [`veripr/observatory_proxy.py`](veripr/observatory_proxy.py) while forwarding OTLP, ClickHouse HTTP SQL, REST, and MCP traffic transparently to TrajectDB.
 
 ---
 
-## License
+## Documentation & License
 
-Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Aryan Vishwakarma.
+- Full developer & IDE handoff guide: [`CONTEXT.md`](CONTEXT.md)
+- Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Aryan Vishwakarma.
