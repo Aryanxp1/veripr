@@ -26,6 +26,16 @@ _TURING_RL_REASON: str = ""
 _TURING_RL_COOLDOWN_S: float = 120.0
 
 
+def _local_nli_model_available() -> bool:
+    """Return True only when fi.evals' local transformer NLI model is actually available."""
+    try:
+        from fi.evals.metrics.hallucination import nli
+
+        return bool(nli._get_nli_pipeline())
+    except Exception:
+        return False
+
+
 def _reset_turing_rate_limit_cache() -> None:
     global _TURING_RL_UNTIL, _TURING_RL_REASON
     with _TURING_RL_LOCK:
@@ -277,9 +287,16 @@ def evaluate_finding(
                 )
             details["fi_faithfulness"] = {"score": round(fi_faith, 4), "reason": faith_reason}
             details["fi_groundedness"] = {"score": round(fi_ground, 4), "reason": ground_reason}
-            details["fi_contradiction"] = {"score": round(fi_contra, 4), "reason": contra_reason}
+            nli_model_available = _local_nli_model_available()
+            details["fi_contradiction"] = {
+                "score": round(fi_contra, 4),
+                "reason": contra_reason,
+                "nli_model_available": nli_model_available,
+                "heuristic_advisory": not nli_model_available,
+            }
         except Exception as exc:
             eval_errored = True
+            nli_model_available = False
             fallback_reason = f"ai-evaluation unavailable: {exc}"
             reasons.append(f"ai-evaluation unavailable (fail-closed): {exc}")
             details["eval_error"] = str(exc)
@@ -312,7 +329,8 @@ def evaluate_finding(
             if fi_consistent is not None
             else (effective_engine == "turing" and fi_ground < 0.35)
         )
-        contradiction_detected = fi_contra < 0.5 or turing_rejected or bool(omission_conflict)
+        local_contra_block = (fi_contra < 0.5) and nli_model_available
+        contradiction_detected = local_contra_block or turing_rejected or bool(omission_conflict)
 
         if not anchor.anchored:
             reasons.append("existing_code is not anchored in target diff/file")

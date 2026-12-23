@@ -158,8 +158,10 @@ class RepoToolchain:
                 return f"[[{rec.obs_id}]] Error: file not found: {path}"
             all_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
             s = max(1, start_line)
-            e = min(len(all_lines), max(s, end_line))
+            e = min(len(all_lines), max(s, end_line), s + 119)
             numbered = "\n".join(f"{idx:5d}: {all_lines[idx - 1]}" for idx in range(s, e + 1))
+            if len(numbered) > 4500:
+                numbered = numbered[:4500] + "\n...[truncated at 4500 chars; request a narrower line range]"
             rec = self.ledger.record(
                 "read_repo_file",
                 f"{path}:{s}-{e}",

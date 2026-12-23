@@ -371,6 +371,7 @@ def test_real_counterfactual_branching_from_step0_and_mid_step(
         backend=backend,
         model="gemini-3.5-flash-lite",
         memory=store,
+        preseed_diff_hunks=False,
         traject_layer=VeriPRTrajectLayer(url="http://127.0.0.1:59996", timeout=0.3),
     )
     base_run = agent.review_repository(repo, mode="workspace")

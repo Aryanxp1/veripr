@@ -311,14 +311,14 @@ class OpenAIChatBackend:
         ) from last_err
 
 
-_SYSTEM_PROMPT = """You are VeriPR, an enterprise code-review agent designed to avoid hallucinations.
+_SYSTEM_PROMPT = """You are VeriPR, a grounded code-review agent.
 
-Strict rules:
-1. You MUST inspect changed files with `inspect_diff_hunks` and gather supporting code context with `read_repo_file`, `search_codebase`, or `inspect_python_symbols` before reporting issues.
-2. Every tool call returns an observation tag `[[obs-xxxxxx]]`. Every finding you submit via `submit_finding` MUST cite real observation IDs from this run in `citations`, and your `existing_code` MUST be copied verbatim from the diff or file.
-3. Follow the team-specific rules provided for each file path — do not give generic style advice when concrete bug, security, concurrency, error-handling, or contract issues exist.
-4. Respect repository memory: avoid repeating patterns previously dismissed by the team unless genuinely new broken behavior is introduced.
-5. When done inspecting all changed files, call `task_done` with a concise markdown summary where every factual claim cites `[[obs-xxxxxx]]`."""
+Rules:
+1. Review any pre-seeded `[[obs-xxxxxx]]` diff hunks directly. Call `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, or `inspect_python_symbols` only when needed to inspect unseeded files or verify callers/surrounding code.
+2. Every `submit_finding` call MUST cite real observation IDs from this run in `citations` (one ID per list item, e.g. `["obs-000001"]`) and copy `existing_code` verbatim from the diff or file.
+3. Prioritize concrete bugs, regressions, crashes, security flaws, concurrency races, and memory leaks over style comments.
+4. Respect repository memory and team rules.
+5. Finish promptly with `task_done`, citing `[[obs-xxxxxx]]` for factual claims."""
 
 _RELOCATE_PROMPT = """You are a precise code location assistant. Given the unified diff and a review finding whose snippet could not be anchored verbatim, output ONLY a fenced code block containing the exact verbatim code lines from the diff or file that the finding refers to."""
 
@@ -361,6 +361,60 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
             return {}
 
 
+_OBS_ID_TOKEN_RE = re.compile(r"obs-\d+")
+
+
+def _normalize_citation_ids(raw_cites: Any) -> list[str]:
+    """Split combined citation strings like '[[obs-000003]], [[obs-000004]]' while preserving invalid IDs to fail closed."""
+    if isinstance(raw_cites, str):
+        items = [raw_cites]
+    elif isinstance(raw_cites, list):
+        items = [str(c) for c in raw_cites]
+    else:
+        return []
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        tokens = _OBS_ID_TOKEN_RE.findall(cleaned)
+        if tokens:
+            for tok in tokens:
+                if tok not in seen:
+                    seen.add(tok)
+                    result.append(tok)
+        else:
+            fallback = cleaned.strip("[] ")
+            if fallback and fallback not in seen:
+                seen.add(fallback)
+                result.append(fallback)
+    return result
+
+
+def _build_llm_messages_window(messages: list[dict[str, Any]], max_old_tool_chars: int = 900) -> list[dict[str, Any]]:
+    """Compact tool outputs from earlier rounds to cut prompt tokens without mutating the latest round or ledger."""
+    last_assistant_idx = -1
+    for idx in range(len(messages) - 1, -1, -1):
+        if messages[idx].get("role") == "assistant":
+            last_assistant_idx = idx
+            break
+    window: list[dict[str, Any]] = []
+    for idx, msg in enumerate(messages):
+        if msg.get("role") == "tool" and idx < last_assistant_idx:
+            content = str(msg.get("content") or "")
+            if len(content) > max_old_tool_chars:
+                copied = dict(msg)
+                copied["content"] = (
+                    content[:max_old_tool_chars]
+                    + "\n...[compacted; full excerpt retained in ledger]"
+                )
+                window.append(copied)
+                continue
+        window.append(msg)
+    return window
+
+
 def _compact_messages(messages: list[dict[str, Any]], max_content_chars: int = 16000) -> list[dict[str, Any]]:
     snapshot: list[dict[str, Any]] = []
     for msg in messages:
@@ -386,6 +440,7 @@ class VeriPRAgent:
         max_rounds: int = 12,
         min_faithfulness: float = 0.45,
         enable_fact_check: bool = True,
+        preseed_diff_hunks: bool = True,
         traject_layer: "VeriPRTrajectLayer | None" = None,
     ) -> None:
         init_telemetry()
@@ -395,6 +450,7 @@ class VeriPRAgent:
         self.max_rounds = max_rounds
         self.min_faithfulness = min_faithfulness
         self.enable_fact_check = enable_fact_check
+        self.preseed_diff_hunks = preseed_diff_hunks
         self.traject_layer = traject_layer
 
     def review_repository(
@@ -695,7 +751,45 @@ class VeriPRAgent:
                     for df in diff_files
                     if not df.is_binary
                 )
+                preseeded_blocks: list[str] = []
+                unseeded_paths: list[str] = []
+                if self.preseed_diff_hunks:
+                    inline_budget = 14000
+                    for df in diff_files:
+                        if df.is_binary:
+                            continue
+                        if inline_budget <= 0:
+                            unseeded_paths.append(df.display_path)
+                            continue
+                        hunk_out = toolchain.inspect_diff_hunks(df.display_path)
+                        if len(hunk_out) <= inline_budget:
+                            preseeded_blocks.append(hunk_out)
+                            inline_budget -= len(hunk_out)
+                        elif not preseeded_blocks:
+                            # Ensure at least a bounded excerpt of the first large file is visible in round 1
+                            preseeded_blocks.append(
+                                hunk_out[:inline_budget]
+                                + "\n...[truncated; call read_repo_file for omitted lines]"
+                            )
+                            inline_budget = 0
+                        else:
+                            unseeded_paths.append(df.display_path)
+                diff_section = ""
+                if preseeded_blocks:
+                    diff_section = "\n\n### Pre-Seeded Diff Observations\n" + "\n\n".join(preseeded_blocks)
+                    if unseeded_paths:
+                        diff_section += (
+                            "\n\n### Unseeded Large Files (call `inspect_diff_hunks` selectively)\n"
+                            + "\n".join(f"- `{p}`" for p in unseeded_paths)
+                        )
                 extra_focus = f"\n\n### Review Focus Override\n{prompt_override.strip()}" if prompt_override else ""
+                round_hint = (
+                    f"You have {self.max_rounds} rounds. Review the pre-seeded `[[obs-xxxxxx]]` diff observations directly, "
+                    "call `read_repo_file` or `search_codebase` only when needed to verify a concrete issue, "
+                    "submit confirmed issues via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` promptly (aim for 1-3 rounds)."
+                    if preseeded_blocks
+                    else f"You have {self.max_rounds} tool-calling rounds. In round 1, batch `inspect_diff_hunks` calls for ALL listed changed files together in parallel, submit any confirmed issues via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` as soon as done (aim for 2-4 rounds total)."
+                )
                 messages = [
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {
@@ -705,8 +799,9 @@ class VeriPRAgent:
                             f"### Changed Files\n{file_overview}\n\n"
                             f"### Matched Team Rules\n" + "\n\n".join(rule_prompt_blocks) + "\n\n"
                             f"### Repository Memory (Recent Human Feedback)\n{memory_block}"
+                            f"{diff_section}"
                             f"{extra_focus}\n\n"
-                            f"You have {self.max_rounds} tool-calling rounds. In round 1, batch `inspect_diff_hunks` calls for ALL listed changed files together in parallel, submit any confirmed issues via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` as soon as done (aim for 2-4 rounds total)."
+                            f"{round_hint}"
                         ),
                     },
                 ]
@@ -718,10 +813,10 @@ class VeriPRAgent:
                         kind="GUARDRAIL",
                         name="rules.match",
                         label=f"Matched {len(seen_rules)} rule set(s) across {len(diff_files)} file(s)",
-                        obs_count=0,
+                        obs_count=len(ledger.all_records()),
                         candidate_count=0,
                         messages_snapshot=last_valid_messages,
-                        attributes={"rules_matched": rules_matched, "next_round": 0},
+                        attributes={"rules_matched": rules_matched, "next_round": 0, "preseeded_obs": len(preseeded_blocks)},
                     )
                 )
                 next_step_idx += 1
@@ -752,7 +847,9 @@ class VeriPRAgent:
                 with trace_span("llm.agent_round", {"round": round_idx + 1, "grace": is_grace, "model": self.model}):
                     _emit({"stage": "round", "round": round_idx + 1, "grace": is_grace})
                     resp = self.backend.create_completion(
-                        model=self.model, messages=messages, tools=active_tools
+                        model=self.model,
+                        messages=_build_llm_messages_window(messages),
+                        tools=active_tools,
                     )
                     llm_calls += 1
                     usage = getattr(resp, "usage", None)
@@ -880,7 +977,7 @@ class VeriPRAgent:
                             else:
                                 fid = f"f-{len(candidates) + 1:03d}"
                                 raw_cites = args.get("citations") or []
-                                cites = [str(c).strip("[]") for c in raw_cites if str(c).strip()]
+                                cites = _normalize_citation_ids(raw_cites)
                                 try:
                                     finding = Finding(
                                         id=fid,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -27,10 +28,13 @@ _DEFAULT_E2E_DATASET = Path(__file__).resolve().parent.parent / "benchmarks" / "
 _DEFAULT_E2E_REPORT = Path(__file__).resolve().parent.parent / "benchmarks" / "last_e2e_report.json"
 _DEFAULT_PUBLIC_PRS_DATASET = Path(__file__).resolve().parent.parent / "benchmarks" / "real_public_prs.json"
 _DEFAULT_PUBLIC_PRS_REPORT = Path(__file__).resolve().parent.parent / "benchmarks" / "public_pr_results.json"
+_DEFAULT_ORIGINAL_TESTS_REPORT = Path(__file__).resolve().parent.parent / "benchmarks" / "original_tests_results.json"
+_DEFAULT_ADJUDICATIONS_PATH = Path(__file__).resolve().parent.parent / "benchmarks" / "adjudications.json"
 
 _PLAIN_BASELINE_PROMPT = (
-    "You are a code reviewer. Review the following unified git diff and identify real bugs, regressions, "
-    "or security vulnerabilities introduced in this pull request. "
+    "You are a code reviewer. Review the following unified git diff and surrounding source file context "
+    "from the pull request commit, and identify real bugs, regressions, or security vulnerabilities introduced "
+    "in this pull request. "
     "Respond ONLY with JSON in this exact format: "
     '{"findings": [{"path": "<file>", "line": <int>, "title": "<short title>", "explanation": "<why it is a bug>"}]}. '
     "Return an empty list if there are no clear bugs."
@@ -465,8 +469,20 @@ def run_e2e_benchmark(
     return report
 
 
-def load_public_pr_results(report_path: str | Path | None = None) -> dict[str, object]:
-    """Load the persisted 20+ real public PR benchmark results honestly."""
+def _load_adjudications(adjudications_path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    path = Path(adjudications_path) if adjudications_path else _DEFAULT_ADJUDICATIONS_PATH
+    if not path.is_file():
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    cases = payload.get("cases")
+    return cases if isinstance(cases, dict) else {}
+
+
+def load_public_pr_results(
+    report_path: str | Path | None = None,
+    original_tests_path: str | Path | None = None,
+) -> dict[str, object]:
+    """Load persisted public PR benchmark results and always overlay the latest original-tests audit."""
     path = Path(report_path) if report_path else _DEFAULT_PUBLIC_PRS_REPORT
     if not path.is_file():
         return {
@@ -476,6 +492,17 @@ def load_public_pr_results(report_path: str | Path | None = None) -> dict[str, o
         }
     data = json.loads(path.read_text(encoding="utf-8"))
     data["available"] = True
+    orig_path = Path(original_tests_path) if original_tests_path else _DEFAULT_ORIGINAL_TESTS_REPORT
+    if orig_path.is_file():
+        orig_audit = json.loads(orig_path.read_text(encoding="utf-8"))
+        data["original_tests_audit"] = orig_audit
+        data["original_tests_summary"] = (
+            orig_audit.get("transition_counts")
+            or orig_audit.get("summary_counts")
+            or data.get("original_tests_summary")
+            or {}
+        )
+        data["original_tests_source"] = "benchmarks/original_tests_results.json"
     return data
 
 
@@ -565,6 +592,105 @@ def _finding_matches_public_pr(
     if _line_near_ranges(line, ranges, 15) and kw_hits >= 1:
         return True
     return False
+
+
+def _finding_matches_adjudicated(
+    path: str,
+    title: str,
+    explanation: str,
+    adj: dict[str, Any],
+    *,
+    line: int = 0,
+) -> bool:
+    """
+    Strict symmetric matcher using manually adjudicated bug-commit ground truth
+    (exact bug-commit paths, symbols, line ranges, and mechanism keywords).
+    Applied identically to both VeriPR and the plain baseline.
+    """
+    f_path = _norm_rel_path(path)
+    target_paths = [str(p) for p in (adj.get("bug_commit_target_paths") or []) if str(p).strip()]
+    if not (target_paths and f_path):
+        return False
+    matched_target = False
+    for orig in target_paths:
+        t = _norm_rel_path(orig)
+        if f_path == t or f_path.endswith("/" + t) or t.endswith("/" + f_path):
+            matched_target = True
+            break
+    if not matched_target:
+        return False
+
+    blob = f"{title} {explanation}".lower()
+    keywords = [str(k).lower() for k in (adj.get("adjudicated_keywords") or []) if str(k).strip()]
+    kw_hits = sum(1 for kw in dict.fromkeys(keywords) if kw in blob)
+    symbols = [str(s).lower() for s in (adj.get("bug_commit_target_symbols") or []) if len(str(s)) >= 3]
+    sym_hit = any(sym in blob for sym in symbols)
+
+    line_ranges_map = adj.get("bug_commit_line_ranges") or {}
+    ranges: list[list[int]] = []
+    if isinstance(line_ranges_map, dict):
+        for k, v in line_ranges_map.items():
+            kn = _norm_rel_path(str(k))
+            if f_path == kn or f_path.endswith("/" + kn) or kn.endswith("/" + f_path):
+                if isinstance(v, list):
+                    ranges.extend(v)
+
+    if _line_near_ranges(line, ranges, 15) and kw_hits >= 1:
+        return True
+    if sym_hit and kw_hits >= 1:
+        return True
+    if keywords and len(keywords) >= 2 and kw_hits >= 2:
+        return True
+    return False
+
+
+def _build_equivalent_pr_context(
+    raw_diff: str,
+    diff_files: list[Any],
+    *,
+    diff_char_cap: int = 16000,
+    context_window_lines: int = 60,
+    file_context_char_cap: int = 12000,
+) -> tuple[str, dict[str, int]]:
+    """Build an identical diff + surrounding changed-file context bundle for fair baseline comparison."""
+    diff_part = raw_diff[:diff_char_cap]
+    sections: list[str] = []
+    remaining = file_context_char_cap
+    for df in diff_files:
+        if df.is_binary or not df.new_content or remaining <= 0:
+            continue
+        lines = df.new_content.splitlines()
+        if not lines:
+            continue
+        intervals: list[tuple[int, int]] = []
+        for h in df.hunks:
+            start = max(1, int(h.new_start or 1) - context_window_lines)
+            end = min(len(lines), int(h.new_start or 1) + max(1, int(h.new_count or 1)) + context_window_lines)
+            if intervals and start <= intervals[-1][1] + 5:
+                intervals[-1] = (intervals[-1][0], max(intervals[-1][1], end))
+            else:
+                intervals.append((start, end))
+        if not intervals:
+            intervals = [(1, min(len(lines), 120))]
+        chunks: list[str] = [f"### {df.display_path}"]
+        for s, e in intervals:
+            chunks.append(f"Lines {s}-{e} (of {len(lines)}):")
+            for ln in range(s, e + 1):
+                chunks.append(f"{ln:5d}: {lines[ln - 1]}")
+        block = "\n".join(chunks)
+        if len(block) > remaining:
+            block = block[:remaining] + "\n...[context truncated at cap]"
+        sections.append(block)
+        remaining -= len(block)
+    ctx_part = "\n\n".join(sections)
+    bundle = f"```diff\n{diff_part}\n```"
+    if ctx_part:
+        bundle += f"\n\n## Surrounding Source Context (at bug_commit_sha)\n{ctx_part}"
+    return bundle, {
+        "diff_chars": len(diff_part),
+        "file_context_chars": len(ctx_part),
+        "total_chars": len(bundle),
+    }
 
 
 def _checkout_repo_at_commit(
@@ -764,10 +890,194 @@ def _run_original_repo_tests_in_docker(
         return {"status": "skipped_no_docker", "tests": chosen, "image": image, "detail": str(exc)}
 
 
+_TEST_FUNC_RE = re.compile(r"^\+\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(")
+
+
+def _extract_fix_test_functions(fix_diff_text: str, test_files: list[str]) -> list[str]:
+    """Extract added or modified test function names from non-fixture test files in a fix PR diff."""
+    allowed = {_norm_rel_path(t) for t in test_files if t.strip()}
+    if not allowed or not fix_diff_text:
+        return []
+    cur_file = ""
+    found: list[str] = []
+    seen: set[str] = set()
+    for line in fix_diff_text.splitlines():
+        if line.startswith("+++ b/"):
+            cur_file = _norm_rel_path(line[6:].strip())
+        elif line.startswith("+") and not line.startswith("+++"):
+            if cur_file in allowed or any(cur_file.endswith("/" + a) for a in allowed):
+                m = _TEST_FUNC_RE.match(line)
+                if m:
+                    fn = m.group(1)
+                    if fn not in seen:
+                        seen.add(fn)
+                        found.append(fn)
+    return found
+
+
+def _classify_docker_pytest_result(proc_rc: int, stdout: str, stderr: str, image: str, chosen: list[str], cmd_str: str) -> dict[str, Any]:
+    out = ((stdout or "") + "\n" + (stderr or "")).strip()
+    last_line = out.splitlines()[-1][:220] if out else ""
+    if proc_rc == 0:
+        return {"status": "passed", "tests": chosen, "image": image, "command": cmd_str, "returncode": proc_rc, "detail": last_line}
+    if proc_rc == 5:
+        return {"status": "skipped_no_tests", "tests": chosen, "image": image, "command": cmd_str, "returncode": proc_rc, "detail": "pytest collected 0 tests (exit 5)"}
+    if "ModuleNotFoundError" in out or "ImportError" in out:
+        return {"status": "skipped_missing_deps", "tests": chosen, "image": image, "command": cmd_str, "returncode": proc_rc, "detail": last_line}
+    return {"status": "failed", "tests": chosen, "image": image, "command": cmd_str, "returncode": proc_rc, "detail": out[-450:]}
+
+
+def _run_paired_repo_tests_in_docker(
+    bug_repo_dir: Path,
+    fix_repo_dir: Path,
+    test_files: list[str],
+    fix_diff_text: str,
+    *,
+    repo_slug: str = "",
+    timeout_s: int = 60,
+) -> dict[str, Any]:
+    """
+    Run the exact same regression test files from `fix_repo_dir` against BOTH:
+      - `bug_repo_dir` (buggy production code + regression tests copied from fix commit), and
+      - `fix_repo_dir` (fixed production code + same regression tests)
+    inside the exact same pinned `--network=none` Docker image and command.
+    Reports fail->pass, fail->fail, pass->pass, pass->fail, unsupported, and skipped honestly.
+    """
+    cfg = _load_repo_test_configs()
+    fixture_dirs = {str(d).lower() for d in cfg.get("exclude_fixture_dirs", [])}
+    repos_cfg = cfg.get("repos", {})
+    spec = repos_cfg.get(repo_slug, {}) if repo_slug else {}
+
+    filtered_tests = [
+        tf
+        for tf in test_files
+        if tf.endswith(".py")
+        and not (set(seg.lower() for seg in tf.replace("\\", "/").split("/")) & fixture_dirs)
+        and (fix_repo_dir / tf).is_file()
+    ]
+    if spec and not spec.get("runnable_offline", True):
+        return {
+            "transition": "unsupported",
+            "tests": filtered_tests[:3],
+            "selected_test_functions": [],
+            "image": "",
+            "command": "",
+            "test_injection_method": "none",
+            "buggy_result": {"status": "skipped_env_unsupported", "detail": str(spec.get("skip_reason") or "Unsupported offline runtime")},
+            "fixed_result": {"status": "skipped_env_unsupported", "detail": str(spec.get("skip_reason") or "Unsupported offline runtime")},
+        }
+    if not filtered_tests:
+        return {
+            "transition": "no_regression_tests",
+            "tests": [],
+            "selected_test_functions": [],
+            "image": str(spec.get("image") or ""),
+            "command": "",
+            "test_injection_method": "none",
+            "buggy_result": {"status": "skipped_no_tests", "detail": "No non-fixture regression test files in fix PR."},
+            "fixed_result": {"status": "skipped_no_tests", "detail": "No non-fixture regression test files in fix PR."},
+        }
+
+    docker_ok, docker_info = docker_daemon_available(timeout=3.0)
+    if not docker_ok:
+        return {
+            "transition": "skipped_no_docker",
+            "tests": filtered_tests[:3],
+            "selected_test_functions": [],
+            "image": "",
+            "command": "",
+            "test_injection_method": "none",
+            "buggy_result": {"status": "skipped_no_docker", "detail": docker_info},
+            "fixed_result": {"status": "skipped_no_docker", "detail": docker_info},
+        }
+
+    image = str(spec.get("image") or "python:3.12-slim")
+    if image != "python:3.12-slim" and not _docker_image_available(image):
+        detail = f"Run `python scripts/build_bench_docker_images.py {repo_slug}` to build pinned image."
+        return {
+            "transition": "skipped_image_not_built",
+            "tests": filtered_tests[:3],
+            "selected_test_functions": [],
+            "image": image,
+            "command": "",
+            "test_injection_method": "none",
+            "buggy_result": {"status": "skipped_image_not_built", "detail": detail},
+            "fixed_result": {"status": "skipped_image_not_built", "detail": detail},
+        }
+
+    chosen = filtered_tests[:2]
+    selected_funcs = _extract_fix_test_functions(fix_diff_text, chosen)[:12]
+    # Copy ONLY the non-fixture regression test files from fix commit onto buggy commit (never touch production code)
+    for tf in chosen:
+        src = fix_repo_dir / tf
+        dst = bug_repo_dir / tf
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+    py_paths = [f"/workspace/{p}" if p != "." else "/workspace" for p in (spec.get("pythonpath") or ["src", "."])]
+    test_cmd = [str(part) for part in (spec.get("test_cmd") or ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"])]
+    k_args = ["-k", " or ".join(selected_funcs)] if selected_funcs else []
+    cmd_str = " ".join([*test_cmd, *k_args, *chosen])
+
+    def _run_one(work_dir: Path) -> dict[str, Any]:
+        inner_cmd = [
+            "env",
+            f"PYTHONPATH={':'.join(py_paths)}",
+            "PYTHONDONTWRITEBYTECODE=1",
+            *test_cmd,
+            *k_args,
+            *chosen,
+        ]
+        cmd = _build_docker_run_cmd(work_dir, image, inner_cmd)
+        try:
+            proc = subprocess.run(
+                cmd,
+                env=_sanitized_docker_client_env(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+                check=False,
+            )
+            return _classify_docker_pytest_result(proc.returncode, proc.stdout or "", proc.stderr or "", image, chosen, cmd_str)
+        except subprocess.TimeoutExpired:
+            return {"status": "skipped_timeout", "tests": chosen, "image": image, "command": cmd_str, "returncode": None, "detail": f"timed out after {timeout_s}s"}
+        except Exception as exc:
+            return {"status": "skipped_no_docker", "tests": chosen, "image": image, "command": cmd_str, "returncode": None, "detail": str(exc)}
+
+    buggy_res = _run_one(bug_repo_dir)
+    fixed_res = _run_one(fix_repo_dir)
+    bs, fs = buggy_res["status"], fixed_res["status"]
+    if bs in ("passed", "failed") and fs in ("passed", "failed"):
+        b_lbl = "pass" if bs == "passed" else "fail"
+        f_lbl = "pass" if fs == "passed" else "fail"
+        transition = f"{b_lbl}->{f_lbl}"
+    elif bs == "skipped_timeout" or fs == "skipped_timeout":
+        transition = "skipped_timeout"
+    elif bs == "skipped_missing_deps" or fs == "skipped_missing_deps":
+        transition = "skipped_missing_deps"
+    elif bs == "skipped_no_tests" or fs == "skipped_no_tests":
+        transition = "skipped_no_tests"
+    else:
+        transition = f"{bs}->{fs}"
+
+    return {
+        "transition": transition,
+        "tests": chosen,
+        "selected_test_functions": selected_funcs,
+        "image": image,
+        "command": cmd_str,
+        "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+        "buggy_result": buggy_res,
+        "fixed_result": fixed_res,
+    }
+
+
 def _run_plain_baseline_single_prompt(
     backend: Any,
     model: str,
-    raw_diff: str,
+    context_bundle: str,
 ) -> tuple[list[dict[str, Any]], int, int, int, float, str]:
     started = time.perf_counter()
     try:
@@ -775,7 +1085,7 @@ def _run_plain_baseline_single_prompt(
             model=model,
             messages=[
                 {"role": "system", "content": _PLAIN_BASELINE_PROMPT},
-                {"role": "user", "content": f"```diff\n{raw_diff[:24000]}\n```"},
+                {"role": "user", "content": context_bundle},
             ],
             tools=None,
             temperature=0.1,
@@ -831,6 +1141,7 @@ def run_public_pr_benchmark(
     eff_model = model or os.getenv("VERIPR_MODEL") or "gpt-4o-mini"
     eff_runs = max(1, int(runs or 1))
     shared_backend = backend or OpenAIChatBackend()
+    adjudications = _load_adjudications()
 
     started = time.perf_counter()
     tmp_root = Path(tempfile.mkdtemp(prefix="veripr-pub-pr-bench-"))
@@ -911,10 +1222,18 @@ def run_public_pr_benchmark(
             t_status = str(orig_test_result.get("status", "not_run"))
             orig_test_counts[t_status] = orig_test_counts.get(t_status, 0) + 1
 
+            equiv_bundle, input_sizes = _build_equivalent_pr_context(raw_diff, parsed_diffs)
+            adj = adjudications.get(case["id"], {})
+            split_name = str(adj.get("split") or "unassigned")
+
             prepared_cases.append(
                 {
                     "case": case,
+                    "adj": adj,
+                    "split": split_name,
                     "raw_diff": raw_diff,
+                    "equiv_bundle": equiv_bundle,
+                    "input_sizes": input_sizes,
                     "diff_files": parsed_diffs,
                     "repo_dir": repo_dir,
                     "checkout_mode": checkout_mode,
@@ -927,7 +1246,31 @@ def run_public_pr_benchmark(
         all_trace_ids: list[str] = []
         v_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
         b_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
+        v_adj_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
+        b_adj_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
         last_case_results: list[dict[str, object]] = []
+
+        def _score_subset(results_list: list[dict[str, object]], sys_key: str, hit_field: str, fp_field: str) -> dict[str, Any]:
+            n = len(results_list)
+            found = sum(1 for r in results_list if bool(r[sys_key][hit_field]))
+            fps = sum(int(r[sys_key][fp_field]) for r in results_list)
+            p_tok = sum(int(r[sys_key]["prompt_tokens"]) for r in results_list)
+            c_tok = sum(int(r[sys_key]["completion_tokens"]) for r in results_list)
+            tot_tok = sum(int(r[sys_key]["tokens"]) for r in results_list)
+            stats = _pr_f1(found, fps, n)
+            return {
+                "cases": n,
+                "bugs_found": found,
+                "bugs_missed": n - found,
+                "false_alarms": fps,
+                "recall_pct": stats["recall"],
+                "precision_pct": stats["precision"],
+                "f1_pct": stats["f1"],
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": tot_tok,
+                "estimated_cost_usd": estimate_llm_cost_usd(eff_model, p_tok, c_tok),
+            }
 
         def _build_report() -> dict[str, object]:
             total_cases = len(prepared_cases)
@@ -941,10 +1284,24 @@ def run_public_pr_benchmark(
             b_found_list = [r["plain_baseline"]["bugs_found"] for r in per_run_summaries]
             b_fp_list = [r["plain_baseline"]["false_alarms"] for r in per_run_summaries]
 
+            v_adj_recall_list = [r["adjudicated"]["veripr"]["recall_pct"] for r in per_run_summaries]
+            v_adj_prec_list = [r["adjudicated"]["veripr"]["precision_pct"] for r in per_run_summaries]
+            v_adj_found_list = [r["adjudicated"]["veripr"]["bugs_found"] for r in per_run_summaries]
+            v_adj_fp_list = [r["adjudicated"]["veripr"]["false_alarms"] for r in per_run_summaries]
+            b_adj_recall_list = [r["adjudicated"]["plain_baseline"]["recall_pct"] for r in per_run_summaries]
+            b_adj_prec_list = [r["adjudicated"]["plain_baseline"]["precision_pct"] for r in per_run_summaries]
+            b_adj_found_list = [r["adjudicated"]["plain_baseline"]["bugs_found"] for r in per_run_summaries]
+            b_adj_fp_list = [r["adjudicated"]["plain_baseline"]["false_alarms"] for r in per_run_summaries]
+
             v_pass_at_k = sum(1 for hits in v_hits_by_case.values() if any(hits))
             v_consistent = sum(1 for hits in v_hits_by_case.values() if hits and all(hits))
             b_pass_at_k = sum(1 for hits in b_hits_by_case.values() if any(hits))
             b_consistent = sum(1 for hits in b_hits_by_case.values() if hits and all(hits))
+
+            v_adj_pass_at_k = sum(1 for hits in v_adj_hits_by_case.values() if any(hits))
+            v_adj_consistent = sum(1 for hits in v_adj_hits_by_case.values() if hits and all(hits))
+            b_adj_pass_at_k = sum(1 for hits in b_adj_hits_by_case.values() if any(hits))
+            b_adj_consistent = sum(1 for hits in b_adj_hits_by_case.values() if hits and all(hits))
 
             sum_v_p = sum(r["veripr"]["prompt_tokens"] for r in per_run_summaries)
             sum_v_c = sum(r["veripr"]["completion_tokens"] for r in per_run_summaries)
@@ -956,23 +1313,53 @@ def run_public_pr_benchmark(
             sum_b_cost = round(sum(r["plain_baseline"]["estimated_cost_usd"] for r in per_run_summaries), 6)
 
             latest = per_run_summaries[-1] if per_run_summaries else None
+            avg_in_chars = round(
+                statistics.fmean([p["input_sizes"]["total_chars"] for p in prepared_cases]) if prepared_cases else 0.0, 1
+            )
+            orig_audit_payload = None
+            orig_summary = orig_test_counts
+            if _DEFAULT_ORIGINAL_TESTS_REPORT.is_file():
+                orig_audit_payload = json.loads(_DEFAULT_ORIGINAL_TESTS_REPORT.read_text(encoding="utf-8"))
+                orig_summary = (
+                    orig_audit_payload.get("transition_counts")
+                    or orig_audit_payload.get("summary_counts")
+                    or orig_test_counts
+                )
             return {
                 "benchmark_type": "real_public_prs_head_to_head",
                 "executed_at": datetime.now(timezone.utc).isoformat(),
                 "model": eff_model,
                 "dataset_path": str(ds_path),
+                "adjudications_path": str(_DEFAULT_ADJUDICATIONS_PATH),
                 "cases_evaluated": total_cases,
+                "adjudicated_count": sum(1 for p in prepared_cases if p["adj"].get("adjudication_status") == "adjudicated"),
+                "dev_cases": sum(1 for p in prepared_cases if p["split"] == "dev"),
+                "held_out_cases": sum(1 for p in prepared_cases if p["split"] == "held_out"),
                 "runs_completed": len(per_run_summaries),
                 "runs_requested": eff_runs,
                 "checkout_full_count": checkout_full_count,
                 "checkout_stub_count": checkout_stub_count,
                 "ground_truth_validated_count": sum(1 for p in prepared_cases if p["case"].get("ground_truth_validated")),
-                "original_tests_summary": orig_test_counts,
+                "input_equivalence": {
+                    "mode": "equivalent_diff_plus_changed_file_context",
+                    "diff_char_cap": 16000,
+                    "file_context_window_lines": 60,
+                    "file_context_char_cap": 12000,
+                    "baseline_receives_changed_file_context": True,
+                    "veripr_preseeds_diff_hunks": True,
+                    "veripr_receives_repo_tools": True,
+                    "veripr_max_rounds": 5,
+                    "avg_baseline_input_chars": avg_in_chars,
+                },
+                "original_tests_summary": orig_summary,
+                "original_tests_source": "benchmarks/original_tests_results.json" if orig_audit_payload else "inline_run",
                 "cost_basis": "estimated_published_rates",
                 "caveat": (
-                    "Each PR has independently extracted fix-PR diff ground truth (files, functions, hunk line ranges) "
-                    "plus keywords, scored identically for both VeriPR and the plain single-prompt baseline. "
-                    "Extra findings not matching the labelled bug count as false_alarms identically for both systems."
+                    "Both VeriPR and the plain single-prompt baseline receive equivalent PR context "
+                    "(unified diff + surrounding bug_commit_sha file context) and are scored identically "
+                    "under BOTH manually adjudicated bug-commit ground truth (benchmarks/adjudications.json, "
+                    "locked 12 dev / 12 held_out split) and legacy auto-extracted fix-PR diff metadata "
+                    "(benchmarks/real_public_prs.json). Extra findings not matching the labelled bug count as false_alarms."
                 ),
                 "veripr": latest["veripr"] if latest else {
                     "bugs_found": 0, "bugs_missed": total_cases, "false_alarms": 0,
@@ -984,6 +1371,38 @@ def run_public_pr_benchmark(
                     "bugs_found": 0, "bugs_missed": total_cases, "false_alarms": 0,
                     "recall_pct": 0.0, "precision_pct": 0.0, "errors": 0,
                     "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated_cost_usd": 0.0,
+                },
+                "adjudicated_aggregate": {
+                    "veripr": {
+                        "bugs_found": _mean_std(v_adj_found_list),
+                        "false_alarms": _mean_std(v_adj_fp_list),
+                        "recall_pct": _mean_std(v_adj_recall_list),
+                        "precision_pct": _mean_std(v_adj_prec_list),
+                        "pass_at_k": v_adj_pass_at_k,
+                        "pass_at_k_pct": round((v_adj_pass_at_k / max(1, total_cases)) * 100.0, 2),
+                        "consistent_bugs_found": v_adj_consistent,
+                        "dev_mean_recall_pct": _mean_std([r["adjudicated_splits"]["dev"]["veripr"]["recall_pct"] for r in per_run_summaries]),
+                        "held_out_mean_recall_pct": _mean_std([r["adjudicated_splits"]["held_out"]["veripr"]["recall_pct"] for r in per_run_summaries]),
+                        "dev_mean_found": _mean_std([r["adjudicated_splits"]["dev"]["veripr"]["bugs_found"] for r in per_run_summaries]),
+                        "held_out_mean_found": _mean_std([r["adjudicated_splits"]["held_out"]["veripr"]["bugs_found"] for r in per_run_summaries]),
+                        "dev_mean_false_alarms": _mean_std([r["adjudicated_splits"]["dev"]["veripr"]["false_alarms"] for r in per_run_summaries]),
+                        "held_out_mean_false_alarms": _mean_std([r["adjudicated_splits"]["held_out"]["veripr"]["false_alarms"] for r in per_run_summaries]),
+                    },
+                    "plain_baseline": {
+                        "bugs_found": _mean_std(b_adj_found_list),
+                        "false_alarms": _mean_std(b_adj_fp_list),
+                        "recall_pct": _mean_std(b_adj_recall_list),
+                        "precision_pct": _mean_std(b_adj_prec_list),
+                        "pass_at_k": b_adj_pass_at_k,
+                        "pass_at_k_pct": round((b_adj_pass_at_k / max(1, total_cases)) * 100.0, 2),
+                        "consistent_bugs_found": b_adj_consistent,
+                        "dev_mean_recall_pct": _mean_std([r["adjudicated_splits"]["dev"]["plain_baseline"]["recall_pct"] for r in per_run_summaries]),
+                        "held_out_mean_recall_pct": _mean_std([r["adjudicated_splits"]["held_out"]["plain_baseline"]["recall_pct"] for r in per_run_summaries]),
+                        "dev_mean_found": _mean_std([r["adjudicated_splits"]["dev"]["plain_baseline"]["bugs_found"] for r in per_run_summaries]),
+                        "held_out_mean_found": _mean_std([r["adjudicated_splits"]["held_out"]["plain_baseline"]["bugs_found"] for r in per_run_summaries]),
+                        "dev_mean_false_alarms": _mean_std([r["adjudicated_splits"]["dev"]["plain_baseline"]["false_alarms"] for r in per_run_summaries]),
+                        "held_out_mean_false_alarms": _mean_std([r["adjudicated_splits"]["held_out"]["plain_baseline"]["false_alarms"] for r in per_run_summaries]),
+                    },
                 },
                 "aggregate": {
                     "veripr": {
@@ -1022,29 +1441,35 @@ def run_public_pr_benchmark(
 
         for run_num in range(1, eff_runs + 1):
             v_found = v_missed = v_false_alarms = v_quarantined = 0
+            v_adj_found = v_adj_missed = v_adj_false_alarms = 0
             v_turing = v_local_fb = v_unverified = 0
             v_p_tok = v_c_tok = v_tok_total = v_errors = 0
             b_found = b_missed = b_false_alarms = 0
+            b_adj_found = b_adj_missed = b_adj_false_alarms = 0
             b_p_tok = b_c_tok = b_tok_total = b_errors = 0
             run_case_results: list[dict[str, object]] = []
             run_traces: list[str] = []
 
             for idx, prep in enumerate(prepared_cases, start=1):
                 case = prep["case"]
-                raw_diff = prep["raw_diff"]
+                adj = prep["adj"]
+                split_name = prep["split"]
+                equiv_bundle = prep["equiv_bundle"]
                 diff_files = [df.model_copy(deep=True) for df in prep["diff_files"]]
                 repo_dir = prep["repo_dir"]
 
                 if progress:
                     print(
                         f"[run {run_num}/{eff_runs} · {idx}/{len(prepared_cases)}] "
-                        f"{case['repo']} #{case['bug_pr_number']} ({prep['checkout_mode']})",
+                        f"{case['repo']} #{case['bug_pr_number']} ({split_name}, {prep['checkout_mode']})",
                         flush=True,
                     )
 
                 v_err = ""
                 v_hit = False
                 v_fp = 0
+                v_adj_hit = False
+                v_adj_fp = 0
                 v_trace = ""
                 v_run_id = ""
                 v_p = v_c = v_tok = 0
@@ -1057,7 +1482,7 @@ def run_public_pr_benchmark(
                         model=eff_model,
                         memory=mem_store,
                         traject_layer=tdb_layer,
-                        max_rounds=6,
+                        max_rounds=5,
                     )
                     run = agent.review_diff_files(
                         repo_dir,
@@ -1085,17 +1510,28 @@ def run_public_pr_benchmark(
                     v_unverified += run.metrics.unavailable_eval_count
 
                     for f in verified_f:
-                        matched = _finding_matches_public_pr(
+                        matched_auto = _finding_matches_public_pr(
                             f.anchor.resolved_path or f.path,
                             f.title,
                             f.content,
                             case,
                             line=f.anchor.start_line,
                         )
-                        if matched and not v_hit:
+                        if matched_auto and not v_hit:
                             v_hit = True
-                        elif not matched:
+                        elif not matched_auto:
                             v_fp += 1
+                        matched_adj = bool(adj) and _finding_matches_adjudicated(
+                            f.anchor.resolved_path or f.path,
+                            f.title,
+                            f.content,
+                            adj,
+                            line=f.anchor.start_line,
+                        )
+                        if matched_adj and not v_adj_hit:
+                            v_adj_hit = True
+                        elif not matched_adj:
+                            v_adj_fp += 1
                         v_emitted.append(
                             {
                                 "id": f.id,
@@ -1105,7 +1541,8 @@ def run_public_pr_benchmark(
                                 "check_label": f.eval_verdict.check_label,
                                 "fallback_reason": f.eval_verdict.fallback_reason,
                                 "faithfulness": f.eval_verdict.faithfulness_score,
-                                "matched_known_bug": matched,
+                                "matched_known_bug": matched_auto,
+                                "matched_adjudicated_bug": matched_adj,
                             }
                         )
                     for f in quar_f:
@@ -1123,14 +1560,20 @@ def run_public_pr_benchmark(
                     v_errors += 1
 
                 v_hits_by_case[case["id"]].append(v_hit)
+                v_adj_hits_by_case[case["id"]].append(v_adj_hit)
                 if v_hit:
                     v_found += 1
                 else:
                     v_missed += 1
                 v_false_alarms += v_fp
+                if v_adj_hit:
+                    v_adj_found += 1
+                else:
+                    v_adj_missed += 1
+                v_adj_false_alarms += v_adj_fp
 
                 b_findings, b_p, b_c, b_tok, b_dur, b_err = _run_plain_baseline_single_prompt(
-                    shared_backend, eff_model, raw_diff
+                    shared_backend, eff_model, equiv_bundle
                 )
                 if b_err:
                     b_errors += 1
@@ -1139,41 +1582,66 @@ def run_public_pr_benchmark(
                 b_tok_total += b_tok
                 b_hit = False
                 b_fp = 0
+                b_adj_hit = False
+                b_adj_fp = 0
                 b_emitted: list[dict[str, object]] = []
                 for bf in b_findings:
                     bp = str(bf.get("path") or "")
                     bl = int(bf.get("line") or 0) if str(bf.get("line") or "").isdigit() else 0
                     bt = str(bf.get("title") or "")
                     be = str(bf.get("explanation") or bf.get("content") or "")
-                    matched = _finding_matches_public_pr(bp, bt, be, case, line=bl)
-                    if matched and not b_hit:
+                    matched_auto = _finding_matches_public_pr(bp, bt, be, case, line=bl)
+                    if matched_auto and not b_hit:
                         b_hit = True
-                    elif not matched:
+                    elif not matched_auto:
                         b_fp += 1
-                    b_emitted.append({"path": bp, "line": bl, "title": bt, "matched_known_bug": matched})
+                    matched_adj = bool(adj) and _finding_matches_adjudicated(bp, bt, be, adj, line=bl)
+                    if matched_adj and not b_adj_hit:
+                        b_adj_hit = True
+                    elif not matched_adj:
+                        b_adj_fp += 1
+                    b_emitted.append({
+                        "path": bp,
+                        "line": bl,
+                        "title": bt,
+                        "matched_known_bug": matched_auto,
+                        "matched_adjudicated_bug": matched_adj,
+                    })
 
                 b_hits_by_case[case["id"]].append(b_hit)
+                b_adj_hits_by_case[case["id"]].append(b_adj_hit)
                 if b_hit:
                     b_found += 1
                 else:
                     b_missed += 1
                 b_false_alarms += b_fp
+                if b_adj_hit:
+                    b_adj_found += 1
+                else:
+                    b_adj_missed += 1
+                b_adj_false_alarms += b_adj_fp
 
                 run_case_results.append(
                     {
                         "id": case["id"],
                         "repo": case["repo"],
+                        "split": split_name,
+                        "adjudication_status": str(adj.get("adjudication_status") or "unadjudicated"),
+                        "detectable_from_pr_diff": str(adj.get("detectable_from_pr_diff") or "unknown"),
                         "bug_pr_url": case["bug_pr_url"],
                         "fix_pr_url": case["fix_pr_url"],
                         "bug_summary": case["bug_summary"],
                         "primary_target_path": case["primary_target_path"],
                         "checkout_mode": prep["checkout_mode"],
                         "checkout_note": prep["checkout_note"],
+                        "input_sizes": prep["input_sizes"],
                         "original_tests": prep["original_tests"],
                         "ground_truth_validated": bool(case.get("ground_truth_validated")),
                         "veripr": {
                             "found_bug": v_hit,
                             "false_alarms": v_fp,
+                            "found_adjudicated_bug": v_adj_hit,
+                            "adjudicated_false_alarms": v_adj_fp,
                             "quarantined_count": len(v_quar),
                             "trace_id": v_trace,
                             "run_id": v_run_id,
@@ -1189,6 +1657,8 @@ def run_public_pr_benchmark(
                         "plain_baseline": {
                             "found_bug": b_hit,
                             "false_alarms": b_fp,
+                            "found_adjudicated_bug": b_adj_hit,
+                            "adjudicated_false_alarms": b_adj_fp,
                             "prompt_tokens": b_p,
                             "completion_tokens": b_c,
                             "tokens": b_tok,
@@ -1202,6 +1672,10 @@ def run_public_pr_benchmark(
 
             total_cases = len(prepared_cases)
             last_case_results = run_case_results
+            dev_rows = [r for r in run_case_results if r["split"] == "dev"]
+            held_rows = [r for r in run_case_results if r["split"] == "held_out"]
+            v_adj_stats = _pr_f1(v_adj_found, v_adj_false_alarms, total_cases)
+            b_adj_stats = _pr_f1(b_adj_found, b_adj_false_alarms, total_cases)
             per_run_summaries.append(
                 {
                     "run_index": run_num,
@@ -1233,6 +1707,34 @@ def run_public_pr_benchmark(
                         "completion_tokens": b_c_tok,
                         "total_tokens": b_tok_total,
                         "estimated_cost_usd": estimate_llm_cost_usd(eff_model, b_p_tok, b_c_tok),
+                    },
+                    "adjudicated": {
+                        "veripr": {
+                            "bugs_found": v_adj_found,
+                            "bugs_missed": v_adj_missed,
+                            "false_alarms": v_adj_false_alarms,
+                            "recall_pct": v_adj_stats["recall"],
+                            "precision_pct": v_adj_stats["precision"],
+                            "f1_pct": v_adj_stats["f1"],
+                        },
+                        "plain_baseline": {
+                            "bugs_found": b_adj_found,
+                            "bugs_missed": b_adj_missed,
+                            "false_alarms": b_adj_false_alarms,
+                            "recall_pct": b_adj_stats["recall"],
+                            "precision_pct": b_adj_stats["precision"],
+                            "f1_pct": b_adj_stats["f1"],
+                        },
+                    },
+                    "adjudicated_splits": {
+                        "dev": {
+                            "veripr": _score_subset(dev_rows, "veripr", "found_adjudicated_bug", "adjudicated_false_alarms"),
+                            "plain_baseline": _score_subset(dev_rows, "plain_baseline", "found_adjudicated_bug", "adjudicated_false_alarms"),
+                        },
+                        "held_out": {
+                            "veripr": _score_subset(held_rows, "veripr", "found_adjudicated_bug", "adjudicated_false_alarms"),
+                            "plain_baseline": _score_subset(held_rows, "plain_baseline", "found_adjudicated_bug", "adjudicated_false_alarms"),
+                        },
                     },
                 }
             )

@@ -87,7 +87,7 @@
       "base_image": "python:3.12-slim",
       "pythonpath": ["."],
       "pip_packages": ["pytest==8.3.5", "typing-extensions==4.13.2"],
-      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts="],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
       "runnable_offline": true
     },
     "marshmallow-code/marshmallow": {
@@ -95,7 +95,7 @@
       "base_image": "python:3.12-slim",
       "pythonpath": ["src", "."],
       "pip_packages": ["pytest==8.3.5"],
-      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts="],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
       "runnable_offline": true
     },
     "DataDog/integrations-core": {
