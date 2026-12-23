@@ -38,7 +38,9 @@ This document records VeriPR's live **Future AGI `traceAI` + `turing` evals** ev
 
 \* *Estimated from published per-1M token rates (`gemini-3.5-flash-lite`: `$0.10` input / `$0.40` output).*
 
-- **Original repository tests in `--network=none` Docker (`python:3.12-slim`):** `skipped_missing_deps: 17`, `skipped_no_tests: 6`, `failed: 1` (third-party dependencies are not installed in the minimal base container).
+- **Original repository tests in pinned `--network=none` per-project Docker images** ([`benchmarks/original_tests_results.json`](../benchmarks/original_tests_results.json), fixture dirs excluded, `-p no:cacheprovider`): **`passed: 3`** (`pallets/werkzeug #1540`, `pallets/click #3126`, `python-attrs/attrs #1401`), **`failed: 1`** (`pallets/werkzeug #660`), `skipped_missing_deps: 4`, `skipped_timeout: 1`, `skipped_no_tests: 4` (including `psf/black #5627` after fixture exclusion), `skipped_env_unsupported: 10`, `skipped_image_not_built: 1`.
+- **Manual adjudication ledger:** [`benchmarks/adjudications.json`](../benchmarks/adjudications.json) tracks manually adjudicated false negatives separately from auto-extracted fix-PR diff metadata in [`benchmarks/real_public_prs.json`](../benchmarks/real_public_prs.json).
+- **Latest `veripr doctor --probe` snapshot:** `llm.ok = true` (`gemini-3.5-flash-lite`), `future_agi_eval.rate_limited = true`, `check_label = "local fallback"`, `fallback_reason = "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback"`.
 - **Honest engineering conclusion:**
   1. Crash reliability improved permanently from **`2` crashes → `0` crashes** across 48 consecutive full-commit repo reviews (`24/24` checkouts, `48/48` traces recorded).
   2. Under the strengthened strict fix-diff scorer, **VeriPR emitted `7×` fewer false alarms per run** (`0.5` vs `3.5`) at **`4.8×` more tokens / `5.1×` estimated cost**.

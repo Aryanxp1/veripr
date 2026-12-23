@@ -1,5 +1,7 @@
 # VeriPR — 2–3 Minute Judge Demo Script
 
+> **Recorded Walkthrough Video:** [`docs/demo-video.mp4`](demo-video.mp4) (`2:15`, 1280×720 H.264)
+
 A tight, verifiable walkthrough showing every security boundary, Future AGI trace/eval gate, fail-closed Docker sandbox check, and honest real-world benchmark.
 
 ## Pre-flight (10 seconds before presenting)

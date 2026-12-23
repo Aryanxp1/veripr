@@ -24,6 +24,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ## Demo
 
+- **2m15s walkthrough video:** [`docs/demo-video.mp4`](docs/demo-video.mp4) (1280×720 H.264, generated from live captures)
 - **2–3 minute judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
 - **Local Studio:** run `veripr serve` and open `http://127.0.0.1:8787/studio` (`/benchmark` for live evaluations, `/observatory` for TrajectDB).
 - **Cloud Blueprint:** deploy [`render.yaml`](render.yaml) on Render (`VERIPR_PUBLIC_DEPLOY=1`: auth required by default, `/api/docs` disabled, host mutations & sandbox execution disabled with HTTP `403`).
@@ -40,7 +41,7 @@ veripr review --repo . --mode auto   # or: veripr serve
 
 ## Security & Fail-Closed Guarantees
 
-1. **Authenticated, User-Scoped API (`veripr/security.py`):** Supports multi-user `VERIPR_API_KEYS` (JSON or `user:tok,...`), `VERIPR_ACCESS_TOKEN`, signed HttpOnly `veripr_session` cookies (`/api/auth/login`, `/api/auth/logout`, `/api/auth/me`), SQLite `owner_id` isolation across runs/feedback/exports/compare (zero cross-user IDOR), and sliding-window `429` rate limits (`auth`, `expensive`, `mutation`, `read`). Public deploys fail closed by default.
+1. **Authenticated, User-Scoped API & Multi-Tenant TrajectDB Isolation (`veripr/security.py`, `veripr/server.py`):** Supports multi-user `VERIPR_API_KEYS` (JSON or `user:tok,...`), `VERIPR_ACCESS_TOKEN`, signed HttpOnly `veripr_session` cookies (`/api/auth/login`, `/api/auth/logout`, `/api/auth/me`), SQLite `owner_id` isolation across runs/feedback/exports/compare (zero cross-user IDOR), and sliding-window `429` rate limits (`auth`, `expensive`, `mutation`, `read`). Global TrajectDB endpoints (`POST /api/trajectdb/sync`, `POST /api/trajectdb/query`, `POST /api/trajectdb/start`, `/api/v1/*`) are **admin-only** on public and multi-tenant deployments until owner-scoped trace access is enforced; `sync_all_runs` also enforces `owner_id` filtering (`tests/test_trajectdb_multitenant.py`).
 2. **Docker-Only Secret-Free Sandbox (`veripr/sandbox.py`):** Executes tests strictly inside `--rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=128 --memory=512m --cpus=1` against a secret-free staged copy (stripping `.git`, `.env`, `*.pem`, keys) with stripped client env. Marks patches **`unverified`** when Docker is unavailable — never executes on the host.
 3. **Fail-Closed Patch Application (`veripr/github_bridge.py`):** `apply_approved_patch` refuses any patch unless `status == "verified"`, `human_decision == "approved"`, single-target validation passes, AND `sandbox_verification` satisfies `sandbox_mode == "docker"`, `ran == True`, `ok == True`, `verification_status == "verified"`. Failed sandbox checks **cannot** be overridden. Non-failed unverified/partial patches allow an explicit audited override only locally (`--override-unverified --override-reason "<≥12 chars>"`, forbidden on public deploys).
 
@@ -75,7 +76,7 @@ Evaluated across **24 real merged public GitHub PRs** checked out at their **exa
 | **VeriPR Full Agent (Strengthened · `afb03fe`)** | **24 / 24 full** | **`0.0 ± 0.0` (`0.0%`)** | `0 / 24` | **`0.5 ± 0.71`** | **`0.0`** | 591,406 (`574,652` in / `16,754` out) | **`$0.0642`** |
 | **Plain Single-Prompt Baseline (`afb03fe`)** | Raw diff | **`0.0 ± 0.0` (`0.0%`)** | `0 / 24` | **`3.5 ± 0.71`** | `0.0` | 123,096 (`121,970` in / `1,126` out) | **`$0.0126`** |
 
-\* *Published per-1M rates (`gemini-3.5-flash-lite`: `$0.10` input / `$0.40` output). Original repo tests in `--network=none` `python:3.12-slim` Docker: `skipped_missing_deps: 17`, `skipped_no_tests: 6`, `failed: 1`.*
+\* *Published per-1M rates (`gemini-3.5-flash-lite`: `$0.10` input / `$0.40` output). Ground truth distinguishes auto-extracted fix-PR metadata ([`benchmarks/real_public_prs.json`](benchmarks/real_public_prs.json), `24/24` validated) from manual adjudications ([`benchmarks/adjudications.json`](benchmarks/adjudications.json), `5` adjudicated false negatives). Original repo tests in pinned `--network=none` per-project Docker images with fixture directories excluded ([`benchmarks/original_tests_results.json`](benchmarks/original_tests_results.json)): **`passed: 3`** (`werkzeug #1540`, `click #3126`, `attrs #1401`), **`failed: 1`** (`werkzeug #660`), `skipped_missing_deps: 4`, `skipped_timeout: 1`, `skipped_no_tests: 4`, `skipped_env_unsupported: 10`, `skipped_image_not_built: 1`.*
 
 **Honest takeaway & progression ([full study](docs/future-agi-trace-study.md)):**
 - Before our Future AGI trace-driven fixes (`e462f31`), VeriPR suffered **`2` crashes** (`DataDog #21294` `ValidationError`, `Hardonian/Foundry #18` Gemini `400 thought_signature`). After general fixes (`3a5145a`), crash errors dropped permanently to **`0`** across all 48 reviews in the 2×24 full-checkout run (`48/48` traces).
