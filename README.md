@@ -67,21 +67,21 @@ veripr review --repo . --mode auto   # or: veripr serve
 
 ---
 
-## Real 24 Public PR Benchmark (Strengthened: Full Checkouts · Validated Fix Diffs · 2× Repeated Runs)
+## Real 24 Public PR Benchmark (Equivalent Inputs · 24/24 Adjudicated · 2× Repeated Runs)
 
-Evaluated across **24 real merged public GitHub PRs** checked out at their **exact `bug_commit_sha`** (`24/24 full_commit`), scored identically for both systems against **independently extracted fix-PR diffs** (`24/24 ground_truth_validated` — source files, functions, hunk line ranges + keywords) on `gemini-3.5-flash-lite` ([`benchmarks/real_public_prs.json`](benchmarks/real_public_prs.json), [`benchmarks/public_pr_results.json`](benchmarks/public_pr_results.json)):
+Evaluated across **24 real merged public GitHub PRs** checked out at their **exact `bug_commit_sha`** (`24/24 full_commit`), where **both** VeriPR and the Plain Single-Prompt Baseline receive **equivalent PR context** (unified diff + `±60`-line surrounding `bug_commit_sha` file context, avg `18,699` chars) on `gemini-3.5-flash-lite` ([`benchmarks/real_public_prs.json`](benchmarks/real_public_prs.json), [`benchmarks/adjudications.json`](benchmarks/adjudications.json), [`benchmarks/public_pr_results.json`](benchmarks/public_pr_results.json); prior `afb03fe` report archived in [`benchmarks/public_pr_results_archive_afb03fe.json`](benchmarks/public_pr_results_archive_afb03fe.json)):
 
-| System (`gemini-3.5-flash-lite`) | Checkouts | Bugs Found (mean ± std) | `pass@2` | False Alarms / run | Crash Errors | Total Tokens (2 runs) | Est. Cost (USD)* |
-|---|---|---|---:|---:|---:|---:|---:|
-| **VeriPR Full Agent (Strengthened · `afb03fe`)** | **24 / 24 full** | **`0.0 ± 0.0` (`0.0%`)** | `0 / 24` | **`0.5 ± 0.71`** | **`0.0`** | 591,406 (`574,652` in / `16,754` out) | **`$0.0642`** |
-| **Plain Single-Prompt Baseline (`afb03fe`)** | Raw diff | **`0.0 ± 0.0` (`0.0%`)** | `0 / 24` | **`3.5 ± 0.71`** | `0.0` | 123,096 (`121,970` in / `1,126` out) | **`$0.0126`** |
+| System (`gemini-3.5-flash-lite`, 2×24 runs) | Adjudicated (All 24) | Dev (12) / Held-Out (12) | `pass@2` (Adj.) | Precision (Adj.) | False Alarms / run | Auto Fix-Diff (All 24) | Total Tokens | Est. Cost (USD)* |
+|---|---|---|---:|---:|---:|---|---:|---:|
+| **VeriPR Full Agent (`9bc2eb9`)** | **`4.5 ± 2.12` (`18.75%`)** | **`29.16%` / `8.34%`** | **`8 / 24`** (`33.3%`) | **`72.85%`** | **`1.5 ± 0.71`** | `3.0 ± 1.41` (`12.5%`) | 817,599 (`793k` in / `24k` out) | **`$0.0891`** |
+| **Plain Baseline (Equivalent Inputs)** | **`2.0 ± 0.0` (`8.33%`)** | **`16.67%` / `0.0%`** | **`2 / 24`** (`8.3%`) | **`50.0%`** | **`2.0 ± 0.0`** | `0.5 ± 0.71` (`2.08%`) | 310,355 (`309k` in / `1.4k` out) | **`$0.0314`** |
 
-\* *Published per-1M rates (`gemini-3.5-flash-lite`: `$0.10` input / `$0.40` output). Ground truth distinguishes auto-extracted fix-PR metadata ([`benchmarks/real_public_prs.json`](benchmarks/real_public_prs.json), `24/24` validated) from manual adjudications ([`benchmarks/adjudications.json`](benchmarks/adjudications.json), `5` adjudicated false negatives). Original repo tests in pinned `--network=none` per-project Docker images with fixture directories excluded ([`benchmarks/original_tests_results.json`](benchmarks/original_tests_results.json)): **`passed: 3`** (`werkzeug #1540`, `click #3126`, `attrs #1401`), **`failed: 1`** (`werkzeug #660`), `skipped_missing_deps: 4`, `skipped_timeout: 1`, `skipped_no_tests: 4`, `skipped_env_unsupported: 10`, `skipped_image_not_built: 1`.*
+\* *Published per-1M rates (`gemini-3.5-flash-lite`: `$0.10` input / `$0.40` output). Zero crash errors across all `48/48` reviews (`48/48` traces). All `26` evals in this run transparently reported `check_label = "local fallback"` due to Future AGI Turing daily quota `HTTP 429` (`reset_at: 2026-12-23T13:43:46.585613+00:00`); live `turing_flash` evidence (`6/6` E2E + `4` earlier benchmark evals) is documented in [`docs/future-agi-trace-study.md`](docs/future-agi-trace-study.md).*
 
-**Honest takeaway & progression ([full study](docs/future-agi-trace-study.md)):**
-- Before our Future AGI trace-driven fixes (`e462f31`), VeriPR suffered **`2` crashes** (`DataDog #21294` `ValidationError`, `Hardonian/Foundry #18` Gemini `400 thought_signature`). After general fixes (`3a5145a`), crash errors dropped permanently to **`0`** across all 48 reviews in the 2×24 full-checkout run (`48/48` traces).
-- Under the strict un-tuned fix-diff scorer, **VeriPR emitted `7×` fewer false alarms per run** (`0.5` vs `3.5`) at **`4.8×` more tokens / `5.1×` estimated cost**.
-- Both systems scored `0/24` strictly (`marshmallow #1309` was actually detected by both on line `1033`, while the later fix PR drifted 23 lines to `1056-1062`; `Hardonian/Foundry #18` was caught & anchored by VeriPR then dropped by local `contradiction_detection` during Turing `429`; `dateutil #30` surfaced a real combined-citation parsing defect).
+**Honest takeaways ([full study & limitations](docs/future-agi-trace-study.md)):**
+- **2.25× mean recall & 4× `pass@2` over equivalent-input baseline:** On manually adjudicated ground truth (all 24 PRs inspected against both bug & fix diffs, locked 12 `dev` / 12 `held_out` split), VeriPR beat Plain Baseline on both `dev` (`29.16%` vs `16.67%`) and untouched `held_out` (`8.34%` vs `0.0%`, catching `sympy #30882` and `celery #10769` in Run 2), with `+22.85` pts precision (`72.85%` vs `50.0%`) and `25%` fewer false alarms (`1.5` vs `2.0`).
+- **Token tradeoff reported honestly:** Relative token overhead vs. Plain Baseline dropped from **`4.80×` (`afb03fe`) → `2.63×`** once Baseline received equivalent file context, while VeriPR's **absolute** tokens rose `+38.2%` (`591k → 817k`) because pre-seeded diff hunks in Round 1's `user` message were re-sent across subsequent rounds.
+- **Original Docker tests ([`benchmarks/original_tests_results.json`](benchmarks/original_tests_results.json), overlaid live in `BenchmarkPage`):** Last live `--network=none` audit reported **`passed: 3`** (`werkzeug #1540`, `click #3126`, `attrs #1401`), **`failed: 1`** (`werkzeug #660`), `skipped_missing_deps: 4`, `skipped_timeout: 1`, `skipped_no_tests: 4`, `skipped_env_unsupported: 10`, `skipped_image_not_built: 1`. Paired buggy-vs-fixed execution (`scripts/run_original_tests_audit.py`) is implemented and awaiting Docker Desktop startup to regenerate live `fail->pass` transitions.
 
 ### Studio & Trace Screenshots
 
@@ -95,8 +95,12 @@ Evaluated across **24 real merged public GitHub PRs** checked out at their **exa
 # Full suite: API security, IDOR, rate limits, fail-closed patch apply, live Docker & live TrajectDB
 VERIPR_REQUIRE_LIVE_TRAJECTDB=1 pytest tests -v -rs
 
-# Reproduce strengthened 24-PR full-checkout benchmark
-veripr eval --public-prs --checkout-repos --run-original-tests --runs 2 --save-report
+# Reproduce paired buggy-vs-fixed offline Docker test audit (requires Docker Desktop)
+python scripts/build_bench_docker_images.py
+python scripts/run_original_tests_audit.py
+
+# Reproduce equivalent-input 24-PR full-checkout benchmark
+veripr eval --public-prs --checkout-repos --runs 2 --save-report
 ```
 
 ## Documentation
