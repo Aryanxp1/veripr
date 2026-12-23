@@ -26,15 +26,22 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 - **2m15s walkthrough video:** [`docs/demo-video.mp4`](docs/demo-video.mp4) (1280×720 H.264, generated from live captures)
 - **2–3 minute judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
-- **Local Studio:** run `veripr serve` and open `http://127.0.0.1:8787/studio` (`/benchmark` for live evaluations, `/observatory` for TrajectDB).
+- **Local Studio:** double-click `start.bat` (Windows), run `./start.sh` (macOS/Linux), or run `python start.py` to auto-open `http://127.0.0.1:8787/studio` (`/benchmark` for live evaluations, `/observatory` for TrajectDB).
 - **Cloud Blueprint:** deploy [`render.yaml`](render.yaml) on Render (`VERIPR_PUBLIC_DEPLOY=1`: auth required by default, `/api/docs` disabled, host mutations & sandbox execution disabled with HTTP `403`).
 
-## Quick Start (3 Commands)
+## Quick Start
+
+**Fastest way to open Studio (auto-opens browser, no `PYTHONPATH` needed):**
+
+- **Windows:** double-click `start.bat` (or run `start.bat` in CMD / `.\start.bat` in PowerShell)
+- **macOS / Linux:** `./start.sh` (or `python3 start.py`)
+
+**CLI setup (3 commands):**
 
 ```bash
 git clone https://github.com/Aryanxp1/veripr.git && cd veripr && python -m venv .venv && pip install -e ".[dev]"
 veripr config set --preset gemini VERIPR_API_KEY=<your_key> FI_API_KEY=<fi_key> FI_SECRET_KEY=<fi_secret>
-veripr review --repo . --mode auto   # or: veripr serve
+veripr review --repo . --mode auto   # or: python start.py / veripr serve --open
 ```
 
 ---

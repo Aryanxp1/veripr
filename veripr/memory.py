@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
@@ -12,24 +14,59 @@ from typing import Iterator
 from .models import ReviewRun
 
 
-def _default_db_path() -> Path:
+def _candidate_default_db_paths() -> list[Path]:
     custom = (os.getenv("VERIPR_DB_PATH") or "").strip()
     if custom:
-        path = Path(custom).expanduser()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return path
-    base = Path.home() / ".veripr"
-    base.mkdir(parents=True, exist_ok=True)
-    return base / "veripr.db"
+        return [Path(custom).expanduser()]
+    candidates = [
+        Path.home() / ".veripr" / "veripr.db",
+        Path.cwd() / ".veripr" / "veripr.db",
+        Path(tempfile.gettempdir()) / "veripr" / "veripr.db",
+    ]
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        key = str(path.resolve()) if path.is_absolute() else str(path)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(path)
+    return deduped
+
+
+def _default_db_path() -> Path:
+    path = _candidate_default_db_paths()[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 class VeriPRMemoryStore:
     """SQLite persistence for review runs and repo-specific human feedback memory."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        self.db_path = Path(db_path) if db_path else _default_db_path()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        explicit = db_path is not None or bool((os.getenv("VERIPR_DB_PATH") or "").strip())
+        if explicit:
+            candidates = [Path(db_path)] if db_path is not None else _candidate_default_db_paths()
+        else:
+            candidates = _candidate_default_db_paths()
+
+        last_err: Exception | None = None
+        for idx, candidate in enumerate(candidates):
+            try:
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                self.db_path = candidate
+                self._init_schema()
+                if idx > 0:
+                    print(
+                        f"VeriPR DB fallback active: using {self.db_path} (default location was not writable).",
+                        file=sys.stderr,
+                    )
+                return
+            except (PermissionError, OSError, sqlite3.OperationalError) as exc:
+                last_err = exc
+                if explicit:
+                    raise
+        assert last_err is not None
+        raise last_err
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)

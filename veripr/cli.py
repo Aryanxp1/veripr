@@ -3,7 +3,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sys
+import threading
+import time
+import urllib.request
+import webbrowser
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -527,13 +532,91 @@ def _cmd_post_github(args: argparse.Namespace) -> int:
     return 1
 
 
+def _probe_veripr_health(host: str, port: int, timeout: float = 0.6) -> bool:
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    url = f"http://{probe_host}:{port}/api/health"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8"))
+            return isinstance(data, dict)
+    except Exception:
+        return False
+
+
+def _is_port_free(host: str, port: int) -> bool:
+    bind_host = host or "127.0.0.1"
+    family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((bind_host, port))
+            return True
+        except OSError:
+            return False
+
+
+def _open_browser_when_ready(url: str, health_url: str, timeout_s: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(health_url, timeout=0.5) as resp:
+                if resp.status == 200:
+                    webbrowser.open(url)
+                    return
+        except Exception:
+            pass
+        time.sleep(0.25)
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from .server import create_app
 
+    host = str(args.host)
+    port = int(args.port)
+    should_open = bool(getattr(args, "open", False)) and not bool(getattr(args, "no_open", False))
+    browser_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    studio_url = f"http://{browser_host}:{port}/studio"
+    health_url = f"http://{browser_host}:{port}/api/health"
+
+    if _probe_veripr_health(browser_host, port):
+        print(f"VeriPR Studio is already running at {studio_url}")
+        if should_open:
+            webbrowser.open(studio_url)
+        return 0
+
+    if not _is_port_free(host, port):
+        selected: int | None = None
+        for candidate in range(port + 1, port + 21):
+            if _is_port_free(host, candidate):
+                selected = candidate
+                break
+        if selected is not None:
+            print(f"Port {port} is busy; switching to port {selected}.")
+            port = selected
+            studio_url = f"http://{browser_host}:{port}/studio"
+            health_url = f"http://{browser_host}:{port}/api/health"
+        else:
+            print(f"Port {port} (and {port + 1}-{port + 20}) are busy.", file=sys.stderr)
+            return 1
+
     app = create_app(db_path=args.db)
-    uvicorn.run(app, host=args.host, port=args.port)
+    print(f"VeriPR Studio:       {studio_url}")
+    print(f"TrajectDB Explorer:  http://{browser_host}:{port}/observatory")
+    print(f"Health Check:        {health_url}")
+    print("Press Ctrl+C to stop.")
+
+    if should_open:
+        threading.Thread(
+            target=_open_browser_when_ready,
+            args=(studio_url, health_url),
+            daemon=True,
+        ).start()
+
+    uvicorn.run(app, host=host, port=port)
     return 0
 
 
@@ -829,11 +912,15 @@ def main(argv: list[str] | None = None) -> int:
     p_srv = sub.add_parser("serve", help="Start VeriPR Web Portal & Studio")
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8787)
+    p_srv.add_argument("--open", action="store_true", help="Open VeriPR Studio in your default browser once ready")
+    p_srv.add_argument("--no-open", action="store_true", help="Do not open a browser window")
     p_srv.set_defaults(func=_cmd_serve)
 
     p_vw = sub.add_parser("viewer", help="Alias for serve")
     p_vw.add_argument("--host", default="127.0.0.1")
     p_vw.add_argument("--port", type=int, default=8787)
+    p_vw.add_argument("--open", action="store_true", help="Open VeriPR Studio in your default browser once ready")
+    p_vw.add_argument("--no-open", action="store_true", help="Do not open a browser window")
     p_vw.set_defaults(func=_cmd_serve)
 
     p_ev = sub.add_parser("eval", help="Run the 24-candidate gate suite, --e2e synthetic PRs, or --public-prs 20+ real OSS PR benchmark")

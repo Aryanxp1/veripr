@@ -243,7 +243,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     )
     app.add_middleware(_SSESafeGZipMiddleware, minimum_size=500)
     memory = VeriPRMemoryStore(db_path)
-    control_plane = ControlPlaneStore(db_path)
+    control_plane = ControlPlaneStore(memory.db_path)
     device_hub = DeviceConnectionHub()
     secret_store = EncryptedSecretStore()
     device_bridge = LocalDeviceBridge(memory, secret_store)
