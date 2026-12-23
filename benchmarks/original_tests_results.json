@@ -1,0 +1,273 @@
+{
+  "network_mode": "none",
+  "cases_total": 24,
+  "summary_counts": {
+    "skipped_image_not_built": 1,
+    "skipped_env_unsupported": 10,
+    "skipped_missing_deps": 4,
+    "skipped_no_tests": 4,
+    "failed": 1,
+    "passed": 3,
+    "skipped_timeout": 1
+  },
+  "results": [
+    {
+      "id": "pydantic__pydantic_pr2364_fix3819",
+      "repo": "pydantic/pydantic",
+      "commit": "82fb6ebfc9be",
+      "status": "skipped_image_not_built",
+      "tests": [
+        "tests/test_schema.py"
+      ],
+      "image": "veripr-bench-pydantic:py312",
+      "detail": "Run `python scripts/build_bench_docker_images.py pydantic/pydantic` to build pinned image."
+    },
+    {
+      "id": "DataDog__integrations-core_pr21294_fix24807",
+      "repo": "DataDog/integrations-core",
+      "commit": "ea18f7f54e10",
+      "status": "skipped_env_unsupported",
+      "tests": [
+        "clickhouse/tests/test_utils.py"
+      ],
+      "image": "",
+      "detail": "Requires full Datadog Agent runtime + datadog_checks_base monorepo harness"
+    },
+    {
+      "id": "vllm-project__vllm_pr47058_fix50137",
+      "repo": "vllm-project/vllm",
+      "commit": "1ab952293587",
+      "status": "skipped_env_unsupported",
+      "tests": [
+        "tests/kernels/moe/test_moe_weight_loading_padded.py"
+      ],
+      "image": "",
+      "detail": "Requires CUDA/PyTorch GPU runtime not available in CPU-only offline Docker"
+    },
+    {
+      "id": "Hardonian__Foundry_pr18_fix20",
+      "repo": "Hardonian/Foundry",
+      "commit": "333e1503110f",
+      "status": "skipped_env_unsupported",
+      "tests": [],
+      "image": "",
+      "detail": "Fix PR #20 contains no test files in diff"
+    },
+    {
+      "id": "vllm-project__vllm_pr51695_fix54573",
+      "repo": "vllm-project/vllm",
+      "commit": "88b2bff2c63d",
+      "status": "skipped_env_unsupported",
+      "tests": [
+        "tests/model_executor/layers/test_fused_shared_expert.py"
+      ],
+      "image": "",
+      "detail": "Requires CUDA/PyTorch GPU runtime not available in CPU-only offline Docker"
+    },
+    {
+      "id": "urllib3__urllib3_pr5095_fix5260",
+      "repo": "urllib3/urllib3",
+      "commit": "6284887af1df",
+      "status": "skipped_missing_deps",
+      "tests": [
+        "test/test_connectionpool.py",
+        "test/test_poolmanager.py"
+      ],
+      "image": "veripr-bench-urllib3:py312",
+      "detail": "ModuleNotFoundError: No module named 'urllib3._version'"
+    },
+    {
+      "id": "pallets__flask_pr2256_fix2737",
+      "repo": "pallets/flask",
+      "commit": "970a8009f184",
+      "status": "skipped_no_tests",
+      "tests": [],
+      "image": "veripr-bench-flask:py312",
+      "detail": "No non-fixture test files present at buggy commit."
+    },
+    {
+      "id": "pallets__werkzeug_pr892_fix1097",
+      "repo": "pallets/werkzeug",
+      "commit": "266db23f4a14",
+      "status": "skipped_no_tests",
+      "tests": [],
+      "image": "veripr-bench-werkzeug:py312",
+      "detail": "No non-fixture test files present at buggy commit."
+    },
+    {
+      "id": "pallets__werkzeug_pr660_fix667",
+      "repo": "pallets/werkzeug",
+      "commit": "32d47df2b9e9",
+      "status": "failed",
+      "tests": [
+        "tests/test_routing.py"
+      ],
+      "image": "veripr-bench-werkzeug:py312",
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_routing.py",
+      "detail": "Traceback (most recent call last):\n  File \"/usr/local/bin/pytest\", line 8, in <module>\n    sys.exit(console_main())\n             ^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/_pytest/config/__init__.py\", line 201, in console_main\n    code = main()\n           ^^^^^^\n  File \"/usr/loca"
+    },
+    {
+      "id": "pallets__werkzeug_pr1540_fix1542",
+      "repo": "pallets/werkzeug",
+      "commit": "bdc17e4cd10b",
+      "status": "passed",
+      "tests": [
+        "tests/test_debug.py"
+      ],
+      "image": "veripr-bench-werkzeug:py312",
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_debug.py",
+      "detail": "21 passed, 3 skipped, 1 warning in 0.61s"
+    },
+    {
+      "id": "pallets__click_pr3126_fix3504",
+      "repo": "pallets/click",
+      "commit": "19fd4d6e18bc",
+      "status": "passed",
+      "tests": [
+        "tests/test_shell_completion.py"
+      ],
+      "image": "veripr-bench-click:py312",
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_shell_completion.py",
+      "detail": "53 passed in 0.27s"
+    },
+    {
+      "id": "psf__black_pr5039_fix5667",
+      "repo": "psf/black",
+      "commit": "69973fd69509",
+      "status": "skipped_missing_deps",
+      "tests": [
+        "tests/test_blackd.py"
+      ],
+      "image": "veripr-bench-black:py312",
+      "detail": "1 error in 0.36s"
+    },
+    {
+      "id": "psf__black_pr5237_fix5650",
+      "repo": "psf/black",
+      "commit": "74371e2041a3",
+      "status": "skipped_missing_deps",
+      "tests": [
+        "tests/test_black.py"
+      ],
+      "image": "veripr-bench-black:py312",
+      "detail": "1 error in 0.46s"
+    },
+    {
+      "id": "psf__black_pr5627_fix5710",
+      "repo": "psf/black",
+      "commit": "b10cbe43b816",
+      "status": "skipped_no_tests",
+      "tests": [],
+      "image": "veripr-bench-black:py312",
+      "detail": "No non-fixture test files present at buggy commit."
+    },
+    {
+      "id": "scikit-learn__scikit-learn_pr31177_fix35736",
+      "repo": "scikit-learn/scikit-learn",
+      "commit": "0169f83950d5",
+      "status": "skipped_env_unsupported",
+      "tests": [],
+      "image": "",
+      "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+    },
+    {
+      "id": "scikit-learn__scikit-learn_pr34157_fix35489",
+      "repo": "scikit-learn/scikit-learn",
+      "commit": "b1710191efb7",
+      "status": "skipped_env_unsupported",
+      "tests": [
+        "sklearn/linear_model/_glm/tests/test_glm.py"
+      ],
+      "image": "",
+      "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+    },
+    {
+      "id": "scikit-learn__scikit-learn_pr28822_fix29330",
+      "repo": "scikit-learn/scikit-learn",
+      "commit": "51fca394aa52",
+      "status": "skipped_env_unsupported",
+      "tests": [],
+      "image": "",
+      "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+    },
+    {
+      "id": "sympy__sympy_pr30882_fix30986",
+      "repo": "sympy/sympy",
+      "commit": "ccf7f5732b14",
+      "status": "skipped_timeout",
+      "tests": [
+        "sympy/core/tests/test_exprtools.py",
+        "sympy/solvers/tests/test_solveset.py"
+      ],
+      "image": "veripr-bench-sympy:py312",
+      "detail": "timed out after 45s"
+    },
+    {
+      "id": "celery__celery_pr8903_fix10408",
+      "repo": "celery/celery",
+      "commit": "62a1a50fb71a",
+      "status": "skipped_env_unsupported",
+      "tests": [
+        "t/unit/tasks/test_canvas.py"
+      ],
+      "image": "",
+      "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+    },
+    {
+      "id": "celery__celery_pr7734_fix11106",
+      "repo": "celery/celery",
+      "commit": "876cc92590c3",
+      "status": "skipped_env_unsupported",
+      "tests": [
+        "t/unit/backends/test_dynamodb.py"
+      ],
+      "image": "",
+      "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+    },
+    {
+      "id": "celery__celery_pr10769_fix10818",
+      "repo": "celery/celery",
+      "commit": "c523c009bcd5",
+      "status": "skipped_env_unsupported",
+      "tests": [
+        "t/integration/test_beat.py",
+        "t/unit/app/test_beat.py",
+        "t/unit/app/test_schedules.py"
+      ],
+      "image": "",
+      "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+    },
+    {
+      "id": "marshmallow-code__marshmallow_pr1309_fix2277",
+      "repo": "marshmallow-code/marshmallow",
+      "commit": "cc64b91e6974",
+      "status": "skipped_no_tests",
+      "tests": [],
+      "image": "veripr-bench-marshmallow:py312",
+      "detail": "No non-fixture test files present at buggy commit."
+    },
+    {
+      "id": "python-attrs__attrs_pr1401_fix1417",
+      "repo": "python-attrs/attrs",
+      "commit": "e048efcb3954",
+      "status": "passed",
+      "tests": [
+        "tests/test_hooks.py"
+      ],
+      "image": "veripr-bench-attrs:py312",
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_hooks.py",
+      "detail": "  self, setting.name, getattr(defaults, setting.name)"
+    },
+    {
+      "id": "dateutil__dateutil_pr30_fix191",
+      "repo": "dateutil/dateutil",
+      "commit": "f6e33a028d38",
+      "status": "skipped_missing_deps",
+      "tests": [
+        "dateutil/test/test.py"
+      ],
+      "image": "veripr-bench-dateutil:py312",
+      "detail": "3 warnings, 1 error in 0.50s"
+    }
+  ]
+}

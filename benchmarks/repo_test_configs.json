@@ -1,0 +1,122 @@
+{
+  "_comment": "Pinned per-project offline Docker test configurations for benchmarks/real_public_prs.json. Images are built once with pinned packages; test execution ALWAYS runs with --network=none.",
+  "exclude_fixture_dirs": [
+    "data",
+    "fixtures",
+    "cases",
+    "testdata",
+    "samples",
+    "mocks",
+    "snapshots"
+  ],
+  "repos": {
+    "pallets/click": {
+      "image": "veripr-bench-click:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "pallets/werkzeug": {
+      "image": "veripr-bench-werkzeug:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5", "markupsafe==3.0.2", "requests==2.32.3"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "pallets/flask": {
+      "image": "veripr-bench-flask:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5", "markupsafe==3.0.2", "itsdangerous==2.2.0", "click==8.1.8"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "dateutil/dateutil": {
+      "image": "veripr-bench-dateutil:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["."],
+      "pip_packages": ["pytest==8.3.5", "six==1.17.0"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "python-attrs/attrs": {
+      "image": "veripr-bench-attrs:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5", "hypothesis==6.131.0"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "urllib3/urllib3": {
+      "image": "veripr-bench-urllib3:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5", "idna==3.10", "certifi==2025.1.31", "trustme==1.2.1", "tornado==6.4.2"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "psf/black": {
+      "image": "veripr-bench-black:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": [
+        "pytest==8.3.5",
+        "click==8.1.8",
+        "mypy-extensions==1.1.0",
+        "packaging==24.2",
+        "pathspec==0.12.1",
+        "platformdirs==4.3.7",
+        "pytokens==0.1.10"
+      ],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "sympy/sympy": {
+      "image": "veripr-bench-sympy:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["."],
+      "pip_packages": ["pytest==8.3.5", "mpmath==1.3.0", "hypothesis==6.131.0"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "pydantic/pydantic": {
+      "image": "veripr-bench-pydantic:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["."],
+      "pip_packages": ["pytest==8.3.5", "typing-extensions==4.13.2"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts="],
+      "runnable_offline": true
+    },
+    "marshmallow-code/marshmallow": {
+      "image": "veripr-bench-marshmallow:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts="],
+      "runnable_offline": true
+    },
+    "DataDog/integrations-core": {
+      "runnable_offline": false,
+      "skip_reason": "Requires full Datadog Agent runtime + datadog_checks_base monorepo harness"
+    },
+    "vllm-project/vllm": {
+      "runnable_offline": false,
+      "skip_reason": "Requires CUDA/PyTorch GPU runtime not available in CPU-only offline Docker"
+    },
+    "scikit-learn/scikit-learn": {
+      "runnable_offline": false,
+      "skip_reason": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+    },
+    "celery/celery": {
+      "runnable_offline": false,
+      "skip_reason": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+    },
+    "Hardonian/Foundry": {
+      "runnable_offline": false,
+      "skip_reason": "Fix PR #20 contains no test files in diff"
+    }
+  }
+}

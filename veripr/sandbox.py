@@ -71,12 +71,24 @@ def docker_daemon_available(timeout: float = 5.0) -> tuple[bool, str]:
         return False, f"{type(exc).__name__}: {exc}"
 
 
+_FIXTURE_DIR_NAMES = {"data", "fixtures", "cases", "testdata", "samples", "mocks", "snapshots"}
+
+
+def _is_fixture_path(rel_posix: str) -> bool:
+    parts = {seg.lower() for seg in rel_posix.replace("\\", "/").split("/")}
+    return bool(parts & _FIXTURE_DIR_NAMES)
+
+
 def _find_targeted_tests(staged_dir: Path, target_rel: str) -> list[str]:
     tests_dir = staged_dir / "tests"
     if not tests_dir.is_dir():
         return []
     stem = Path(target_rel).stem.lower()
-    all_tests = sorted(p.relative_to(staged_dir).as_posix() for p in tests_dir.rglob("test_*.py"))
+    all_tests = sorted(
+        rel
+        for p in tests_dir.rglob("test_*.py")
+        if not _is_fixture_path(rel := p.relative_to(staged_dir).as_posix())
+    )
     if not all_tests:
         return []
     matched = [t for t in all_tests if stem and stem != "__init__" and stem in Path(t).stem.lower()]

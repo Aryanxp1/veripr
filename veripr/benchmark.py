@@ -652,33 +652,92 @@ def _checkout_repo_at_commit(
         return False, f"{type(exc).__name__}: {exc}"
 
 
+_REPO_TEST_CONFIGS = Path(__file__).resolve().parent.parent / "benchmarks" / "repo_test_configs.json"
+
+
+def _load_repo_test_configs() -> dict[str, Any]:
+    if not _REPO_TEST_CONFIGS.is_file():
+        return {"exclude_fixture_dirs": ["data", "fixtures", "cases", "testdata", "samples", "mocks", "snapshots"], "repos": {}}
+    return json.loads(_REPO_TEST_CONFIGS.read_text(encoding="utf-8"))
+
+
+def _docker_image_available(image_tag: str, timeout: float = 5.0) -> bool:
+    try:
+        proc = subprocess.run(
+            ["docker", "image", "inspect", image_tag],
+            env=_sanitized_docker_client_env(),
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
 def _run_original_repo_tests_in_docker(
     repo_dir: Path,
     test_files: list[str],
     *,
-    timeout_s: int = 20,
+    repo_slug: str = "",
+    timeout_s: int = 35,
 ) -> dict[str, Any]:
-    """Attempt running existing repository test files inside --network=none Docker, honestly reporting skipped deps."""
-    existing = [tf for tf in test_files if tf.endswith(".py") and (repo_dir / tf).is_file()]
-    if not existing:
-        return {"status": "skipped_no_tests", "tests": [], "detail": "No matching test files present at buggy commit."}
+    """
+    Run existing repository test files inside offline (--network=none) Docker using pinned
+    per-project images and commands from benchmarks/repo_test_configs.json, excluding fixtures.
+    Reports passed, failed, and every skip reason honestly.
+    """
+    cfg = _load_repo_test_configs()
+    fixture_dirs = {str(d).lower() for d in cfg.get("exclude_fixture_dirs", [])}
+    repos_cfg = cfg.get("repos", {})
+    spec = repos_cfg.get(repo_slug, {}) if repo_slug else {}
+
+    filtered_tests = [
+        tf
+        for tf in test_files
+        if tf.endswith(".py")
+        and not (set(seg.lower() for seg in tf.replace("\\", "/").split("/")) & fixture_dirs)
+        and (repo_dir / tf).is_file()
+    ]
+    if spec and not spec.get("runnable_offline", True):
+        return {
+            "status": "skipped_env_unsupported",
+            "tests": filtered_tests[:3],
+            "image": "",
+            "detail": str(spec.get("skip_reason") or "Repo requires unsupported offline runtime"),
+        }
+    if not filtered_tests:
+        return {
+            "status": "skipped_no_tests",
+            "tests": [],
+            "image": str(spec.get("image") or ""),
+            "detail": "No non-fixture test files present at buggy commit.",
+        }
+
     docker_ok, docker_info = docker_daemon_available(timeout=3.0)
     if not docker_ok:
-        return {"status": "skipped_no_docker", "tests": existing[:3], "detail": docker_info}
-    chosen = existing[:2]
-    script = (
-        "import sys, unittest\n"
-        "sys.path.insert(0, '/workspace')\n"
-        "sys.path.insert(0, '/workspace/src')\n"
-        "loader = unittest.TestLoader()\n"
-        "suite = unittest.TestSuite()\n"
-        "for path in sys.argv[1:]:\n"
-        "    mod = path[:-3].replace('/', '.')\n"
-        "    suite.addTests(loader.loadTestsFromName(mod))\n"
-        "res = unittest.TextTestRunner(verbosity=1).run(suite)\n"
-        "raise SystemExit(0 if res.wasSuccessful() else 1)\n"
-    )
-    cmd = _build_docker_run_cmd(repo_dir, "python:3.12-slim", ["python", "-c", script, *chosen])
+        return {"status": "skipped_no_docker", "tests": filtered_tests[:3], "image": "", "detail": docker_info}
+
+    image = str(spec.get("image") or "python:3.12-slim")
+    if image != "python:3.12-slim" and not _docker_image_available(image):
+        return {
+            "status": "skipped_image_not_built",
+            "tests": filtered_tests[:3],
+            "image": image,
+            "detail": f"Run `python scripts/build_bench_docker_images.py {repo_slug}` to build pinned image.",
+        }
+
+    py_paths = [f"/workspace/{p}" if p != "." else "/workspace" for p in (spec.get("pythonpath") or ["src", "."])]
+    test_cmd = [str(part) for part in (spec.get("test_cmd") or ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"])]
+    chosen = filtered_tests[:2]
+    inner_cmd = [
+        "env",
+        f"PYTHONPATH={':'.join(py_paths)}",
+        "PYTHONDONTWRITEBYTECODE=1",
+        *test_cmd,
+        *chosen,
+    ]
+    cmd = _build_docker_run_cmd(repo_dir, image, inner_cmd)
     try:
         proc = subprocess.run(
             cmd,
@@ -691,15 +750,18 @@ def _run_original_repo_tests_in_docker(
             check=False,
         )
         out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        last_line = out.splitlines()[-1][:220] if out else ""
         if proc.returncode == 0:
-            return {"status": "passed", "tests": chosen, "detail": out[:240]}
+            return {"status": "passed", "tests": chosen, "image": image, "command": " ".join([*test_cmd, *chosen]), "detail": last_line}
+        if proc.returncode == 5:
+            return {"status": "skipped_no_tests", "tests": chosen, "image": image, "detail": "pytest collected 0 tests (exit 5)"}
         if "ModuleNotFoundError" in out or "ImportError" in out:
-            return {"status": "skipped_missing_deps", "tests": chosen, "detail": out.splitlines()[-1][:200] if out else "missing deps"}
-        return {"status": "failed", "tests": chosen, "detail": out[:240]}
+            return {"status": "skipped_missing_deps", "tests": chosen, "image": image, "detail": last_line}
+        return {"status": "failed", "tests": chosen, "image": image, "command": " ".join([*test_cmd, *chosen]), "detail": out[:300]}
     except subprocess.TimeoutExpired:
-        return {"status": "skipped_missing_deps", "tests": chosen, "detail": f"timed out after {timeout_s}s"}
+        return {"status": "skipped_timeout", "tests": chosen, "image": image, "detail": f"timed out after {timeout_s}s"}
     except Exception as exc:
-        return {"status": "skipped_no_docker", "tests": chosen, "detail": str(exc)}
+        return {"status": "skipped_no_docker", "tests": chosen, "image": image, "detail": str(exc)}
 
 
 def _run_plain_baseline_single_prompt(
@@ -844,6 +906,7 @@ def run_public_pr_benchmark(
                 orig_test_result = _run_original_repo_tests_in_docker(
                     repo_dir,
                     list(case.get("fix_test_files") or []),
+                    repo_slug=str(case["repo"]),
                 )
             t_status = str(orig_test_result.get("status", "not_run"))
             orig_test_counts[t_status] = orig_test_counts.get(t_status, 0) + 1
