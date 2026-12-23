@@ -1,5 +1,7 @@
+import { apiFetch } from './api';
+
 export async function loginWithToken(token: string): Promise<{ user_id: string; is_admin: boolean }> {
-  const res = await fetch('/api/auth/login', {
+  const res = await apiFetch('/api/auth/login', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -22,5 +24,5 @@ export async function loginWithToken(token: string): Promise<{ user_id: string; 
 }
 
 export async function logoutSession(): Promise<void> {
-  await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+  await apiFetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
 }

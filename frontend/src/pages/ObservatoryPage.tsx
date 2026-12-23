@@ -101,8 +101,10 @@ const SQL_PRESETS = [
   },
 ];
 
+import { apiFetch } from '../lib/api';
+
 async function apiReq<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await apiFetch(url, init);
   const text = await res.text();
   let parsed: unknown = {};
   try {

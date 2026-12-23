@@ -3,6 +3,8 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import TrajectoryExplorer from '../components/TrajectoryExplorer';
+import SetupWizardModal from '../components/SetupWizardModal';
+import { apiFetch, isTauriDesktop } from '../lib/api';
 import { loginWithToken, logoutSession } from '../lib/auth';
 import searchIcon from '../assets/icons/icon-search.svg';
 import '../styles/studio.css';
@@ -215,7 +217,7 @@ interface PreviewResponse {
 }
 
 async function apiJson<T>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await fetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...opts });
+  const res = await apiFetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...opts });
   const text = await res.text();
   let parsed: unknown = {};
   try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { detail: text }; }
@@ -299,6 +301,7 @@ export default function StudioPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [globalExplorerOpen, setGlobalExplorerOpen] = useState(false);
   const [rulesDrawerOpen, setRulesDrawerOpen] = useState(false);
+  const [setupWizardOpen, setSetupWizardOpen] = useState(false);
   const [rulesData, setRulesData] = useState<RulesPayload | null>(null);
   const [feedbackItems, setFeedbackItems] = useState<FeedbackItem[]>([]);
   const [quickDemoBusy, setQuickDemoBusy] = useState(false);
@@ -312,6 +315,9 @@ export default function StudioPage() {
         setHealth(h);
         if (h.cloud_restricted) {
           setRepoInput((prev) => (prev === '.' ? 'https://github.com/Aryanxp1/veripr' : prev));
+        }
+        if (isTauriDesktop() && !h.has_llm_key) {
+          setSetupWizardOpen(true);
         }
       })
       .catch(() => setHealth(null));
@@ -458,7 +464,7 @@ export default function StudioPage() {
     setStreamLogs([]);
     setLauncherStatus('Connecting to VeriPR verification stream…');
     try {
-      const res = await fetch('/api/review/stream', {
+      const res = await apiFetch('/api/review/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildReviewBody()),
@@ -958,6 +964,15 @@ export default function StudioPage() {
                 ? `${health.model} · ${health.has_future_agi_keys ? 'TraceAI Cloud' : 'OTel Local'} · ${health.trajectdb_reachable ? 'TrajectDB Live' : 'TrajectDB Offline'}`
                 : 'Connecting…'}
             </span>
+            {!health?.public_deploy && (
+              <button
+                type="button"
+                className="ocr-btn"
+                onClick={() => setSetupWizardOpen(true)}
+              >
+                Setup &amp; Pairing
+              </button>
+            )}
             <button
               type="button"
               className="ocr-btn"
@@ -1655,6 +1670,13 @@ export default function StudioPage() {
             ))}
           </section>
         )}
+        <SetupWizardModal
+          open={setupWizardOpen}
+          onClose={() => setSetupWizardOpen(false)}
+          onSaved={() => {
+            apiJson<HealthInfo>('/api/health').then(setHealth).catch(() => {});
+          }}
+        />
       </main>
       <Footer />
     </div>

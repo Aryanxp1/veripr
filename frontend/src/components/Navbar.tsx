@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useResponsive } from '../hooks/useResponsive';
 import BrandLogo from './BrandLogo';
 import socialIcon from '../assets/icons/icon-github.svg';
+import { apiFetch } from '../lib/api';
 
 const navTabs = [
   { path: '/features', label: 'Features' },
@@ -36,7 +37,7 @@ const Navbar: React.FC<NavbarProps> = ({ variant = 'emerald', standaloneObservat
   useEffect(() => {
     let active = true;
     const endpoint = standaloneObservatory ? '/health' : '/api/health';
-    fetch(endpoint)
+    apiFetch(endpoint)
       .then(r => (r.ok ? r.json() : null))
       .then(data => {
         if (active && data) setHealthOk(Boolean(data.ok || data.status === 'ok'));

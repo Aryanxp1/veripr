@@ -7,6 +7,7 @@ import silver from '../assets/icons/trophy-silver.svg';
 import bronze from '../assets/icons/trophy-bronze.svg';
 import veriprIcon from '../assets/images/icon-veripr-source.svg';
 import Footer from '../components/Footer';
+import { apiFetch } from '../lib/api';
 import {
   editions,
   latestEdition,
@@ -460,13 +461,13 @@ export default function BenchmarkPage() {
   const [publicPrReport, setPublicPrReport] = useState<PublicPRReport | null>(null);
 
   useEffect(() => {
-    fetch('/api/benchmark/e2e')
+    apiFetch('/api/benchmark/e2e')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setE2EReport(data as E2EBenchmarkReport);
       })
       .catch(() => {});
-    fetch('/api/benchmark/public-prs')
+    apiFetch('/api/benchmark/public-prs')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setPublicPrReport(data as PublicPRReport);
@@ -478,7 +479,7 @@ export default function BenchmarkPage() {
     setE2ERunning(true);
     setE2EErr('');
     try {
-      const res = await fetch('/api/benchmark/e2e/run', { method: 'POST' });
+      const res = await apiFetch('/api/benchmark/e2e/run', { method: 'POST' });
       const text = await res.text();
       const parsed = text ? JSON.parse(text) : {};
       if (!res.ok) throw new Error(parsed.detail || `HTTP ${res.status}`);
@@ -527,7 +528,7 @@ export default function BenchmarkPage() {
     setRunningLive(true);
     setLiveError('');
     try {
-      const res = await fetch('/api/benchmark');
+      const res = await apiFetch('/api/benchmark');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setLiveResult(data);
@@ -564,7 +565,7 @@ export default function BenchmarkPage() {
     setProbeBusy(true);
     setProbeErr('');
     try {
-      const res = await fetch('/api/gate/probe', {
+      const res = await apiFetch('/api/gate/probe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(p),

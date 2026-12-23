@@ -149,8 +149,10 @@ interface Props {
   onOpenRun?: (targetRunId: string) => void;
 }
 
+import { apiFetch } from '../lib/api';
+
 async function fetchJson<T>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const res = await apiFetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
   const text = await res.text();
   let parsed: unknown = {};
   try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { detail: text }; }
@@ -302,7 +304,7 @@ export default function TrajectoryExplorer({
     setBranchLogs([`Forking trajectory at Step ${targetStep} (model=${targetModel || 'inherit'}, rule=${targetRule || 'inherit'})…`]);
 
     try {
-      const res = await fetch(`/api/trajectories/${encodeURIComponent(runId)}/branch/stream`, {
+      const res = await apiFetch(`/api/trajectories/${encodeURIComponent(runId)}/branch/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

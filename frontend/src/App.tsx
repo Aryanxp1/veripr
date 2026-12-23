@@ -1,9 +1,10 @@
-import React, { Suspense, useEffect } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import ErrorBoundary from './components/ErrorBoundary';
 import LandingPage from './components/LandingPage';
 import FeaturesPage from './pages/FeaturesPage';
 import NotFoundPage from './pages/NotFoundPage';
+import { initApiConnection, isTauriDesktop } from './lib/api';
 
 const BenchmarkPage = React.lazy(() => import('./pages/BenchmarkPage'));
 const DocsPage = React.lazy(() => import('./pages/DocsPage'));
@@ -21,6 +22,21 @@ function ScrollToTop() {
 
 export default function App() {
   const isStandaloneObservatory = typeof window !== 'undefined' && window.location.port === '4318';
+  const [apiReady, setApiReady] = useState(() => !isTauriDesktop());
+
+  useEffect(() => {
+    if (!apiReady) {
+      initApiConnection().finally(() => setApiReady(true));
+    }
+  }, [apiReady]);
+
+  if (!apiReady) {
+    return (
+      <div style={{ minHeight: '100vh', background: '#000', color: '#86efac', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'sans-serif' }}>
+        Starting local VeriPR sidecar…
+      </div>
+    );
+  }
 
   return (
     <BrowserRouter>
