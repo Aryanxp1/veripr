@@ -18,16 +18,32 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev,trajectdb]"
-      - name: Run full test suite
-        run: pytest tests -v
-      - name: Run anti-hallucination eval benchmark (must keep 8/8 TP and leak 0/8 FP)
+      - name: Install SHA256-verified TrajectDB Linux binary (real server tests, zero skips)
+        run: |
+          mkdir -p "$HOME/.veripr/bin"
+          TDB_TGZ="$HOME/.veripr/bin/trajectdb-v1.12.0-linux-amd64.tar.gz"
+          TDB_URL="https://github.com/future-agi/trajectdb/releases/download/v1.12.0/trajectdb-v1.12.0-linux-amd64.tar.gz"
+          TDB_SHA256="e7ba1e628add53450616b94f78d1e763bd42b2c7a728671a87030e819aedda61"
+          curl -fsSL "$TDB_URL" -o "$TDB_TGZ"
+          echo "$TDB_SHA256  $TDB_TGZ" | sha256sum -c -
+          tar -xzf "$TDB_TGZ" -C "$HOME/.veripr/bin"
+          chmod +x "$HOME/.veripr/bin/trajectdb"
+          rm -f "$TDB_TGZ"
+          "$HOME/.veripr/bin/trajectdb" --version || true
+      - name: Run full test suite (binary-backed TrajectDB required, zero skips allowed)
+        env:
+          VERIPR_REQUIRE_LIVE_TRAJECTDB: "1"
+        run: pytest tests -v -rs
+      - name: Run 24-candidate verification gate ablation suite (must keep 12/12 TP and leak 0/12 FP)
         run: |
           python - <<'PY'
           from veripr.benchmark import run_benchmark
           res = run_benchmark()
-          assert res["veripr_true_positives_kept"] == 8, res
+          assert res["cases_count"] == 12, res
+          assert res["total_candidate_findings"] == 24, res
+          assert res["veripr_true_positives_kept"] == 12, res
           assert res["veripr_false_positives_leaked"] == 0, res
-          print(f"Benchmark OK: 8/8 TP, 0/8 FP ({res['duration_ms']}ms)")
+          print(f"Gate Suite OK: 12/12 TP, 0/12 FP ({res['duration_ms']}ms)")
           PY
 
   frontend-build:

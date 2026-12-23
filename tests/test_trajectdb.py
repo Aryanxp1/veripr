@@ -428,6 +428,8 @@ def test_live_trajectdb_server_otlp_sql_hitl_branch_and_demo(
 ) -> None:
     bin_path = trajectdb_binary_path()
     if bin_path is None:
+        if os.getenv("VERIPR_REQUIRE_LIVE_TRAJECTDB") == "1":
+            pytest.fail("VERIPR_REQUIRE_LIVE_TRAJECTDB=1 set, but trajectdb binary was not found on PATH or ~/.veripr/bin.")
         pytest.skip("trajectdb binary not installed locally")
 
     data_dir = tmp_path / "tdb_data"
