@@ -266,6 +266,7 @@ def test_benchmark_runner_and_cloud_fallback(monkeypatch) -> None:
             return _FakeResult(status="failed", score=0.0, error="timeout")
         return _FakeResult(status="completed", score=0.85, reason="local ok")
 
+    evaluation._reset_turing_rate_limit_cache()
     monkeypatch.setattr("fi.evals.evaluate", _fake_evaluate)
     score, passed, reason, used_engine = evaluation._run_fi_metric(
         "groundedness",

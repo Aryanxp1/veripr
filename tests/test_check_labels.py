@@ -181,3 +181,82 @@ def test_check_label_in_cli_sarif_and_html(capsys, tmp_path: Path) -> None:
     assert "check: turing" in html_out
     assert "check: local fallback" in html_out
     assert "check: unverified" in html_out
+
+
+def test_turing_429_rate_limit_parses_reset_at_and_caches_cooldown(monkeypatch) -> None:
+    evaluation._reset_turing_rate_limit_cache()
+    monkeypatch.setattr(evaluation, "_select_eval_engine", lambda: ("turing", "turing_flash", False))
+
+    cloud_calls = 0
+
+    class _FakeRes:
+        def __init__(self, status: str, score: float, reason: str, error: str | None = None):
+            self.status = status
+            self.score = score
+            self.passed = score >= 0.5
+            self.reason = reason
+            self.error = error
+
+    def _fake_fi_eval(eval_name=None, **kwargs):
+        nonlocal cloud_calls
+        if kwargs.get("engine") == "turing":
+            cloud_calls += 1
+            return _FakeRes(
+                "failed",
+                0.0,
+                "",
+                'Error in evaluation: 429, response: {"type":"rate_limit","reset_at":"2026-12-23T13:43:46.585613+00:00"}',
+            )
+        return _FakeRes("completed", 0.72, "local ok")
+
+    monkeypatch.setattr("fi.evals.evaluate", _fake_fi_eval)
+    try:
+        v1 = evaluation.evaluate_finding(
+            _sample_finding("f-rl-1"),
+            _sample_diff(),
+            "cur.execute(f'SELECT * FROM users WHERE id={user_id}')",
+            _sample_finding().anchor,
+            citation_valid=True,
+        )
+        first_count = cloud_calls
+        v2 = evaluation.evaluate_finding(
+            _sample_finding("f-rl-2"),
+            _sample_diff(),
+            "cur.execute(f'SELECT * FROM users WHERE id={user_id}')",
+            _sample_finding().anchor,
+            citation_valid=True,
+        )
+        assert v1.check_label == "local fallback"
+        assert v1.details["turing_rate_limited"] is True
+        assert "2026-12-23T13:43:46.585613+00:00" in v1.fallback_reason
+        assert v2.check_label == "local fallback"
+        assert cloud_calls == first_count
+    finally:
+        evaluation._reset_turing_rate_limit_cache()
+
+
+def test_eval_finding_emits_fi_eval_span_attributes(monkeypatch) -> None:
+    from veripr.telemetry import flush_telemetry, get_recorder
+
+    monkeypatch.setattr(evaluation, "_select_eval_engine", lambda: ("turing", "turing_flash", False))
+    monkeypatch.setattr(
+        evaluation,
+        "_run_fi_metric",
+        lambda eval_name, *, engine, model, augment, **kwargs: (0.91, True, "ok", "turing" if engine == "turing" else "local"),
+    )
+    evaluation.evaluate_finding(
+        _sample_finding("f-span-1"),
+        _sample_diff(),
+        "cur.execute(f'SELECT * FROM users WHERE id={user_id}')",
+        _sample_finding().anchor,
+        citation_valid=True,
+    )
+    flush_telemetry()
+    matching = [s for s in get_recorder()._spans if s.name == "eval.finding" and s.attributes.get("finding.id") == "f-span-1"]
+    assert matching
+    attrs = matching[-1].attributes
+    assert attrs["fi.eval.check_label"] == "turing"
+    assert attrs["fi.eval.turing_used"] is True
+    assert attrs["fi.eval.rate_limited"] is False
+    assert "fi.eval.faithfulness" in attrs
+    assert "fi.eval.groundedness" in attrs

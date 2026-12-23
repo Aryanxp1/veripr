@@ -120,7 +120,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             probe["llm"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         if info["future_agi_keys_set"]:
             try:
-                s, passed, _, eng = _run_fi_metric(
+                s, passed, fb_reason, eng = _run_fi_metric(
                     "groundedness",
                     engine="turing",
                     model="turing_flash",
@@ -129,7 +129,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                     output="SQL injection in f-string",
                     context="cur.execute(f'SELECT * FROM u WHERE id={uid}')",
                 )
-                probe["future_agi_eval"] = {"ok": eng == "turing", "engine": eng, "score": s, "passed": passed}
+                is_rl = eng != "turing" and ("rate limit" in fb_reason.lower() or "429" in fb_reason)
+                probe["future_agi_eval"] = {
+                    "ok": eng == "turing",
+                    "engine": eng,
+                    "check_label": "turing" if eng == "turing" else "local fallback",
+                    "rate_limited": is_rl,
+                    "fallback_reason": fb_reason if eng != "turing" else "",
+                    "score": s,
+                    "passed": passed,
+                }
             except Exception as exc:
                 probe["future_agi_eval"] = {"ok": False, "error": str(exc)}
         layer = VeriPRTrajectLayer(timeout=1.5)

@@ -5,6 +5,7 @@ import keyword
 import os
 import re
 import threading
+import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -17,7 +18,31 @@ _OMISSION_CLAIM_RE = re.compile(
     r"(?:missing|without(?:\s+any)?|lacks?|never\s+(?:sets?|passes?))\s+(?:a\s+)?`?([A-Za-z_][A-Za-z0-9_]{2,})`?",
     re.IGNORECASE,
 )
+_RESET_AT_RE = re.compile(r'"reset_at"\s*:\s*"([^"]+)"')
 _LOCAL_EVAL_LOCK = threading.Lock()
+_TURING_RL_LOCK = threading.Lock()
+_TURING_RL_UNTIL: float = 0.0
+_TURING_RL_REASON: str = ""
+_TURING_RL_COOLDOWN_S: float = 120.0
+
+
+def _reset_turing_rate_limit_cache() -> None:
+    global _TURING_RL_UNTIL, _TURING_RL_REASON
+    with _TURING_RL_LOCK:
+        _TURING_RL_UNTIL = 0.0
+        _TURING_RL_REASON = ""
+
+
+def _parse_turing_rate_limit_reason(raw: str) -> tuple[bool, str]:
+    text = raw or ""
+    low = text.lower()
+    is_rl = ("rate_limit" in low) or ("rate limited" in low) or ("429" in low)
+    if not is_rl:
+        return False, text
+    m = _RESET_AT_RE.search(text)
+    if m:
+        return True, f"Future AGI Turing rate limit reached (429, resets {m.group(1)}); evaluated with local fallback"
+    return True, "Future AGI Turing rate limit reached (429); evaluated with local fallback"
 _LANG_BUILTINS = (
     set(dir(builtins))
     | set(keyword.kwlist)
@@ -67,6 +92,12 @@ def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: b
                 return score, passed, f"{prefix}{fallback.reason or ''}".strip(), "local"
 
     def _exec() -> tuple[float, bool, str, str]:
+        global _TURING_RL_UNTIL, _TURING_RL_REASON
+        if engine == "turing":
+            with _TURING_RL_LOCK:
+                if time.monotonic() < _TURING_RL_UNTIL and _TURING_RL_REASON:
+                    return _run_local(_TURING_RL_REASON)
+
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             from fi.evals import evaluate
@@ -81,7 +112,12 @@ def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: b
                 res = evaluate(eval_name, **eval_kwargs, **kwargs)
             except Exception as exc:
                 if engine != "local":
-                    return _run_local(str(exc))
+                    is_rl, clean_note = _parse_turing_rate_limit_reason(str(exc))
+                    if is_rl:
+                        with _TURING_RL_LOCK:
+                            _TURING_RL_UNTIL = time.monotonic() + _TURING_RL_COOLDOWN_S
+                            _TURING_RL_REASON = clean_note
+                    return _run_local(clean_note)
                 raise
 
             res_err = getattr(res, "error", None)
@@ -96,7 +132,12 @@ def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: b
             )
             if failed_cloud:
                 err_note = str(res_err or res_reason or f"status={res_status}, score=None")
-                return _run_local(err_note)
+                is_rl, clean_note = _parse_turing_rate_limit_reason(err_note)
+                if is_rl:
+                    with _TURING_RL_LOCK:
+                        _TURING_RL_UNTIL = time.monotonic() + _TURING_RL_COOLDOWN_S
+                        _TURING_RL_REASON = clean_note
+                return _run_local(clean_note)
 
             score = float(res.score) if res.score is not None else 0.0
             passed = bool(res.passed) if res.passed is not None else score >= 0.5
@@ -315,11 +356,13 @@ def evaluate_finding(
                 f"(fi={fi_signal:.2f}, composite={composite_faith:.2f}, status={verification_status})"
             )
 
+        turing_rate_limited = ("rate limit" in fallback_reason.lower()) or ("429" in fallback_reason)
         details["symbol_overlap_ratio"] = round(symbol_ratio, 4)
         details["missing_backticked_symbols"] = missing_symbols
         details["verification_status"] = verification_status
         details["check_label"] = check_label
         details["turing_used"] = turing_used
+        details["turing_rate_limited"] = turing_rate_limited
         if fallback_reason:
             details["fallback_reason"] = fallback_reason
 
@@ -331,6 +374,12 @@ def evaluate_finding(
         span.set_attribute("eval.faithfulness", round(composite_faith, 4))
         span.set_attribute("eval.fi_raw_faithfulness", round(fi_faith, 4))
         span.set_attribute("eval.groundedness", round(fi_ground, 4))
+        span.set_attribute("fi.eval.check_label", check_label)
+        span.set_attribute("fi.eval.turing_used", turing_used)
+        span.set_attribute("fi.eval.rate_limited", turing_rate_limited)
+        span.set_attribute("fi.eval.fallback_reason", fallback_reason[:300])
+        span.set_attribute("fi.eval.faithfulness", round(composite_faith, 4))
+        span.set_attribute("fi.eval.groundedness", round(fi_ground, 4))
 
         grounded_score = round(
             max(
