@@ -1459,3 +1459,79 @@
   background: rgba(245, 158, 11, 0.1);
   color: #fcd34d;
 }
+
+/* Inverted Crimson-Magenta Theme for TrajectDB Left/Right Panel Layout */
+.vp-obs-theme .vp-sidebar-cta,
+.vp-obs-theme .vp-btn-emerald {
+  background: #ec4899;
+  border-color: #ec4899;
+  color: #ffffff;
+}
+.vp-obs-theme .vp-sidebar-cta:hover:not(:disabled),
+.vp-obs-theme .vp-btn-emerald:hover:not(:disabled) {
+  background: #f472b6;
+  border-color: #f472b6;
+  filter: none;
+}
+.vp-obs-theme .vp-nav-item.is-active {
+  background: rgba(236, 72, 153, 0.14);
+  border-color: rgba(236, 72, 153, 0.36);
+  color: #ffffff;
+}
+.vp-obs-theme .vp-health-dot.ok {
+  background: #ec4899;
+  box-shadow: 0 0 8px rgba(236, 72, 153, 0.65);
+}
+.vp-obs-theme .vp-input:focus {
+  border-color: #ec4899;
+  box-shadow: 0 0 0 2px rgba(236, 72, 153, 0.22);
+}
+.vp-obs-theme .vp-preset-pill:hover,
+.vp-obs-theme .vp-preset-pill.accent {
+  border-color: rgba(236, 72, 153, 0.45);
+  background: rgba(236, 72, 153, 0.12);
+  color: #f9a8d4;
+}
+.vp-obs-theme .vp-verdict-pill.clean {
+  background: rgba(236, 72, 153, 0.16);
+  color: #f472b6;
+}
+.vp-obs-theme .vp-connect-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+.vp-obs-theme .vp-connect-card {
+  background: #0d1117;
+  border: 1px solid #262c36;
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vp-obs-theme .vp-connect-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vp-obs-theme .vp-connect-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: #07090b;
+  border: 1px solid #21262d;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: #e5e7eb;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.vp-obs-theme .vp-two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 14px;
+  align-items: start;
+}
