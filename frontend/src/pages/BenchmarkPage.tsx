@@ -210,6 +210,17 @@ export default function BenchmarkPage() {
     }
   }
 
+  function handleDownloadLiveJson() {
+    if (!liveResult) return;
+    const blob = new Blob([JSON.stringify(liveResult, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'veripr-eval-report.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <>
       <main className="leaderboard">
@@ -273,9 +284,27 @@ export default function BenchmarkPage() {
           <section style={{ marginTop: 32, padding: 20, borderRadius: 8, border: '1px solid rgba(43,222,94,0.35)', background: 'rgba(43,222,94,0.05)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
               <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: '#fff' }}>Live `veripr eval` Execution Result</h2>
-              <span style={{ fontSize: 13, color: '#2BDE5E', fontFamily: 'monospace' }}>
-                True Positives: {liveResult.veripr_true_positives_kept} · Hallucinations Caught: {liveResult.veripr_hallucinations_caught} · Leaked: {liveResult.veripr_false_positives_leaked} (Naive FPR: {(liveResult.naive_false_positive_rate * 100).toFixed(0)}%)
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13, color: '#2BDE5E', fontFamily: 'monospace' }}>
+                  True Positives: {liveResult.veripr_true_positives_kept} · Hallucinations Caught: {liveResult.veripr_hallucinations_caught} · Leaked: {liveResult.veripr_false_positives_leaked} (Naive FPR: {(liveResult.naive_false_positive_rate * 100).toFixed(0)}%)
+                </span>
+                <button
+                  type="button"
+                  onClick={handleDownloadLiveJson}
+                  style={{
+                    height: 30,
+                    padding: '0 10px',
+                    borderRadius: 6,
+                    border: '1px solid rgba(255,255,255,0.2)',
+                    background: 'rgba(255,255,255,0.06)',
+                    color: '#fff',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Download JSON
+                </button>
+              </div>
             </div>
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', fontSize: 13, borderCollapse: 'collapse' }}>
@@ -305,6 +334,50 @@ export default function BenchmarkPage() {
             </div>
           </section>
         )}
+
+        <section
+          aria-label="Trace and Eval Driven Engineering Fixes"
+          style={{
+            marginTop: 36,
+            padding: 22,
+            borderRadius: 10,
+            border: '1px solid rgba(255,255,255,0.12)',
+            background: 'rgba(255,255,255,0.025)',
+          }}
+        >
+          <div style={{ fontSize: 11.5, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#2BDE5E', fontWeight: 600, marginBottom: 6 }}>
+            FUTURE AGI TRACEAI + TURING EVAL CASE STUDY
+          </div>
+          <h2 style={{ margin: '0 0 8px 0', fontSize: 20, fontWeight: 600, color: '#fff' }}>
+            3 Real Bugs Caught &amp; Fixed Using Traces + Evals
+          </h2>
+          <p style={{ margin: '0 0 18px 0', fontSize: 13.5, color: '#a1a1aa', lineHeight: 1.55 }}>
+            Every gate upgrade in VeriPR was driven directly by failures surfaced in Future AGI <code>traceAI</code> spans and <code>ai-evaluation</code> scores — raising precision from <strong>50.0%</strong> (naive) → <strong>72.7%</strong> (anchoring only) → <strong>100.0%</strong> (full 4-layer gate).
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 14 }}>
+            <div style={{ padding: 14, borderRadius: 8, background: '#090d11', border: '1px solid rgba(255,255,255,0.09)' }}>
+              <div style={{ fontSize: 12, color: '#fbbf24', fontWeight: 600, marginBottom: 6 }}>1. Anchored-but-False Omission Claims</div>
+              <p style={{ margin: 0, fontSize: 12.5, color: '#cbd5e1', lineHeight: 1.5 }}>
+                <strong>Eval signal:</strong> On <code>case-06</code>, anchoring alone passed a finding quoting <code>requests.post(..., timeout=10)</code> while claiming &ldquo;Missing timeout&rdquo; (3/8 traps leaked).<br />
+                <strong>Fix:</strong> Added Future AGI Turing Consistency + deterministic omission verification in <code>veripr/evaluation.py</code> → <strong>0/8 leaked</strong>.
+              </p>
+            </div>
+            <div style={{ padding: 14, borderRadius: 8, background: '#090d11', border: '1px solid rgba(255,255,255,0.09)' }}>
+              <div style={{ fontSize: 12, color: '#38bdf8', fontWeight: 600, marginBottom: 6 }}>2. Team Rule Filename Symbol Trap</div>
+              <p style={{ margin: 0, fontSize: 12.5, color: '#cbd5e1', lineHeight: 1.5 }}>
+                <strong>Trace signal:</strong> Counterfactual branch runs citing <code>`security_api.md`</code> in explanations were falsely quarantined as missing code symbols.<br />
+                <strong>Fix:</strong> Whitelisted matched rule filenames against the symbol-existence verifier → restored <strong>100% recall</strong> on security rule branches.
+              </p>
+            </div>
+            <div style={{ padding: 14, borderRadius: 8, background: '#090d11', border: '1px solid rgba(255,255,255,0.09)' }}>
+              <div style={{ fontSize: 12, color: '#2BDE5E', fontWeight: 600, marginBottom: 6 }}>3. Turing HTTP 429 Fail-Closed Recovery</div>
+              <p style={{ margin: 0, fontSize: 12.5, color: '#cbd5e1', lineHeight: 1.5 }}>
+                <strong>Eval signal:</strong> Under cloud judge rate limits, raw <code>evaluate()</code> returned <code>score=None</code>, which previously collapsed real findings to <code>0.0</code>.<br />
+                <strong>Fix:</strong> Added transparent engine telemetry + graceful local fallback so recall stays <strong>8/8</strong> under rate limits without faking scores.
+              </p>
+            </div>
+          </div>
+        </section>
 
         <div style={{ marginTop: 28, textAlign: 'center' }}>
           <Link to="/studio" style={{ color: '#2BDE5E', fontSize: 14, fontWeight: 500 }}>

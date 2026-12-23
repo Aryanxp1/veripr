@@ -235,3 +235,47 @@ class VeriPRMemoryStore:
             f"- [{r['decision']}] ({r['rule_matched']}) {r['title']}: {r['reason'] or 'no note'}"
             for r in rows
         ]
+
+    def list_feedback(
+        self,
+        repo_path: str | None = None,
+        *,
+        decision: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, object]]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if repo_path:
+            clauses.append("repo_path = ?")
+            params.append(repo_path)
+        if decision:
+            clauses.append("decision = ?")
+            params.append(decision)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 200)))
+        with self._session() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, repo_path, fingerprint, decision, rule_matched, title, reason, created_at
+                FROM repo_feedback
+                {where}
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "repo_path": row["repo_path"],
+                "repo_name": Path(row["repo_path"]).name or row["repo_path"],
+                "repo_id": self.repo_id_for_path(row["repo_path"]),
+                "fingerprint": row["fingerprint"],
+                "decision": row["decision"],
+                "rule_matched": row["rule_matched"],
+                "title": row["title"],
+                "reason": row["reason"],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]

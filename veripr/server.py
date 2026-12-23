@@ -22,7 +22,8 @@ from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_gith
 from .memory import VeriPRMemoryStore
 from .models import ReviewRun
 from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_same_origin_request
-from .reporting import build_compare_payload, render_export_html
+from .reporting import build_compare_payload, render_export_html, render_export_sarif
+from .rules import TeamRuleEngine
 from .sandbox import verify_patch_in_sandbox
 from .trajectory import (
     VeriPRTrajectLayer,
@@ -196,12 +197,39 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "ok": True,
             "has_llm_key": bool(os.getenv("VERIPR_API_KEY") or os.getenv("OPENAI_API_KEY")),
             "has_future_agi_keys": bool(os.getenv("FI_API_KEY") and os.getenv("FI_SECRET_KEY")),
+            "has_github_token": bool(os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")),
+            "cloud_restricted": _is_cloud_restricted(),
             "model": os.getenv("VERIPR_MODEL") or "gpt-4o-mini",
             "fallback_model": os.getenv("VERIPR_FALLBACK_MODEL") or "",
             "trajectdb_reachable": bool(tdb_status.get("reachable")),
             "trajectdb_url": tdb_status.get("url"),
             "trajectdb_sdk_installed": bool(tdb_status.get("sdk_installed")),
         }
+
+    @app.get("/api/rules")
+    def list_rules(repo_id: str | None = Query(default=None)) -> dict[str, object]:
+        target_repo: str | None = None
+        if repo_id:
+            repo_meta, _ = memory.list_repo_sessions(repo_id, limit=1)
+            if repo_meta is not None:
+                cand = Path(str(repo_meta["repo_path"]))
+                if cand.is_dir():
+                    target_repo = str(cand)
+        return TeamRuleEngine(target_repo).describe_rules()
+
+    @app.get("/api/memory/feedback")
+    def list_memory_feedback(
+        repo_id: str | None = Query(default=None),
+        decision: Literal["approved", "rejected", "applied"] | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, object]:
+        target_repo: str | None = None
+        if repo_id:
+            repo_meta, _ = memory.list_repo_sessions(repo_id, limit=1)
+            if repo_meta is not None:
+                target_repo = str(repo_meta["repo_path"])
+        items = memory.list_feedback(target_repo, decision=decision, limit=limit)
+        return {"count": len(items), "items": items}
 
     @app.get("/api/trajectdb/status")
     def trajectdb_status() -> dict[str, object]:
@@ -384,6 +412,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return HTMLResponse(
             content=render_export_html(run, _STATIC_DIR),
             headers={"Content-Disposition": f'attachment; filename="veripr-{safe_name}.html"'},
+        )
+
+    @app.get("/api/runs/{run_id}/export.sarif")
+    def export_run_sarif(run_id: str) -> JSONResponse:
+        run = memory.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", run_id)
+        return JSONResponse(
+            content=render_export_sarif(run),
+            media_type="application/sarif+json",
+            headers={"Content-Disposition": f'attachment; filename="veripr-{safe_name}.sarif"'},
         )
 
     @app.get("/api/runs/{run_id}")

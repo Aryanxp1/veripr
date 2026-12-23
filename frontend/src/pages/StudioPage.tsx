@@ -10,10 +10,38 @@ interface HealthInfo {
   ok: boolean;
   has_llm_key: boolean;
   has_future_agi_keys: boolean;
+  has_github_token?: boolean;
+  cloud_restricted?: boolean;
   model: string;
   fallback_model?: string;
   trajectdb_reachable?: boolean;
   trajectdb_url?: string;
+}
+
+interface RuleDocItem {
+  name: string;
+  content: string;
+  line_count: number;
+  is_default: boolean;
+}
+
+interface RulesPayload {
+  rules_dir: string;
+  is_repo_custom: boolean;
+  default_rule: string;
+  path_rule_map: Array<{ pattern: string; rule: string }>;
+  content_sniffer_triggers: string[];
+  rules: RuleDocItem[];
+}
+
+interface FeedbackItem {
+  id: number;
+  repo_name: string;
+  decision: string;
+  rule_matched: string;
+  title: string;
+  reason: string;
+  created_at: string;
 }
 
 interface RepoEntry {
@@ -244,13 +272,66 @@ export default function StudioPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [globalExplorerOpen, setGlobalExplorerOpen] = useState(false);
+  const [rulesDrawerOpen, setRulesDrawerOpen] = useState(false);
+  const [rulesData, setRulesData] = useState<RulesPayload | null>(null);
+  const [feedbackItems, setFeedbackItems] = useState<FeedbackItem[]>([]);
+  const [quickDemoBusy, setQuickDemoBusy] = useState(false);
 
   const tabParam = searchParams.get('tab');
   const activeTab = tabParam === 'analysis' ? 'analysis' : tabParam === 'trajectory' ? 'trajectory' : 'review';
 
   useEffect(() => {
-    apiJson<HealthInfo>('/api/health').then(setHealth).catch(() => setHealth(null));
+    apiJson<HealthInfo>('/api/health')
+      .then((h) => {
+        setHealth(h);
+        if (h.cloud_restricted) {
+          setRepoInput((prev) => (prev === '.' ? 'https://github.com/Aryanxp1/veripr' : prev));
+        }
+      })
+      .catch(() => setHealth(null));
   }, []);
+
+  useEffect(() => {
+    if (!rulesDrawerOpen) return;
+    const qs = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : '';
+    Promise.all([
+      apiJson<RulesPayload>(`/api/rules${qs}`).catch(() => null),
+      apiJson<{ items: FeedbackItem[] }>(`/api/memory/feedback${qs}`).catch(() => ({ items: [] })),
+    ]).then(([rData, fData]) => {
+      if (rData) setRulesData(rData);
+      setFeedbackItems(fData.items || []);
+    });
+  }, [rulesDrawerOpen, repoId]);
+
+  async function handleRunQuickDemo() {
+    setQuickDemoBusy(true);
+    setErrorMsg('');
+    try {
+      const res = await apiJson<{
+        base_run?: { run_id?: string };
+        branch_run?: { run_id?: string };
+        diff?: { branch?: { run_id?: string } };
+      }>('/api/trajectories/counterfactual-demo', {
+        method: 'POST',
+        body: JSON.stringify({ rule_preset: 'security_api.md' }),
+      });
+      const targetRunId = res.branch_run?.run_id || res.diff?.branch?.run_id || res.base_run?.run_id;
+      const repoList = await apiJson<RepoEntry[]>('/api/repos');
+      setRepos(repoList);
+      if (targetRunId) {
+        const match = repoList.find((r) => r.latest_run_id === targetRunId) || repoList[0];
+        if (match) {
+          navigate(`/studio/r/${encodeURIComponent(match.repo_id)}/${encodeURIComponent(targetRunId)}?tab=trajectory`);
+          return;
+        }
+      }
+      await loadRouteData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Counterfactual demo failed');
+    } finally {
+      setQuickDemoBusy(false);
+    }
+  }
 
   const loadRouteData = useCallback(async () => {
     setLoading(true);
@@ -785,6 +866,13 @@ export default function StudioPage() {
                 ? `${health.model} · ${health.has_future_agi_keys ? 'TraceAI Cloud' : 'OTel Local'} · ${health.trajectdb_reachable ? 'TrajectDB Live' : 'TrajectDB Offline'}`
                 : 'Connecting…'}
             </span>
+            <button
+              type="button"
+              className="ocr-btn"
+              onClick={() => setRulesDrawerOpen((v) => !v)}
+            >
+              {rulesDrawerOpen ? 'Hide Rules & Memory' : 'Rules & Memory'}
+            </button>
             {!repoId && (
               <button
                 type="button"
@@ -854,6 +942,26 @@ export default function StudioPage() {
                 <button type="button" className="ocr-btn" disabled={runningReview} onClick={handleDryRun}>
                   Preview Files (Dry-Run)
                 </button>
+                <button
+                  type="button"
+                  className="ocr-btn"
+                  disabled={runningReview || quickDemoBusy}
+                  onClick={() => {
+                    setRepoInput('https://github.com/Aryanxp1/veripr');
+                    setModeInput('scan');
+                    setPrRef('');
+                  }}
+                >
+                  Preset: GitHub VeriPR
+                </button>
+                <button
+                  type="button"
+                  className="ocr-btn"
+                  disabled={runningReview || quickDemoBusy}
+                  onClick={handleRunQuickDemo}
+                >
+                  {quickDemoBusy ? 'Running Demo…' : '1-Click Vulnerable PR Demo'}
+                </button>
               </div>
               <div style={{ fontSize: 12.5 }}>
                 {launcherStatus && <span style={{ color: '#3fb950' }}>{launcherStatus}</span>}
@@ -883,6 +991,74 @@ export default function StudioPage() {
                 </div>
               </div>
             )}
+          </section>
+        )}
+
+        {rulesDrawerOpen && (
+          <section className="ocr-summary-block" style={{ marginBottom: 20 }} aria-label="Team Rules and Repo Feedback Memory">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>
+                Active Team Rules ({rulesData?.is_repo_custom ? 'Repo Custom .veripr/' : 'Built-In Presets'}) &amp; Learned Memory
+              </h3>
+              <span className="ocr-mono" style={{ fontSize: 11.5 }}>
+                CLI scaffold: veripr init --repo .
+              </span>
+            </div>
+
+            {rulesData && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, marginBottom: 14 }}>
+                <div style={{ padding: 12, borderRadius: 6, background: '#090d11', border: '1px solid #21262d' }}>
+                  <div className="ocr-stat-label" style={{ marginBottom: 6 }}>Path Glob Routing ({rulesData.path_rule_map.length})</div>
+                  {rulesData.path_rule_map.map((m, idx) => (
+                    <div key={idx} style={{ fontSize: 12, marginBottom: 4, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <code style={{ color: '#c9d1d9' }}>{m.pattern}</code>
+                      <span className="ocr-badge verified">{m.rule}</span>
+                    </div>
+                  ))}
+                  <div style={{ fontSize: 11.5, color: '#8b949e', marginTop: 8 }}>
+                    Content sniffer auto-elevates to <code>security_api.md</code> on: {rulesData.content_sniffer_triggers.join(', ')}
+                  </div>
+                </div>
+
+                <div style={{ padding: 12, borderRadius: 6, background: '#090d11', border: '1px solid #21262d' }}>
+                  <div className="ocr-stat-label" style={{ marginBottom: 6 }}>Rule Documents ({rulesData.rules.length})</div>
+                  {rulesData.rules.map((rd) => (
+                    <details key={rd.name} style={{ marginBottom: 6 }}>
+                      <summary style={{ cursor: 'pointer', fontSize: 12.5, color: '#f0f6fc' }}>
+                        <code>{rd.name}</code> {rd.is_default ? <span className="ocr-badge">default</span> : null} · {rd.line_count} lines
+                      </summary>
+                      <pre style={{ marginTop: 6, padding: 8, background: '#000', borderRadius: 4, fontSize: 11.5, whiteSpace: 'pre-wrap', color: '#c9d1d9', maxHeight: 180, overflowY: 'auto' }}>
+                        {rd.content}
+                      </pre>
+                    </details>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div style={{ padding: 12, borderRadius: 6, background: '#090d11', border: '1px solid #21262d' }}>
+              <div className="ocr-stat-label" style={{ marginBottom: 6 }}>
+                Human-in-the-Loop Feedback Memory ({feedbackItems.length} recorded decision{feedbackItems.length === 1 ? '' : 's'})
+              </div>
+              {feedbackItems.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: '#8b949e' }}>
+                  No reviewer decisions recorded yet. Approving or rejecting any verified finding feeds repo-scoped memory and logs a HUMAN score in TrajectDB.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {feedbackItems.slice(0, 8).map((fb) => (
+                    <div key={fb.id} style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, borderBottom: '1px solid #161b22', paddingBottom: 4 }}>
+                      <span>
+                        <span className={`ocr-badge ${fb.decision === 'rejected' ? 'quarantined' : 'verified'}`}>{fb.decision}</span>{' '}
+                        <strong style={{ color: '#f0f6fc' }}>{fb.title}</strong>{' '}
+                        <span style={{ color: '#8b949e' }}>({fb.repo_name} · {fb.rule_matched})</span>
+                      </span>
+                      <span style={{ color: '#8b949e' }}>{fb.reason || 'no note'}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         )}
 
@@ -961,7 +1137,37 @@ export default function StudioPage() {
                 </thead>
                 <tbody>
                   {filteredRepos.length === 0 ? (
-                    <tr><td colSpan={5} style={{ textAlign: 'center', padding: 36, color: '#8b949e' }}>No review sessions yet. Paste a local directory, GitHub repo URL, or PR above to begin.</td></tr>
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: 36, color: '#8b949e' }}>
+                        <div style={{ marginBottom: 14, fontSize: 14, color: '#e6edf3', fontWeight: 500 }}>
+                          Ready for a live zero-hallucination review demo?
+                        </div>
+                        <div style={{ marginBottom: 18, fontSize: 12.5, color: '#8b949e' }}>
+                          Run the built-in counterfactual vulnerable PR demo (populates Studio + TrajectDB Observatory in seconds) or inspect any public GitHub repo/PR.
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="ocr-btn ocr-btn-primary"
+                            disabled={quickDemoBusy}
+                            onClick={handleRunQuickDemo}
+                          >
+                            {quickDemoBusy ? 'Running Counterfactual Demo…' : 'Run Live Vulnerable PR Demo ▶'}
+                          </button>
+                          <button
+                            type="button"
+                            className="ocr-btn"
+                            onClick={() => {
+                              setRepoInput('https://github.com/Aryanxp1/veripr');
+                              setModeInput('scan');
+                              setLauncherOpen(true);
+                            }}
+                          >
+                            Review Public GitHub Repo / PR
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
                   ) : filteredRepos.map((r) => (
                     <tr key={r.repo_id}>
                       <td>
@@ -1057,6 +1263,7 @@ export default function StudioPage() {
               <h1>Session {trunc(run.run_id, 16)}</h1>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <a className="ocr-btn" href={`/api/runs/${encodeURIComponent(run.run_id)}/export`} download>Export HTML</a>
+                <a className="ocr-btn" href={`/api/runs/${encodeURIComponent(run.run_id)}/export.sarif`} download>Export SARIF 2.1</a>
                 <button type="button" className="ocr-btn ocr-btn-primary" onClick={handlePostGithub}>Post to GitHub PR</button>
               </div>
             </div>

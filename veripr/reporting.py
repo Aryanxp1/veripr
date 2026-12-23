@@ -7,6 +7,108 @@ from typing import Literal
 from .memory import VeriPRMemoryStore
 from .models import Finding, ReviewRun
 
+_SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+_SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning", "low": "note"}
+
+
+def should_fail_ci(run: ReviewRun, fail_on: str | None) -> tuple[bool, list[Finding]]:
+    """Evaluate CI exit-code gate strictly against verified findings (never quarantined hallucinations)."""
+    if not fail_on:
+        return False, []
+    threshold = _SEVERITY_RANK.get(fail_on.strip().lower())
+    if threshold is None:
+        raise ValueError(f"Unsupported --fail-on severity: {fail_on!r}")
+    triggered = [
+        f
+        for f in run.findings
+        if f.status == "verified" and _SEVERITY_RANK.get(f.severity.lower(), 0) >= threshold
+    ]
+    return bool(triggered), triggered
+
+
+def render_export_sarif(run: ReviewRun) -> dict[str, object]:
+    """Export ONLY verified findings as OASIS SARIF 2.1.0 for GitHub Code Scanning & CI/CD."""
+    verified = [f for f in run.findings if f.status == "verified"]
+    rules_by_id: dict[str, dict[str, object]] = {}
+    results: list[dict[str, object]] = []
+
+    for f in verified:
+        rule_id = f"veripr/{f.category}/{f.rule_matched or 'default'}"
+        level = _SARIF_LEVEL.get(f.severity.lower(), "warning")
+        if rule_id not in rules_by_id:
+            rules_by_id[rule_id] = {
+                "id": rule_id,
+                "name": f"{f.category.title()}Rule",
+                "shortDescription": {"text": f"VeriPR grounded {f.category} rule ({f.rule_matched or 'default'})"},
+                "defaultConfiguration": {"level": level},
+                "properties": {"tags": ["veripr", f.category, "anti-hallucination"]},
+            }
+
+        loc_path = (f.anchor.resolved_path or f.path).replace("\\", "/").lstrip("/")
+        start_line = max(1, int(f.anchor.start_line or 1))
+        end_line = max(start_line, int(f.anchor.end_line or start_line))
+        msg_lines = [f"{f.title}: {f.content}"]
+        if f.citations:
+            msg_lines.append("Evidence: " + ", ".join(f"[[{c}]]" for c in f.citations))
+
+        results.append(
+            {
+                "ruleId": rule_id,
+                "level": level,
+                "message": {"text": "\n".join(msg_lines)},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": loc_path},
+                            "region": {
+                                "startLine": start_line,
+                                "endLine": end_line,
+                                "snippet": {"text": f.existing_code[:1000]} if f.existing_code else {},
+                            },
+                        }
+                    }
+                ],
+                "properties": {
+                    "finding_id": f.id,
+                    "severity": f.severity,
+                    "category": f.category,
+                    "rule_matched": f.rule_matched,
+                    "faithfulness_score": round(float(f.eval_verdict.faithfulness_score), 4),
+                    "groundedness_score": round(float(f.eval_verdict.groundedness_score), 4),
+                    "eval_engine": f.eval_verdict.engine,
+                    "citations": list(f.citations),
+                    "human_decision": f.human_decision,
+                    "trace_id": run.trace_id,
+                },
+            }
+        )
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "VeriPR",
+                        "version": "0.1.0",
+                        "informationUri": "https://github.com/Aryanxp1/veripr",
+                        "rules": list(rules_by_id.values()),
+                    }
+                },
+                "results": results,
+                "properties": {
+                    "run_id": run.run_id,
+                    "target_label": run.target_label,
+                    "model": run.model,
+                    "trace_id": run.trace_id,
+                    "verified_count": len(verified),
+                    "quarantined_count": max(0, len(run.findings) - len(verified)),
+                },
+            }
+        ],
+    }
+
 
 def finding_compare_key(f: Finding) -> tuple[str, str, str]:
     code = (f.existing_code or f.title or f.content).strip()

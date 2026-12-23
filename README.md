@@ -113,7 +113,7 @@ veripr/
 ├── frontend/                 # Vite + React 18 + TypeScript + Tailwind SPA + NeuralMatrixCanvas
 ├── scripts/                  # Render build & startup automation scripts
 ├── benchmarks/               # 8-scenario / 16-candidate hallucination benchmark dataset
-├── tests/                    # Automated test suite (18 tests: anchoring, ledger, agent, HITL, TrajectDB)
+├── tests/                    # Automated test suite (24 tests: anchoring, ledger, agent, HITL, security, SARIF, TrajectDB)
 ├── docs/assets/              # Vector brand logo & architecture diagram SVGs
 ├── docs/screenshots/         # Captured UI, Studio & Observatory verification screenshots
 ├── render.yaml               # One-click Render Blueprint deployment manifest
@@ -169,14 +169,18 @@ veripr trajectdb start
 veripr trajectdb sync
 veripr trajectdb demo        # Live counterfactual: default rules vs security_api.md
 
+# Scaffold custom .veripr/ team rules in any repository (additive & idempotent)
+veripr init --repo .
+
 # Review local workspace/staged/range diffs, any GitHub repository URL, or GitHub PR
 veripr review --repo . --mode auto
 veripr review --repo https://github.com/Aryanxp1/catizen
 veripr review --pr owner/repo#123
-veripr scan --repo . --max-files 10
+veripr scan --repo . --max-files 10 --sarif veripr.sarif --fail-on high
 
-# Inspect, verify patches in isolated git worktree, approve/apply, query trajectories
+# Inspect, export HTML or SARIF 2.1.0, verify patches in isolated git worktree, approve/apply, query trajectories
 veripr sessions list
+veripr sessions export <run_id> --format sarif --out veripr.sarif
 veripr verify-patch <run_id> <finding_id>
 veripr decide <run_id> <finding_id> --decision approved
 veripr apply-patch <run_id> <finding_id>
@@ -220,7 +224,7 @@ Running `veripr eval` over [benchmarks/pr_eval_dataset.json](benchmarks/pr_eval_
 1. **`turing` HTTP 429 Fallback & Omission Contradiction Detector:** Detected that `ai-evaluation` could return `score=None` on cloud rate-limit windows without raising; fixed automatic fallback to `local` scoring plus deterministic missing-argument contradiction detection (`timeout=10` vs `"without any timeout"`), preserving `8/8` (`100%`) accuracy during cloud quota limits.
 2. **Thread-Safety & Rule Reference Grounding:** Serialized local `fi.evals` heuristics behind `_LOCAL_EVAL_LOCK` to prevent concurrent NLI corruption and exempted matched rule doc names (`security_api.md`) from false missing-symbol drops.
 3. **Gemini `thought_signature` & `scan` Prioritization:** Preserved `extra_content.google.thought_signature` across tool-calling rounds and prioritized source code over config YAML during repository scans.
-4. **Loopback Observatory Proxy Hygiene:** Stripped conflicting `Origin` and `zstd` negotiation mismatches in [`veripr/observatory_proxy.py`](veripr/observatory_proxy.py) while forwarding OTLP, ClickHouse HTTP SQL, REST, and MCP traffic transparently to TrajectDB.
+4. **Hardened Security & Cloud Boundaries:** Enforced single-target patch containment (`validate_patch_targets`), `.env`/key secret blocking across scanner & agent tools, git flag-injection guards, strict read-only SQL/ATQL + `/api/v1/*` Observatory allowlists, same-origin CSRF checks, and automatic Render local-filesystem isolation with optional `VERIPR_ACCESS_TOKEN` auth.
 
 ---
 

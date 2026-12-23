@@ -19,7 +19,8 @@ from .github_bridge import (
 )
 from .memory import VeriPRMemoryStore
 from .models import ReviewRun
-from .reporting import build_compare_payload, render_export_html
+from .reporting import build_compare_payload, render_export_html, render_export_sarif, should_fail_ci
+from .rules import scaffold_repo_rules
 from .sandbox import verify_patch_in_sandbox
 from .telemetry import flush_telemetry, init_telemetry
 from .trajectory import VeriPRTrajectLayer, run_counterfactual_demo
@@ -269,10 +270,43 @@ def _cmd_review(args: argparse.Namespace) -> int:
         on_event=_cli_progress,
     )
 
+    if getattr(args, "sarif", None):
+        sarif_path = Path(args.sarif)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
+        sarif_path.write_text(json.dumps(render_export_sarif(run), indent=2), encoding="utf-8")
+        if not args.json:
+            print(f"Wrote SARIF 2.1.0 report to {sarif_path.resolve()}", file=sys.stderr)
+
     if args.json:
         print(run.model_dump_json(indent=2))
-        return 0
-    _print_run_report(run)
+    else:
+        _print_run_report(run)
+
+    failed, triggered = should_fail_ci(run, getattr(args, "fail_on", None))
+    if failed:
+        if not args.json:
+            print(
+                f"CI gate failed (--fail-on {args.fail_on}): {len(triggered)} verified finding(s) exceeded threshold.",
+                file=sys.stderr,
+            )
+        return 2
+    return 0
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    try:
+        res = scaffold_repo_rules(args.repo, force=bool(args.force))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"Initialized VeriPR team rules in {res['rules_dir']}")
+        if res["created"]:
+            print(f"  Created: {', '.join(res['created'])}")
+        if res["skipped"]:
+            print(f"  Preserved existing: {', '.join(res['skipped'])}")
     return 0
 
 
@@ -361,6 +395,12 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         if run is None:
             print(f"Run not found: {args.run_id}", file=sys.stderr)
             return 1
+        fmt = getattr(args, "format", "html") or "html"
+        if fmt == "sarif":
+            out_path = Path(args.out or f"veripr-{run.run_id}.sarif")
+            out_path.write_text(json.dumps(render_export_sarif(run), indent=2), encoding="utf-8")
+            print(f"Exported SARIF 2.1.0 report to {out_path.resolve()}")
+            return 0
         static_dir = Path(__file__).resolve().parent / "web" / "static"
         html_doc = render_export_html(run, static_dir)
         out_path = Path(args.out or f"veripr-{run.run_id}.html")
@@ -591,6 +631,12 @@ def main(argv: list[str] | None = None) -> int:
     p_cfg_set.add_argument("pairs", nargs="*", help="KEY=VALUE pairs")
     p_cfg.set_defaults(func=_cmd_config)
 
+    p_init = sub.add_parser("init", help="Scaffold .veripr/ team rules in a repository (additive & safe)")
+    p_init.add_argument("--repo", default=".", help="Target repository directory")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing rule files")
+    p_init.add_argument("--json", action="store_true")
+    p_init.set_defaults(func=_cmd_init)
+
     p_rev = sub.add_parser("review", help="Run grounded PR/diff review on a local repo, GitHub repo URL, or PR")
     p_rev.add_argument("--repo", default=".", help="Local path, GitHub URL (https://github.com/owner/repo), or PR URL")
     p_rev.add_argument("--mode", choices=["auto", "workspace", "staged", "range", "commit", "scan"], default="auto")
@@ -603,6 +649,8 @@ def main(argv: list[str] | None = None) -> int:
     p_rev.add_argument("--max-files", type=int, default=12, help="Max files in scan mode")
     p_rev.add_argument("--model", default=None, help="Override LLM model")
     p_rev.add_argument("--min-faithfulness", type=float, default=0.45)
+    p_rev.add_argument("--sarif", default=None, help="Write verified findings to a SARIF 2.1.0 file")
+    p_rev.add_argument("--fail-on", choices=["critical", "high", "medium", "low"], default=None, help="Exit 2 if verified findings meet/exceed severity")
     p_rev.add_argument("--dry-run", action="store_true", help="Preview files to inspect with zero LLM calls")
     p_rev.add_argument("--json", action="store_true", help="Output complete ReviewRun JSON")
     p_rev.set_defaults(func=_cmd_review)
@@ -614,6 +662,8 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--max-files", type=int, default=12)
     p_scan.add_argument("--model", default=None)
     p_scan.add_argument("--min-faithfulness", type=float, default=0.45)
+    p_scan.add_argument("--sarif", default=None, help="Write verified findings to a SARIF 2.1.0 file")
+    p_scan.add_argument("--fail-on", choices=["critical", "high", "medium", "low"], default=None)
     p_scan.add_argument("--dry-run", action="store_true")
     p_scan.add_argument("--json", action="store_true")
     p_scan.set_defaults(
@@ -631,6 +681,8 @@ def main(argv: list[str] | None = None) -> int:
                 max_files=a.max_files,
                 model=a.model,
                 min_faithfulness=a.min_faithfulness,
+                sarif=a.sarif,
+                fail_on=a.fail_on,
                 dry_run=a.dry_run,
                 json=a.json,
             )
@@ -657,8 +709,9 @@ def main(argv: list[str] | None = None) -> int:
     p_s_cmp.add_argument("after")
     p_s_cmp.add_argument("--scope", choices=["verified", "all"], default="verified")
     p_s_cmp.add_argument("--json", action="store_true")
-    p_s_exp = sess_sub.add_parser("export", help="Export standalone offline HTML session report")
+    p_s_exp = sess_sub.add_parser("export", help="Export standalone HTML or SARIF 2.1.0 session report")
     p_s_exp.add_argument("run_id")
+    p_s_exp.add_argument("--format", choices=["html", "sarif"], default="html")
     p_s_exp.add_argument("--out", default=None)
     p_sess.set_defaults(func=_cmd_sessions, repo=None, limit=30, json=False)
 
