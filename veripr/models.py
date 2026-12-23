@@ -56,7 +56,7 @@ class AnchorResult(BaseModel):
     reason: str = ""
 
 
-VerificationState = Literal["verified", "partially_verified", "unavailable", "failed"]
+VerificationState = Literal["verified", "partially_verified", "unverified", "unavailable", "failed"]
 
 
 class EvalVerdict(BaseModel):
@@ -76,7 +76,9 @@ class EvalVerdict(BaseModel):
 class SandboxVerificationResult(BaseModel):
     ran: bool = False
     ok: bool = False
-    verification_status: VerificationState = "unavailable"
+    verification_status: VerificationState = "unverified"
+    sandbox_mode: Literal["docker", "unverified", "disabled_public"] = "unverified"
+    docker_image: str = ""
     checks_run: list[str] = Field(default_factory=list)
     checks_skipped: list[str] = Field(default_factory=list)
     command: str = ""

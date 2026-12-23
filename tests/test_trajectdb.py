@@ -499,10 +499,16 @@ def test_live_trajectdb_server_otlp_sql_hitl_branch_and_demo(
         )
         assert r_hitl.status_code == 200
 
-        # Sandbox verify appends sandbox.verify span + score
+        # Sandbox verify returns Docker result when daemon is available, otherwise honestly reports `unverified`
         r_sb = client.post(f"/api/runs/{base_run.run_id}/findings/f-001/verify-sandbox")
         assert r_sb.status_code == 200
-        assert r_sb.json()["ok"] is True
+        sb_res = r_sb.json()["result"]
+        assert sb_res["verification_status"] in {"verified", "partially_verified", "unverified"}
+        if sb_res["sandbox_mode"] == "docker":
+            assert r_sb.json()["ok"] is True
+        else:
+            assert sb_res["ran"] is False
+            assert sb_res["verification_status"] == "unverified"
 
         # Timeline endpoint returns both local steps & live TrajectDB tree/timeline/scores
         r_tl = client.get(f"/api/trajectories/{base_run.run_id}/timeline")

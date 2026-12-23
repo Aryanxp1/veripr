@@ -27,7 +27,7 @@ from .models import Finding, ReviewRun
 from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_same_origin_request
 from .reporting import build_compare_payload, render_export_html, render_export_sarif
 from .rules import TeamRuleEngine
-from .sandbox import verify_patch_in_sandbox
+from .sandbox import docker_daemon_available, is_sandbox_disabled_on_public_deploy, verify_patch_in_sandbox
 from .tools import ObservationLedger
 from .trajectory import (
     VeriPRTrajectLayer,
@@ -244,12 +244,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict[str, object]:
         tdb_status = _cached_tdb_status()
+        sb_disabled = is_sandbox_disabled_on_public_deploy()
+        sb_docker_ok = False if sb_disabled else docker_daemon_available(timeout=0.5)[0]
         return {
             "ok": True,
             "has_llm_key": bool(os.getenv("VERIPR_API_KEY") or os.getenv("OPENAI_API_KEY")),
             "has_future_agi_keys": bool(os.getenv("FI_API_KEY") and os.getenv("FI_SECRET_KEY")),
             "has_github_token": bool(os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")),
             "cloud_restricted": _is_cloud_restricted(),
+            "sandbox_disabled_public": sb_disabled,
+            "sandbox_docker_available": sb_docker_ok,
             "model": os.getenv("VERIPR_MODEL") or "gpt-4o-mini",
             "fallback_model": os.getenv("VERIPR_FALLBACK_MODEL") or "",
             "trajectdb_reachable": bool(tdb_status.get("reachable")),
@@ -755,6 +759,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/verify-sandbox")
     def verify_sandbox(run_id: str, finding_id: str) -> dict[str, object]:
+        if is_sandbox_disabled_on_public_deploy():
+            raise HTTPException(
+                status_code=403,
+                detail="Sandbox patch execution is disabled on public deployments; patch remains unverified.",
+            )
         run = memory.get_run(run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")

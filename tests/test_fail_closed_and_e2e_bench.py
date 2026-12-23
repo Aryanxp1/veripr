@@ -89,8 +89,8 @@ def test_eval_crashes_fail_closed_and_keywords_allowed(monkeypatch) -> None:
     assert any("fail-closed" in r for r in fail_verdict.reasons)
 
 
-def test_sandbox_four_states_and_apply_refuses_failed_sandbox(tmp_path: Path) -> None:
-    # A. Non-git directory -> sandbox unavailable & apply_approved_patch refused
+def test_sandbox_four_states_and_apply_refuses_failed_sandbox(tmp_path: Path, monkeypatch) -> None:
+    # A. Non-git directory -> sandbox unverified & apply_approved_patch refused
     nongit = tmp_path / "nongit"
     nongit.mkdir()
     (nongit / "mod.py").write_text("x = 1\n", encoding="utf-8")
@@ -105,13 +105,13 @@ def test_sandbox_four_states_and_apply_refuses_failed_sandbox(tmp_path: Path) ->
         human_decision="approved",
     )
     sb_unavail = verify_patch_in_sandbox(nongit, f_nongit)
-    assert sb_unavail.verification_status == "unavailable"
+    assert sb_unavail.verification_status == "unverified"
     assert sb_unavail.ok is False
     app_ok, app_msg = apply_approved_patch(nongit, f_nongit)
     assert app_ok is False
     assert "not a git repository" in app_msg.lower()
 
-    # B. Git repo without tests -> sandbox returns `partially_verified` with explicit `checks_skipped`
+    # B. Docker unavailable -> NEVER runs patch on host, marks unverified
     repo = tmp_path / "gitrepo"
     repo.mkdir()
     subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
@@ -138,34 +138,32 @@ def test_sandbox_four_states_and_apply_refuses_failed_sandbox(tmp_path: Path) ->
         status="verified",
         human_decision="approved",
     )
-    sb_partial = verify_patch_in_sandbox(repo, f_partial)
-    assert sb_partial.ok is True
-    assert sb_partial.verification_status == "partially_verified"
-    assert any("py_compile" in c for c in sb_partial.checks_run)
-    assert any("unit_tests" in c for c in sb_partial.checks_skipped)
 
-    # C. Broken syntax patch -> sandbox returns `failed`, and apply_approved_patch MUST refuse it
-    f_broken = f_partial.model_copy(update={"patch_diff": bad_syntax_patch})
-    sb_fail = verify_patch_in_sandbox(repo, f_broken)
-    assert sb_fail.ok is False
-    assert sb_fail.verification_status == "failed"
-    f_broken.sandbox_verification = sb_fail
+    monkeypatch.setattr("veripr.sandbox.docker_daemon_available", lambda timeout=5.0: (False, "daemon stopped"))
+    sb_unverified = verify_patch_in_sandbox(repo, f_partial)
+    assert sb_unverified.ran is False
+    assert sb_unverified.ok is False
+    assert sb_unverified.verification_status == "unverified"
+    assert sb_unverified.sandbox_mode == "unverified"
+
+    # C. Explicit failed sandbox result -> apply_approved_patch MUST refuse it
+    f_broken = f_partial.model_copy(
+        update={
+            "patch_diff": bad_syntax_patch,
+            "sandbox_verification": SandboxVerificationResult(
+                ran=True,
+                ok=False,
+                verification_status="failed",
+                sandbox_mode="docker",
+                command="docker(python:3.12-slim): py_compile calc.py",
+                exit_code=1,
+                summary="SyntaxError in patched calc.py",
+            ),
+        }
+    )
     refuse_ok, refuse_msg = apply_approved_patch(repo, f_broken)
     assert refuse_ok is False
     assert "sandbox verification failed" in refuse_msg.lower()
-
-    # D. Repo WITH matching pytest -> sandbox returns `verified`
-    tests_dir = repo / "tests"
-    tests_dir.mkdir()
-    (tests_dir / "test_calc.py").write_text("from calc import double\ndef test_double():\n    assert double(4) == 8\n", encoding="utf-8")
-    subprocess.run(["git", "add", "tests/test_calc.py"], cwd=str(repo), check=True)
-    subprocess.run(["git", "commit", "-m", "add test"], cwd=str(repo), check=True, capture_output=True)
-
-    sb_full = verify_patch_in_sandbox(repo, f_partial)
-    assert sb_full.ok is True
-    assert sb_full.verification_status == "verified"
-    assert any("pytest" in c for c in sb_full.checks_run)
-    assert sb_full.checks_skipped == []
 
 
 def test_nongit_patch_never_marked_valid_and_fact_check_unavailable_visible(tmp_path: Path, monkeypatch) -> None:

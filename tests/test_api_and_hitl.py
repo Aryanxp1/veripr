@@ -78,7 +78,7 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
     early_gh = client.post("/api/runs/run_hitl_1/post-github", json={"pr_ref": "org/repo#1"})
     assert early_gh.status_code == 409
 
-    # Approve finding -> verify in isolated worktree sandbox -> apply succeeds cleanly
+    # Approve finding -> verify in Docker-only sandbox (marks unverified when Docker daemon is unavailable, never runs on host)
     approved = client.post(
         "/api/runs/run_hitl_1/findings/f-001/decision",
         json={"decision": "approved", "reason": "Confirmed bug"},
@@ -87,8 +87,14 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
 
     sandbox_res = client.post("/api/runs/run_hitl_1/findings/f-001/verify-sandbox")
     assert sandbox_res.status_code == 200
-    assert sandbox_res.json()["ok"] is True
-    assert sandbox_res.json()["result"]["ran"] is True
+    sb_payload = sandbox_res.json()["result"]
+    assert sb_payload["verification_status"] in {"verified", "partially_verified", "unverified"}
+    if sb_payload["sandbox_mode"] == "docker":
+        assert sb_payload["ran"] is True
+        assert sandbox_res.json()["ok"] is True
+    else:
+        assert sb_payload["ran"] is False
+        assert sb_payload["verification_status"] == "unverified"
     wt_list = subprocess.run(["git", "worktree", "list"], cwd=str(repo), capture_output=True, text=True, check=True).stdout
     assert len([ln for ln in wt_list.splitlines() if ln.strip()]) == 1
 

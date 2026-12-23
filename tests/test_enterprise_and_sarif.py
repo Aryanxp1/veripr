@@ -286,10 +286,16 @@ def test_demo_repo_runs_real_pytest_in_sandbox_and_gzip_cache_headers(tmp_path: 
         status="verified",
     )
     sb = verify_patch_in_sandbox(demo_dir, finding)
-    assert sb.ran is True
-    assert sb.ok is True
-    assert "py_compile" in sb.command
-    assert "pytest" in sb.command
+    assert sb.verification_status in {"verified", "partially_verified", "unverified"}
+    if sb.sandbox_mode == "docker":
+        assert sb.ran is True
+        assert sb.ok is True
+        assert "--network=none" in " ".join(sb.checks_run)
+        assert "py_compile" in sb.command
+    else:
+        assert sb.ran is False
+        assert sb.ok is False
+        assert sb.verification_status == "unverified"
 
     client = TestClient(create_app(db_path=tmp_path / "cache.db"))
     html_res = client.get("/")

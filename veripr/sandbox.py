@@ -1,32 +1,82 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
 
 from .anchor import validate_patch_targets
+from .diff_parser import is_sensitive_repo_path
 from .models import Finding, SandboxVerificationResult
 
+_DEFAULT_PYTHON_IMAGE = "python:3.12-slim"
+_DEFAULT_NODE_IMAGE = "node:20-slim"
+_SAFE_DOCKER_ENV_KEYS = (
+    "PATH",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "WINDIR",
+    "USERPROFILE",
+    "HOME",
+    "TMP",
+    "TEMP",
+    "TMPDIR",
+)
 
-def _is_untrusted_remote_clone(repo_dir: Path) -> bool:
-    clones_root = os.path.realpath(str(Path.home() / ".veripr" / "clones"))
-    target_real = os.path.realpath(str(repo_dir))
+
+def is_sandbox_disabled_on_public_deploy() -> bool:
+    """Return True on public cloud deployments or when execution is explicitly disabled."""
+    if os.getenv("VERIPR_DISABLE_SANDBOX_EXEC") == "1":
+        return True
+    if os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_HOSTNAME"):
+        return True
+    if os.getenv("VERIPR_DISALLOW_LOCAL_PATHS") == "1":
+        return True
+    return False
+
+
+def _sanitized_docker_client_env() -> dict[str, str]:
+    """Build a secret-free host env containing only Docker CLI transport variables."""
+    return {k: v for k in _SAFE_DOCKER_ENV_KEYS if (v := os.environ.get(k)) is not None}
+
+
+def docker_daemon_available(timeout: float = 5.0) -> tuple[bool, str]:
+    """Check whether Docker CLI is installed and the Docker daemon is reachable."""
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return False, "docker CLI not found on PATH"
     try:
-        return os.path.commonpath([clones_root, target_real]) == clones_root
-    except ValueError:
-        return False
+        proc = subprocess.run(
+            [docker_bin, "info", "--format", "{{.ServerVersion}}"],
+            env=_sanitized_docker_client_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return True, proc.stdout.strip()
+        detail = (proc.stderr or proc.stdout).strip().splitlines()[:1]
+        return False, detail[0] if detail else f"docker info exited {proc.returncode}"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
 
 
-def _find_targeted_tests(wt_dir: Path, target_rel: str) -> list[str]:
-    tests_dir = wt_dir / "tests"
+def _find_targeted_tests(staged_dir: Path, target_rel: str) -> list[str]:
+    tests_dir = staged_dir / "tests"
     if not tests_dir.is_dir():
         return []
     stem = Path(target_rel).stem.lower()
-    all_tests = sorted(p.relative_to(wt_dir).as_posix() for p in tests_dir.rglob("test_*.py"))
+    all_tests = sorted(p.relative_to(staged_dir).as_posix() for p in tests_dir.rglob("test_*.py"))
     if not all_tests:
         return []
     matched = [t for t in all_tests if stem and stem != "__init__" and stem in Path(t).stem.lower()]
@@ -37,21 +87,91 @@ def _find_targeted_tests(wt_dir: Path, target_rel: str) -> list[str]:
     return []
 
 
+def _stage_secret_free_copy(src_dir: Path, dst_dir: Path) -> None:
+    """Copy patched worktree files into a clean directory with .git and secret files stripped."""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    skip_dirs = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules"}
+    for root_str, dirnames, filenames in os.walk(src_dir):
+        root_path = Path(root_str)
+        rel_root = root_path.relative_to(src_dir).as_posix()
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+        for fname in sorted(filenames):
+            rel_posix = fname if rel_root == "." else f"{rel_root}/{fname}"
+            if is_sensitive_repo_path(rel_posix):
+                continue
+            src_file = root_path / fname
+            if src_file.is_symlink():
+                continue
+            out_file = dst_dir / Path(rel_posix)
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, out_file)
+
+
+def _build_docker_run_cmd(staged_dir: Path, image: str, inner_cmd: list[str]) -> list[str]:
+    """Construct a hardened, secret-free, network-isolated (`--network=none`) docker run invocation."""
+    mount_src = str(staged_dir.resolve())
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        "--pids-limit=128",
+        "--memory=512m",
+        "--cpus=1",
+        "--tmpfs",
+        "/tmp:rw,nosuid,size=64m",
+        "-e",
+        "HOME=/tmp",
+        "-e",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "-e",
+        "PYTHONNOUSERSITE=1",
+        "-e",
+        "PIP_NO_INDEX=1",
+        "-w",
+        "/workspace",
+        "-v",
+        f"{mount_src}:/workspace:ro",
+        image,
+        *inner_cmd,
+    ]
+
+
 def verify_patch_in_sandbox(
     repo_path: str | Path,
     finding: Finding,
     *,
-    timeout_seconds: int = 35,
+    timeout_seconds: int = 45,
 ) -> SandboxVerificationResult:
-    """Apply a finding patch inside an isolated git worktree and run syntax/test checks."""
+    """
+    Apply a finding patch in a temporary git worktree, strip secrets & .git,
+    and execute syntax/test verification strictly inside a network-isolated Docker container.
+    Never executes patch code on the host; marks patch `unverified` if Docker is unavailable
+    or when running on a public deployment.
+    """
     started = time.perf_counter()
+
+    if is_sandbox_disabled_on_public_deploy():
+        return SandboxVerificationResult(
+            ran=False,
+            ok=False,
+            verification_status="unverified",
+            sandbox_mode="disabled_public",
+            checks_skipped=["docker_sandbox (disabled on public deploy)"],
+            summary="Sandbox patch execution is disabled on public deploys; patch marked unverified.",
+        )
+
     if not finding.patch_diff.strip():
         return SandboxVerificationResult(
             ran=False,
             ok=False,
-            verification_status="unavailable",
-            checks_skipped=["git apply", "syntax_check", "unit_tests"],
-            summary="No patch_diff generated for this finding.",
+            verification_status="unverified",
+            sandbox_mode="unverified",
+            checks_skipped=["git apply", "docker_sandbox"],
+            summary="No patch_diff generated for this finding; patch marked unverified.",
         )
 
     allowed_target = finding.anchor.resolved_path or finding.path
@@ -61,7 +181,8 @@ def verify_patch_in_sandbox(
             ran=False,
             ok=False,
             verification_status="failed",
-            checks_skipped=["git apply", "syntax_check", "unit_tests"],
+            sandbox_mode="unverified",
+            checks_skipped=["git apply", "docker_sandbox"],
             summary=target_msg,
         )
 
@@ -70,13 +191,27 @@ def verify_patch_in_sandbox(
         return SandboxVerificationResult(
             ran=False,
             ok=False,
-            verification_status="unavailable",
-            checks_skipped=["git worktree", "git apply", "syntax_check", "unit_tests"],
-            summary="Sandbox worktree verification requires a git repository.",
+            verification_status="unverified",
+            sandbox_mode="unverified",
+            checks_skipped=["git worktree", "docker_sandbox"],
+            summary="Sandbox verification requires a git repository; patch marked unverified.",
+        )
+
+    docker_ok, docker_info = docker_daemon_available()
+    if not docker_ok:
+        return SandboxVerificationResult(
+            ran=False,
+            ok=False,
+            verification_status="unverified",
+            sandbox_mode="unverified",
+            checks_skipped=[f"docker_sandbox ({docker_info})"],
+            summary=f"Docker is unavailable ({docker_info}); skipped execution on host and marked patch unverified.",
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
         )
 
     wt_parent = Path(tempfile.mkdtemp(prefix="veripr-sandbox-"))
     wt_dir = wt_parent / "worktree"
+    staged_dir = wt_parent / "staged"
     added_worktree = False
     try:
         add_proc = subprocess.run(
@@ -91,18 +226,19 @@ def verify_patch_in_sandbox(
         )
         if add_proc.returncode != 0:
             return SandboxVerificationResult(
-                ran=True,
+                ran=False,
                 ok=False,
-                verification_status="unavailable",
+                verification_status="unverified",
+                sandbox_mode="unverified",
                 command="git worktree add --detach",
                 exit_code=add_proc.returncode,
                 output=(add_proc.stderr or add_proc.stdout).strip()[:2000],
-                summary="Failed to create isolated git worktree.",
+                summary="Failed to create temporary git worktree; patch marked unverified.",
                 duration_ms=round((time.perf_counter() - started) * 1000, 2),
             )
         added_worktree = True
 
-        # Preserve uncommitted workspace diff inside the isolated worktree so workspace/staged patches apply cleanly.
+        # Replay uncommitted workspace diff inside the isolated worktree (fail-closed on error)
         ws_diff = subprocess.run(
             ["git", "diff", "HEAD"],
             cwd=str(repo_dir),
@@ -118,6 +254,7 @@ def verify_patch_in_sandbox(
                 ran=True,
                 ok=False,
                 verification_status="failed",
+                sandbox_mode="docker",
                 command="git diff HEAD",
                 exit_code=ws_diff.returncode,
                 output=(ws_diff.stderr or ws_diff.stdout).strip()[:2000],
@@ -141,10 +278,11 @@ def verify_patch_in_sandbox(
                     ran=True,
                     ok=False,
                     verification_status="failed",
+                    sandbox_mode="docker",
                     command="git apply (workspace baseline)",
                     exit_code=ws_apply.returncode,
                     output=(ws_apply.stderr or ws_apply.stdout).strip()[:2000],
-                    summary="Could not replay uncommitted workspace diff inside isolated worktree (fail-closed).",
+                    summary="Could not replay uncommitted workspace diff inside temporary worktree.",
                     duration_ms=round((time.perf_counter() - started) * 1000, 2),
                 )
 
@@ -164,6 +302,7 @@ def verify_patch_in_sandbox(
                 ran=True,
                 ok=False,
                 verification_status="failed",
+                sandbox_mode="docker",
                 checks_run=["git apply"],
                 command="git apply",
                 exit_code=apply_proc.returncode,
@@ -180,71 +319,123 @@ def verify_patch_in_sandbox(
                 ran=True,
                 ok=False,
                 verification_status="failed",
+                sandbox_mode="docker",
                 command="path containment",
                 exit_code=1,
                 output=f"Refusing path outside worktree: {target_rel}",
                 summary="Target path escaped isolated worktree.",
                 duration_ms=round((time.perf_counter() - started) * 1000, 2),
             )
-        target_file = Path(target_real)
+
+        # Stage a secret-free, .git-free copy before mounting read-only into Docker
+        _stage_secret_free_copy(wt_dir, staged_dir)
+        staged_target = staged_dir / Path(target_rel)
         suffix = Path(target_rel).suffix.lower()
-        is_remote_clone = _is_untrusted_remote_clone(repo_dir)
-        allow_repo_tests = (
-            not is_remote_clone
-            or os.getenv("VERIPR_SANDBOX_RUN_UNTRUSTED_TESTS") == "1"
-        )
 
-        cmds: list[tuple[str, str, list[str]]] = []
+        image = ""
+        container_checks: list[tuple[str, str, list[str]]] = []
         checks_skipped: list[str] = []
-        if suffix == ".py" and target_file.is_file():
-            cmds.append(("syntax", f"py_compile {target_rel}", [sys.executable, "-m", "py_compile", target_rel]))
-            if allow_repo_tests:
-                targets = _find_targeted_tests(wt_dir, target_rel)
-                if targets:
-                    cmds.append(("tests", f"pytest {' '.join(targets)}", [sys.executable, "-m", "pytest", "-q", *targets]))
-                else:
-                    checks_skipped.append("unit_tests (no matching tests/test_*.py found)")
-            else:
-                checks_skipped.append("unit_tests (skipped on untrusted remote clone; set VERIPR_SANDBOX_RUN_UNTRUSTED_TESTS=1 to opt in)")
-        elif suffix in {".js", ".mjs", ".cjs"} and target_file.is_file():
-            if shutil.which("node"):
-                cmds.append(("syntax", f"node --check {target_rel}", ["node", "--check", target_rel]))
-            else:
-                checks_skipped.append("syntax_check (node binary not on PATH)")
-            checks_skipped.append("unit_tests (JS test runner not configured in worktree sandbox)")
-        elif suffix in {".ts", ".tsx"}:
-            local_tsc = wt_dir / "node_modules" / ".bin" / ("tsc.cmd" if sys.platform.startswith("win") else "tsc")
-            if allow_repo_tests and (wt_dir / "tsconfig.json").is_file() and local_tsc.is_file():
-                cmds.append(("tests", "tsc --noEmit", [str(local_tsc), "--noEmit"]))
-            else:
-                checks_skipped.append("typecheck (local tsconfig/node_modules tsc unavailable or remote clone)")
-        else:
-            checks_skipped.append(f"syntax_check (no automated checker configured for {suffix or 'file'})")
-            checks_skipped.append("unit_tests (none configured)")
+        container_target = posixpath.join("/workspace", target_rel)
 
-        if not cmds:
+        if suffix == ".py" and staged_target.is_file():
+            image = (os.getenv("VERIPR_SANDBOX_PYTHON_IMAGE") or _DEFAULT_PYTHON_IMAGE).strip()
+            container_checks.append(
+                (
+                    "syntax",
+                    f"docker({image}): py_compile {target_rel}",
+                    [
+                        "python",
+                        "-B",
+                        "-c",
+                        "import py_compile, sys; py_compile.compile(sys.argv[1], cfile='/tmp/check.pyc', doraise=True)",
+                        container_target,
+                    ],
+                )
+            )
+            targets = _find_targeted_tests(staged_dir, target_rel)
+            if targets:
+                runner_script = (
+                    "import importlib.util, inspect, subprocess, sys, unittest\n"
+                    "sys.path.insert(0, '/workspace')\n"
+                    "targets = sys.argv[1:]\n"
+                    "if importlib.util.find_spec('pytest') is not None:\n"
+                    "    raise SystemExit(subprocess.run([sys.executable, '-B', '-m', 'pytest', '-q', '-o', 'cache_dir=/tmp/.pytest_cache', *targets], cwd='/workspace').returncode)\n"
+                    "ran = 0\n"
+                    "failures = 0\n"
+                    "loader = unittest.TestLoader()\n"
+                    "for t in targets:\n"
+                    "    spec = importlib.util.spec_from_file_location('_vpr_t', f'/workspace/{t}')\n"
+                    "    if spec is None or spec.loader is None:\n"
+                    "        continue\n"
+                    "    mod = importlib.util.module_from_spec(spec)\n"
+                    "    spec.loader.exec_module(mod)\n"
+                    "    suite = loader.loadTestsFromModule(mod)\n"
+                    "    if suite.countTestCases() > 0:\n"
+                    "        res = unittest.TextTestRunner(verbosity=1).run(suite)\n"
+                    "        ran += res.testsRun\n"
+                    "        failures += len(res.failures) + len(res.errors)\n"
+                    "    for name, fn in inspect.getmembers(mod, inspect.isfunction):\n"
+                    "        if not name.startswith('test_'):\n"
+                    "            continue\n"
+                    "        sig = inspect.signature(fn)\n"
+                    "        if any(p.default is inspect.Parameter.empty and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in sig.parameters.values()):\n"
+                    "            continue\n"
+                    "        ran += 1\n"
+                    "        try:\n"
+                    "            fn()\n"
+                    "            print(f'PASS {t}::{name}')\n"
+                    "        except Exception as exc:\n"
+                    "            failures += 1\n"
+                    "            print(f'FAIL {t}::{name}: {type(exc).__name__}: {exc}')\n"
+                    "print(f'Summary: {ran} test(s) run, {failures} failed (stdlib runner, no pytest in image)')\n"
+                    "raise SystemExit(5 if ran == 0 else (1 if failures else 0))\n"
+                )
+                container_checks.append(
+                    (
+                        "tests",
+                        f"docker({image}): tests {' '.join(targets)}",
+                        ["python", "-B", "-c", runner_script, *targets],
+                    )
+                )
+            else:
+                checks_skipped.append("unit_tests (no matching tests/test_*.py found)")
+        elif suffix in {".js", ".mjs", ".cjs"} and staged_target.is_file():
+            image = (os.getenv("VERIPR_SANDBOX_NODE_IMAGE") or _DEFAULT_NODE_IMAGE).strip()
+            container_checks.append(
+                (
+                    "syntax",
+                    f"docker({image}): node --check {target_rel}",
+                    ["node", "--check", container_target],
+                )
+            )
+            checks_skipped.append("unit_tests (JS test runner not configured in offline container)")
+        else:
             return SandboxVerificationResult(
-                ran=True,
-                ok=True,
-                verification_status="partially_verified",
+                ran=False,
+                ok=False,
+                verification_status="unverified",
+                sandbox_mode="unverified",
                 checks_run=["git apply (worktree)"],
-                checks_skipped=checks_skipped,
-                command="git apply (worktree isolated)",
+                checks_skipped=[f"docker_sandbox (no container runner configured for {suffix or 'file'})"],
+                command="git apply (no container runner)",
                 exit_code=0,
-                output=f"Applied cleanly in isolated worktree against HEAD ({target_rel}).",
-                summary=f"Partially verified: patch applied cleanly, but no syntax/test checker ran for {suffix or 'file'}.",
+                output=f"Patch applied cleanly, but no Docker checker exists for {suffix or 'file'}.",
+                summary=f"No Docker test runner configured for {suffix or 'file'}; patch marked unverified.",
                 duration_ms=round((time.perf_counter() - started) * 1000, 2),
             )
 
+        clean_env = _sanitized_docker_client_env()
         outputs: list[str] = []
         ran_labels: list[str] = []
-        checks_run: list[str] = ["git apply (worktree)"]
+        checks_run: list[str] = ["git apply (worktree)", "docker (--network=none, secret-free)"]
         ran_tests = False
-        for kind, label, cmd in cmds:
+
+        for kind, label, inner_cmd in container_checks:
+            docker_cmd = _build_docker_run_cmd(staged_dir, image, inner_cmd)
             ran_labels.append(label)
             proc = subprocess.run(
-                cmd,
-                cwd=str(wt_dir),
+                docker_cmd,
+                env=clean_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -254,35 +445,63 @@ def verify_patch_in_sandbox(
             )
             combined = "\n".join(p for p in (proc.stdout.strip(), proc.stderr.strip()) if p).strip()
             outputs.append(f"$ {label}\n{combined or '(exit 0)'}")
+            # Exit code 125/126/127 from `docker run` indicates container runtime/image error, not test failure.
+            if proc.returncode in {125, 126, 127}:
+                return SandboxVerificationResult(
+                    ran=False,
+                    ok=False,
+                    verification_status="unverified",
+                    sandbox_mode="unverified",
+                    docker_image=image,
+                    checks_run=checks_run,
+                    checks_skipped=[*checks_skipped, f"docker runtime error (exit {proc.returncode})"],
+                    command=" && ".join(ran_labels),
+                    exit_code=proc.returncode,
+                    output="\n\n".join(outputs)[:3000],
+                    summary=f"Docker container could not start ({image}, exit {proc.returncode}); patch marked unverified.",
+                    duration_ms=round((time.perf_counter() - started) * 1000, 2),
+                )
             checks_run.append(label)
             if proc.returncode != 0:
+                # Exit 5 from test runner indicates zero runnable tests matched (e.g. pytest fixtures without pytest installed).
+                if kind == "tests" and proc.returncode == 5:
+                    checks_skipped.append(f"{label} (0 runnable tests without pytest in image)")
+                    continue
                 return SandboxVerificationResult(
                     ran=True,
                     ok=False,
                     verification_status="failed",
+                    sandbox_mode="docker",
+                    docker_image=image,
                     checks_run=checks_run,
                     checks_skipped=checks_skipped,
                     command=" && ".join(ran_labels),
                     exit_code=proc.returncode,
                     output="\n\n".join(outputs)[:3000],
-                    summary=f"Sandbox verification failed at `{label}` (exit {proc.returncode}).",
+                    summary=f"Docker sandbox check failed at `{label}` (exit {proc.returncode}).",
                     duration_ms=round((time.perf_counter() - started) * 1000, 2),
                 )
             if kind == "tests":
                 ran_tests = True
 
         status = "verified" if (ran_tests and not checks_skipped) else "partially_verified"
-        prefix = "Fully verified" if status == "verified" else "Partially verified (syntax only — tests skipped)"
+        prefix = (
+            "Verified in offline Docker sandbox (syntax + tests)"
+            if status == "verified"
+            else "Partially verified in offline Docker sandbox (syntax only)"
+        )
         return SandboxVerificationResult(
             ran=True,
             ok=True,
             verification_status=status,
+            sandbox_mode="docker",
+            docker_image=image,
             checks_run=checks_run,
             checks_skipped=checks_skipped,
             command=" && ".join(ran_labels),
             exit_code=0,
             output="\n\n".join(outputs)[:3000],
-            summary=f"{prefix} in isolated worktree ({' && '.join(ran_labels)}).",
+            summary=f"{prefix} ({image}, --network=none).",
             duration_ms=round((time.perf_counter() - started) * 1000, 2),
         )
     except subprocess.TimeoutExpired as exc:
@@ -290,10 +509,11 @@ def verify_patch_in_sandbox(
             ran=True,
             ok=False,
             verification_status="failed",
+            sandbox_mode="docker",
             command=str(exc.cmd),
             exit_code=-1,
-            output=f"Command timed out after {timeout_seconds}s.",
-            summary=f"Sandbox check timed out after {timeout_seconds}s.",
+            output=f"Docker sandbox command timed out after {timeout_seconds}s.",
+            summary=f"Docker sandbox timed out after {timeout_seconds}s.",
             duration_ms=round((time.perf_counter() - started) * 1000, 2),
         )
     finally:
