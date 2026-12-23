@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -159,8 +160,19 @@ def _check_optional_access_token(request: Request) -> JSONResponse | None:
     return None
 
 
+class _SSESafeGZipMiddleware(GZipMiddleware):
+    """Compress static assets & JSON while keeping SSE streams completely unbuffered."""
+
+    async def __call__(self, scope, receive, send) -> None:  # type: ignore[override]
+        if scope.get("type") == "http" and str(scope.get("path") or "").endswith("/stream"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="VeriPR Studio", version="0.1.0", docs_url="/api/docs", redoc_url="/api/redoc")
+    app.add_middleware(_SSESafeGZipMiddleware, minimum_size=500)
     memory = VeriPRMemoryStore(db_path)
     tdb_cache_lock = threading.Lock()
     tdb_status_cache: dict[str, Any] = {"url": "", "ts": 0.0, "data": None}
@@ -205,6 +217,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'"
         )
+        if request.url.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif response.headers.get("content-type", "").startswith("text/html"):
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @app.get("/", response_class=HTMLResponse)

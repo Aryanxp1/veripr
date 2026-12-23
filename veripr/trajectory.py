@@ -1232,13 +1232,26 @@ def ensure_counterfactual_demo_repo(base_dir: Path | None = None) -> Path:
     demo_dir.mkdir(parents=True, exist_ok=True)
     routes_dir = demo_dir / "api"
     routes_dir.mkdir(parents=True, exist_ok=True)
+    tests_dir = demo_dir / "tests"
+    tests_dir.mkdir(parents=True, exist_ok=True)
     target_file = routes_dir / "orders.py"
+    test_file = tests_dir / "test_orders.py"
 
     base_source = (
         "import sqlite3\n\n"
         "def get_order_total(conn: sqlite3.Connection, order_id: int) -> int:\n"
         "    row = conn.execute('SELECT total_cents FROM orders WHERE id = ?', (order_id,)).fetchone()\n"
         "    return int(row[0]) if row else 0\n"
+    )
+    unit_test_source = (
+        "import sqlite3\n"
+        "from api.orders import get_order_total\n\n"
+        "def test_get_order_total_returns_cents():\n"
+        "    conn = sqlite3.connect(':memory:')\n"
+        "    conn.execute('CREATE TABLE orders (id INTEGER PRIMARY KEY, total_cents INTEGER, org_slug TEXT, card_last4 TEXT)')\n"
+        "    conn.execute(\"INSERT INTO orders VALUES (1, 4990, 'acme', '4242')\")\n"
+        "    assert get_order_total(conn, 1) == 4990\n"
+        "    assert get_order_total(conn, 999) == 0\n"
     )
     pr_source = (
         "import json\n"
@@ -1264,8 +1277,13 @@ def ensure_counterfactual_demo_repo(base_dir: Path | None = None) -> Path:
         subprocess.run(["git", "config", "user.email", "demo@veripr.local"], cwd=demo_dir, check=True, capture_output=True)
         subprocess.run(["git", "config", "user.name", "VeriPR Demo"], cwd=demo_dir, check=True, capture_output=True)
         target_file.write_text(base_source, encoding="utf-8")
+        test_file.write_text(unit_test_source, encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=demo_dir, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-m", "chore: initial orders baseline"], cwd=demo_dir, check=True, capture_output=True)
+    elif not test_file.is_file():
+        test_file.write_text(unit_test_source, encoding="utf-8")
+        subprocess.run(["git", "add", "tests/test_orders.py"], cwd=demo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "test: add orders baseline unit test"], cwd=demo_dir, check=True, capture_output=True)
     target_file.write_text(pr_source, encoding="utf-8")
     return demo_dir
 

@@ -267,62 +267,63 @@ Open the **Trajectory Explorer** tab inside any Studio session or browse the sta
     slug: 'review-rules',
     title: 'Team Review Rules',
     markdown: `
-Define repository-specific coding, security, and architectural rules under \`.veripr/\`.
+Define repository-specific coding, security, and architectural rules under \`.veripr/\`, or scaffold them in one command:
+
+\`\`\`bash
+veripr init --repo .
+\`\`\`
 
 ## Rules Registry (\`.veripr/rules.json\`)
 
-Map file path globs or regex patterns to Markdown rule prompts:
+Map file path globs to Markdown rule prompts:
 
 \`\`\`json
 {
-  "rules": [
-    {
-      "name": "security-python.md",
-      "patterns": ["*.py"],
-      "priority": 100
-    },
-    {
-      "name": "default.md",
-      "patterns": ["*"],
-      "priority": 1
-    }
-  ]
+  "default_rule": "default.md",
+  "path_rule_map": {
+    "api/**/*.py": "security_api.md",
+    "**/*.py": "python.md"
+  }
 }
 \`\`\`
 
-In addition to filename matching, \`TeamRuleEngine\` sniffs diff content for sensitive APIs (SQL interpolation, \`eval\`, \`subprocess\`, secrets, TLS disable flags) so security rules apply automatically even in unconventional modules.
+In addition to glob matching, \`TeamRuleEngine\` sniffs diff content for sensitive APIs (\`@app.post\`, \`jwt\`, \`authorization\`, \`execute(f"\`, \`sqlite3.connect\`) so \`security_api.md\` elevates automatically. Inspect live rules and learned human dismissals inside Live Studio via **Rules & Memory** (\`GET /api/rules\`, \`GET /api/memory/feedback\`).
 `,
   },
   studio: {
     slug: 'studio',
     title: 'Web Studio & Session Viewer',
     markdown: `
-The VeriPR Studio replicates the full OpenCodeReview Viewer workflow directly inside your browser via \`veripr serve\`.
+The VeriPR Studio delivers the complete grounded review workflow inside your browser via \`veripr serve\`.
 
 ## Capabilities
 
-- **Repositories & Sessions:** Browse grouped repositories, search by path, and launch new local or GitHub PR reviews.
-- **Review Tab:** Inspect Coverage & Anti-Hallucination counts, Token & Eval stats, Severity / Category / Gate filters (\`Verified\` vs \`Quarantined Hallucinations\`), local Fixed/Ignored marks, numbered Existing Code vs Suggested Change diffs, and HITL controls.
+- **Repositories & Sessions:** Browse grouped repositories, inspect **Rules & Memory**, run the **1-Click Vulnerable PR Demo**, or review any local path or GitHub repo/PR URL.
+- **Review Tab:** Inspect Coverage & Anti-Hallucination counts, Token & Eval stats, Severity / Category / Gate filters (\`Verified\` vs \`Quarantined Hallucinations\`), LCS **Line Diff**, **Verify in Sandbox** (detached \`git worktree\` + \`py_compile\` / \`pytest\`), and HITL approval controls.
 - **Analysis & Traces Tab:** Click any \`[[obs-xxxxxx]]\` citation chip to jump directly to the exact tool output in the Evidence Ledger and inspect every Future AGI OpenTelemetry span waterfall bar.
-- **Compare Sessions:** Diff any two sessions on the same repository into \`New\`, \`Persisting\`, \`Resolved\`, and \`Not reviewed\` buckets.
-- **Export Offline HTML:** Download any session via \`/api/runs/{run_id}/export\` as a standalone, self-contained HTML artifact.
+- **Trajectory Explorer & Observatory:** Run live SQL/ATQL queries and genuine counterfactual branches in Studio or at \`/observatory\`.
+- **Interactive Red-Team Lab (\`/benchmark\`):** Test arbitrary code & candidate claims live against \`POST /api/gate/probe\` across all 4 verification layers.
+- **Offline HTML & SARIF 2.1.0 Export:** Download standalone HTML (\`/api/runs/{run_id}/export\`) or GitHub Code Scanning SARIF 2.1.0 (\`/api/runs/{run_id}/export.sarif\`, verified findings only).
 `,
   },
   'github-bridge': {
     slug: 'github-bridge',
-    title: 'GitHub PR Bridge',
+    title: 'GitHub PR Bridge & CI SARIF Gate',
     markdown: `
-Review remote GitHub pull requests directly using an authenticated \`gh\` CLI installation.
+Review remote GitHub pull requests directly using an authenticated \`gh\` CLI installation or a \`GITHUB_TOKEN\` environment variable (ideal for headless CI and Render deployments).
 
-## Fetching & Posting
+## Fetching, SARIF Export & CI Severity Gate
 
 \`\`\`bash
-veripr review --repo /path/to/local/clone --pr owner/repo#123
+veripr review --repo . --mode range --base origin/main --head HEAD --sarif veripr.sarif --fail-on high
+veripr review --pr owner/repo#123
 \`\`\`
 
-Or run straight from the Web Studio by entering \`owner/repo#123\` in the **New Review** drawer.
+- \`--sarif veripr.sarif\` emits OASIS **SARIF 2.1.0** containing **only verified findings** ready for \`github/codeql-action/upload-sarif@v3\`.
+- \`--fail-on <critical|high|medium|low>\` returns exit code \`2\` strictly on verified findings at or above severity — quarantined hallucinations never break CI.
+- See \`docs/examples/github-action-veripr-pr.yml\` for a drop-in GitHub Actions workflow.
 
-## Approval-First Gate
+## Approval-First PR Comment Gate
 
 Posting comments back to GitHub (\`POST /api/runs/{run_id}/post-github\`) requires:
 1. Findings must hold \`status === "verified"\`.
@@ -335,23 +336,21 @@ Requests with zero approved findings return HTTP \`409 Conflict\` so unreviewed 
     slug: 'security',
     title: 'Host Guard & Safety Controls',
     markdown: `
-Localhost developer servers can be targeted by DNS-rebinding or unapproved file-write tricks if left unprotected. VeriPR hardens both boundaries by default.
+VeriPR hardens local developer sessions and public cloud deployments (Render) by default across network, filesystem, git, SQL, and patch boundaries.
 
-## DNS-Rebinding Host Allowlist
+## Host Allowlist, CSRF & Security Headers
 
-\`veripr/server.py\` wraps all HTTP and static routes in \`host_and_security_headers\` middleware rejecting unexpected \`Host\` headers with HTTP \`403\` (default allowed: \`127.0.0.1,localhost,testserver\`).
+Both \`veripr/server.py\` and \`veripr/observatory_proxy.py\` enforce:
+- DNS-rebinding \`Host\` allowlist (\`VERIPR_ALLOWED_HOSTS\`, plus \`.onrender.com\` when deployed on Render).
+- Same-origin \`Origin\` checks blocking cross-site browser requests (\`403\`).
+- \`X-Content-Type-Options: nosniff\`, \`X-Frame-Options: DENY\`, \`Referrer-Policy: no-referrer\`, \`Permissions-Policy\`, and strict \`Content-Security-Policy\`.
+- Optional \`VERIPR_ACCESS_TOKEN\` Bearer / \`X-VeriPR-Token\` gate for public cloud deployments, plus automatic local-filesystem isolation on Render.
 
-## Strict Security Headers
+## Secret Blocking, Single-Target Patches & Read-Only SQL
 
-Responses enforce:
-- \`X-Content-Type-Options: nosniff\`
-- \`X-Frame-Options: DENY\`
-- \`Referrer-Policy: no-referrer\`
-- \`Content-Security-Policy: default-src 'self'; ... frame-ancestors 'none'\`
-
-## Path Containment & Patch Verification
-
-All repository read/search tools restrict targets strictly inside the configured repository root (\`is_relative_to\`), and patch application requires both explicit human approval and a clean \`git apply --check\`.
+- \`is_sensitive_repo_path\` blocks \`.env\`, \`.env.*\`, \`*.pem\`, \`*.key\`, SSH keys, and \`.git/*\` from repository scans and LLM tools.
+- \`validate_patch_targets\` ensures every sandboxed or applied patch touches exactly one non-sensitive file matching the finding target.
+- \`/api/v1/*\` Observatory proxy restricts endpoints to a strict allowlist and validates \`POST /api/v1/query\` through \`validate_readonly_sql\` (blocking SQL comments and mutating/export verbs).
 `,
   },
 };

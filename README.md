@@ -6,6 +6,7 @@
 
 *Deterministic Quote Anchoring · Immutable `[[obs-xxxxxx]]` Evidence · Future AGI `traceAI` & `turing` Evals · TrajectDB OTLP/ATQL & Counterfactual Branching · Isolated Git Worktree Sandbox*
 
+[![VeriPR CI](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml/badge.svg)](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![FastAPI + React](https://img.shields.io/badge/Stack-FastAPI%20%2B%20React%2018-009688?logo=fastapi&logoColor=white)](veripr/server.py)
 [![Future AGI](https://img.shields.io/badge/Future%20AGI-TraceAI%20%2B%20Turing%20Evals-2BDE5E)](veripr/telemetry.py)
@@ -113,7 +114,7 @@ veripr/
 ├── frontend/                 # Vite + React 18 + TypeScript + Tailwind SPA + NeuralMatrixCanvas
 ├── scripts/                  # Render build & startup automation scripts
 ├── benchmarks/               # 8-scenario / 16-candidate hallucination benchmark dataset
-├── tests/                    # Automated test suite (25 tests: anchoring, ledger, agent, HITL, security, SARIF, Gate Probe, TrajectDB)
+├── tests/                    # Automated test suite (26 tests: anchoring, ledger, agent, HITL, security, SARIF, Gate Probe, sandbox pytest, TrajectDB)
 ├── .github/workflows/ci.yml  # Automated GitHub Actions CI (pytest + 8/8 benchmark gate + React build)
 ├── docs/examples/            # Drop-in GitHub Actions PR review + SARIF 2.1.0 Code Scanning workflow
 ├── docs/assets/              # Vector brand logo & architecture diagram SVGs

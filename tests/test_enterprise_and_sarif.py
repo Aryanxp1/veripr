@@ -251,3 +251,57 @@ def test_live_four_layer_gate_probe_and_sqlite_wal(tmp_path: Path, monkeypatch) 
     assert all(layer["passed"] for layer in real_json["layers"])
     assert "--- a/api/orders.py" in real_json["patch_diff"]
 
+
+def test_demo_repo_runs_real_pytest_in_sandbox_and_gzip_cache_headers(tmp_path: Path) -> None:
+    from veripr.anchor import anchor_or_relocate, build_unified_patch
+    from veripr.diff_parser import load_git_diff
+    from veripr.sandbox import verify_patch_in_sandbox
+    from veripr.trajectory import ensure_counterfactual_demo_repo
+
+    demo_dir = ensure_counterfactual_demo_repo(tmp_path / "demo_repo")
+    assert (demo_dir / "tests" / "test_orders.py").is_file()
+
+    diffs, _ = load_git_diff(demo_dir, mode="workspace")
+    assert len(diffs) == 1
+    df = diffs[0]
+    existing = '    query = f"SELECT id, total_cents, card_last4 FROM orders WHERE org_slug = \'{org_slug}\'"'
+    anchor = anchor_or_relocate(existing, df.display_path, diffs)
+    assert anchor.anchored is True
+    patch = build_unified_patch(
+        df,
+        anchor.start_line,
+        anchor.end_line,
+        '    query = "SELECT id, total_cents, card_last4 FROM orders WHERE org_slug = ?"',
+    )
+    finding = Finding(
+        id="f-demo-sb",
+        path="api/orders.py",
+        title="SQLi",
+        content="Use parameterized SQL.",
+        existing_code=existing,
+        suggestion_code='    query = "SELECT id, total_cents, card_last4 FROM orders WHERE org_slug = ?"',
+        patch_diff=patch,
+        patch_valid=True,
+        anchor=anchor,
+        status="verified",
+    )
+    sb = verify_patch_in_sandbox(demo_dir, finding)
+    assert sb.ran is True
+    assert sb.ok is True
+    assert "py_compile" in sb.command
+    assert "pytest" in sb.command
+
+    client = TestClient(create_app(db_path=tmp_path / "cache.db"))
+    html_res = client.get("/")
+    assert html_res.status_code == 200
+    assert html_res.headers.get("cache-control") == "no-cache"
+    import re as _re
+
+    js_assets = _re.findall(r'src="(/assets/[^"]+\.js)"', html_res.text)
+    assert js_assets
+    asset_res = client.get(js_assets[0], headers={"Accept-Encoding": "gzip"})
+    assert asset_res.status_code == 200
+    assert "immutable" in (asset_res.headers.get("cache-control") or "")
+    assert asset_res.headers.get("content-encoding") == "gzip"
+
+
