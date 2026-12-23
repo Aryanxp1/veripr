@@ -299,6 +299,37 @@ interface E2EBenchmarkReport {
   message?: string;
 }
 
+interface PublicPRReport {
+  available?: boolean;
+  executed_at?: string;
+  model?: string;
+  cases_evaluated?: number;
+  caveat?: string;
+  veripr?: {
+    bugs_found: number;
+    bugs_missed: number;
+    false_alarms: number;
+    recall_pct: number;
+    precision_pct: number;
+    hallucinations_quarantined: number;
+    turing_eval_count: number;
+    local_fallback_eval_count: number;
+    unverified_eval_count: number;
+    errors: number;
+    total_tokens: number;
+  };
+  plain_baseline?: {
+    bugs_found: number;
+    bugs_missed: number;
+    false_alarms: number;
+    recall_pct: number;
+    precision_pct: number;
+    errors: number;
+    total_tokens: number;
+  };
+  message?: string;
+}
+
 export default function BenchmarkPage() {
   const { editionId = latestEdition.id } = useParams();
   const [selectedId, setSelectedId] = useState(editions.some((e) => e.id === editionId) ? editionId : latestEdition.id);
@@ -311,12 +342,19 @@ export default function BenchmarkPage() {
   const [e2eReport, setE2EReport] = useState<E2EBenchmarkReport | null>(null);
   const [e2eRunning, setE2ERunning] = useState(false);
   const [e2eErr, setE2EErr] = useState('');
+  const [publicPrReport, setPublicPrReport] = useState<PublicPRReport | null>(null);
 
   useEffect(() => {
     fetch('/api/benchmark/e2e')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setE2EReport(data as E2EBenchmarkReport);
+      })
+      .catch(() => {});
+    fetch('/api/benchmark/public-prs')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setPublicPrReport(data as PublicPRReport);
       })
       .catch(() => {});
   }, []);
@@ -627,6 +665,53 @@ export default function BenchmarkPage() {
             </p>
           )}
         </section>
+
+        {publicPrReport?.available && publicPrReport.veripr && publicPrReport.plain_baseline && (
+          <section style={{ marginTop: 28, padding: 20, borderRadius: 10, border: '1px solid rgba(56,189,248,0.35)', background: 'rgba(56,189,248,0.04)' }}>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: '#fff' }}>
+              Real Public PR Benchmark ({publicPrReport.cases_evaluated ?? 24} Merged PRs vs. Plain Baseline)
+            </h2>
+            <p style={{ margin: '6px 0 14px', fontSize: 12.5, color: '#9ca3af' }}>
+              Same model (<code>{publicPrReport.model}</code>), linked later fix PRs as proof.
+              {publicPrReport.caveat ? ` ${publicPrReport.caveat}` : ''}
+            </p>
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.12)', textAlign: 'left', color: '#9ca3af' }}>
+                    <th style={{ padding: '8px 10px' }}>System</th>
+                    <th style={{ padding: '8px 10px' }}>Bugs Found</th>
+                    <th style={{ padding: '8px 10px' }}>Missed</th>
+                    <th style={{ padding: '8px 10px' }}>False Alarms</th>
+                    <th style={{ padding: '8px 10px' }}>Errors</th>
+                    <th style={{ padding: '8px 10px' }}>Tokens</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+                    <td style={{ padding: '8px 10px', color: '#2BDE5E', fontWeight: 600 }}>VeriPR Full Agent</td>
+                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.veripr.bugs_found} / {publicPrReport.cases_evaluated} ({publicPrReport.veripr.recall_pct}%)</td>
+                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.veripr.bugs_missed}</td>
+                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.veripr.false_alarms}</td>
+                    <td style={{ padding: '8px 10px', color: publicPrReport.veripr.errors === 0 ? '#2BDE5E' : '#f87171' }}>{publicPrReport.veripr.errors}</td>
+                    <td style={{ padding: '8px 10px', color: '#9ca3af' }}>{publicPrReport.veripr.total_tokens.toLocaleString()}</td>
+                  </tr>
+                  <tr>
+                    <td style={{ padding: '8px 10px', color: '#cbd5e1', fontWeight: 600 }}>Plain Single-Prompt Baseline</td>
+                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.plain_baseline.bugs_found} / {publicPrReport.cases_evaluated} ({publicPrReport.plain_baseline.recall_pct}%)</td>
+                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.plain_baseline.bugs_missed}</td>
+                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.plain_baseline.false_alarms}</td>
+                    <td style={{ padding: '8px 10px', color: publicPrReport.plain_baseline.errors === 0 ? '#2BDE5E' : '#f87171' }}>{publicPrReport.plain_baseline.errors}</td>
+                    <td style={{ padding: '8px 10px', color: '#9ca3af' }}>{publicPrReport.plain_baseline.total_tokens.toLocaleString()}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div style={{ marginTop: 10, fontSize: 11.5, color: '#9ca3af' }}>
+              Check labels — turing: <code>{publicPrReport.veripr.turing_eval_count}</code>, local fallback: <code>{publicPrReport.veripr.local_fallback_eval_count}</code>, unverified: <code>{publicPrReport.veripr.unverified_eval_count}</code> · Measured live on <code>{publicPrReport.executed_at}</code>.
+            </div>
+          </section>
+        )}
 
         {liveError && (
           <p style={{ marginTop: 16, color: '#f87171', fontSize: 13 }}>
