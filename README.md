@@ -70,7 +70,14 @@ veripr review --repo . --mode auto   # or: python start.py / veripr serve --open
    - **`unverified`** — evaluator errored or unavailable (fails closed: `passed=False`).
 4. **Diff-Proof Fact-Checker & Docker-Only Sandbox:** Conservative diff-proof filtering (`quarantined_fact_check`), followed by network-isolated Docker testing and fail-closed human-approved patch application.
 
-> Optional trajectory layer (**TrajectDB** OTLP, SQL/ATQL, Observatory, and counterfactual branching) is documented in [`docs/trajectdb.md`](docs/trajectdb.md) with zero core code removed.
+> **TrajectDB Trajectory Layer & Observatory ([`docs/trajectdb.md`](docs/trajectdb.md)):** Layered optionally on top of SQLite (gracefully offline-safe) to ingest full agent OTLP traces (`/v1/traces`), log HITL & Docker sandbox scores, query runs via read-only SQL & ATQL (`SHOW TREE`, `ANALYZE CACHE`, `DIFF TRAJECTORIES`), inspect spans in a Langfuse-style Waterfall/Tree Observatory (`/observatory` & `:4318`), and execute **real step-level Copy-on-Write counterfactual branching** (*"What would VeriPR have concluded with a different model or team rule set?"*).
+
+---
+
+## Studio & Observatory Workspace
+
+- **VeriPR Studio (`/studio`):** Sidebar-driven workspace with a **Review Inbox** (`All` / `Needs Review` / `Clean`), 1-line Quick Review Bar, collapsible **PR Walkthrough** card (Merge Risk badge, Effort `N/5`, Resolution Progress), and a **2-pane split file-tree workbench** (`M`/`A`/`D` indicators, inline colored unified diff, `F` Focus Mode, `J`/`K` file stepping) plus human-gated Approve / Reject / Docker Verify / Apply Patch controls.
+- **TrajectDB Observatory (`/observatory` & `:4318`):** Matching sidebar layout with auto-loaded trace picker, toggleable **Waterfall / Tree** span explorer, 4-tab **Span Inspector** (`Span Details` with one-click **`Replay from Step N`**, `Prompt Cache` reuse bar, `Replay Plan`, `Raw JSON`), read-only SQL/ATQL Console, and clickable Search & Cluster cards.
 
 ---
 
