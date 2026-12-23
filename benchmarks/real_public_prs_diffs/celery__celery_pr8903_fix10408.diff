@@ -1,0 +1,57 @@
+diff --git a/celery/canvas.py b/celery/canvas.py
+index 70c7b139212..cb76a218013 100644
+--- a/celery/canvas.py
++++ b/celery/canvas.py
+@@ -1225,6 +1225,12 @@ def prepare_steps(self, args, kwargs, tasks,
+                         task, body=prev_task,
+                         root_id=root_id, app=app,
+                     )
++                if tasks:
++                    prev_task = tasks[-1]
++                    prev_res = results[-1]
++                else:
++                    prev_task = None
++                    prev_res = None
+ 
+             if is_last_task:
+                 # chain(task_id=id) means task id is set for the last task
+diff --git a/t/integration/test_canvas.py b/t/integration/test_canvas.py
+index 45cd24f6949..bb5b80ffa67 100644
+--- a/t/integration/test_canvas.py
++++ b/t/integration/test_canvas.py
+@@ -1096,6 +1096,18 @@ def test_chaining_upgraded_chords_mixed_canvas_protocol_2(
+         # Cleanup
+         redis_connection.delete(redis_key, 'Done')
+ 
++    def test_group_in_center_of_chain(self, manager):
++        try:
++            manager.app.backend.ensure_chords_allowed()
++        except NotImplementedError as e:
++            raise pytest.skip(e.args[0])
++
++        t1 = chain(tsum.s(), group(add.s(8), add.s(16)), tsum.s() | add.s(32))
++        t2 = chord([tsum, tsum], t1)
++        t3 = chord([add.s(0, 1)], t2)
++        res = t3.apply_async()  # should not raise
++        assert res.get(timeout=TIMEOUT) == 60
++
+ 
+ class test_result_set:
+ 
+diff --git a/t/unit/tasks/test_canvas.py b/t/unit/tasks/test_canvas.py
+index b4d03a56e3c..9bd4f6b75dd 100644
+--- a/t/unit/tasks/test_canvas.py
++++ b/t/unit/tasks/test_canvas.py
+@@ -819,6 +819,12 @@ def link_chain(sig):
+         assert signature(flat_chain.tasks[1].options['link'][0]) == signature('link_b')
+         assert signature(flat_chain.tasks[1].options['link_error'][0]) == signature('link_ab')
+ 
++    def test_group_in_center_of_chain(self):
++        t1 = chain(self.add.si(1, 1), group(self.add.si(1, 1), self.add.si(1, 1)),
++                   self.add.si(1, 1) | self.add.si(1, 1))
++        t2 = chord([self.add.si(1, 1), self.add.si(1, 1)], t1)
++        t2.freeze()  # should not raise
++
+ 
+ class test_group(CanvasCase):
+     def test_repr(self):

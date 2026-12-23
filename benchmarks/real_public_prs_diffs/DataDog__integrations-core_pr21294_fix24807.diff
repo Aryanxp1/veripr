@@ -1,0 +1,12 @@
+diff --git a/clickhouse/datadog_checks/clickhouse/utils.py b/clickhouse/datadog_checks/clickhouse/utils.py
+index 3024d4f08433a..92a2d1bbebf53 100644
+--- a/clickhouse/datadog_checks/clickhouse/utils.py
++++ b/clickhouse/datadog_checks/clickhouse/utils.py
+@@ -25,3 +25,7 @@ def scrub(self, error):
+ 
+ def compact_query(query):
+     return re.sub(r'\n\s+', ' ', query.strip())
++
++
++def parse_version(version: str) -> list[int]:
++    return [int(v) for v in version.split('.')]

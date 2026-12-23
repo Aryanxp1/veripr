@@ -1,0 +1,55 @@
+diff --git a/CHANGES b/CHANGES
+index 5666b1f8c..a79d801d8 100644
+--- a/CHANGES
++++ b/CHANGES
+@@ -4,6 +4,8 @@ Werkzeug Changelog
+ Version 0.11.6
+ --------------
+ 
++- werkzeug.serving: Still show the client address on bad requests.
++
+ Version 0.11.5
+ --------------
+ 
+diff --git a/tests/test_serving.py b/tests/test_serving.py
+index d42681802..9954f396e 100644
+--- a/tests/test_serving.py
++++ b/tests/test_serving.py
+@@ -211,4 +211,6 @@ def app(environ, start_response):
+     with pytest.raises(requests.exceptions.ConnectionError):
+         requests.get('https://%s/' % server.addr)
+ 
+-    assert 'Traceback' not in server.logfile.read()
++    log = server.logfile.read()
++    assert 'Traceback' not in log
++    assert '\n127.0.0.1' in log
+diff --git a/werkzeug/serving.py b/werkzeug/serving.py
+index 712cdc554..eafb1cde3 100644
+--- a/werkzeug/serving.py
++++ b/werkzeug/serving.py
+@@ -113,8 +113,8 @@ def shutdown_server():
+             'QUERY_STRING':         wsgi_encoding_dance(request_url.query),
+             'CONTENT_TYPE':         self.headers.get('Content-Type', ''),
+             'CONTENT_LENGTH':       self.headers.get('Content-Length', ''),
+-            'REMOTE_ADDR':          self.client_address[0],
+-            'REMOTE_PORT':          self.client_address[1],
++            'REMOTE_ADDR':          self.address_string(),
++            'REMOTE_PORT':          self.port_integer(),
+             'SERVER_NAME':          self.server.server_address[0],
+             'SERVER_PORT':          str(self.server.server_address[1]),
+             'SERVER_PROTOCOL':      self.request_version
+@@ -263,10 +263,10 @@ def version_string(self):
+         return BaseHTTPRequestHandler.version_string(self).strip()
+ 
+     def address_string(self):
+-        if getattr(self, 'environ', None):
+-            return self.environ['REMOTE_ADDR']
+-        else:
+-            return ''
++        return self.client_address[0]
++
++    def port_integer(self):
++        return self.client_address[1]
+ 
+     def log_request(self, code='-', size='-'):
+         self.log('info', '"%s" %s %s', self.requestline, code, size)

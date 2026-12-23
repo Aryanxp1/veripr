@@ -1,0 +1,604 @@
+[
+  {
+    "id": "pydantic__pydantic_pr2364_fix3819",
+    "repo": "pydantic/pydantic",
+    "bug_pr_number": 2364,
+    "bug_pr_url": "https://github.com/pydantic/pydantic/pull/2364",
+    "bug_pr_title": "Fix generic BaseModel schema generation (rebase)",
+    "bug_commit_sha": "82fb6ebfc9bebcd8793abed77a86e1a3929d868f",
+    "fix_pr_number": 3819,
+    "fix_pr_url": "https://github.com/pydantic/pydantic/pull/3819",
+    "fix_pr_title": "Fix regression in handling of nested dataclasses in `get_flat_models_from_field`",
+    "fix_commit_sha": "faee3301eb2c0d4157150a2f4cde2b4edb32ac8e",
+    "target_paths": [
+      "pydantic/schema.py"
+    ],
+    "primary_target_path": "pydantic/schema.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/pydantic__pydantic_pr2364_fix3819.diff",
+    "diff_bytes": 6398,
+    "bug_summary": "Fix regression in handling of nested dataclasses in `get_flat_models_from_field`",
+    "bug_keywords": [
+      "get_flat_models_from_field",
+      "nested",
+      "dataclasses"
+    ]
+  },
+  {
+    "id": "DataDog__integrations-core_pr21294_fix24807",
+    "repo": "DataDog/integrations-core",
+    "bug_pr_number": 21294,
+    "bug_pr_url": "https://github.com/DataDog/integrations-core/pull/21294",
+    "bug_pr_title": "Update the list of supported ClickHouse versions to the latest and relevant metrics",
+    "bug_commit_sha": "ea18f7f54e10ad9fcd793c202eacfd8c6bfccb77",
+    "fix_pr_number": 24807,
+    "fix_pr_url": "https://github.com/DataDog/integrations-core/pull/24807",
+    "fix_pr_title": "Handle non-numeric version suffixes in ClickHouse version parsing",
+    "fix_commit_sha": "8d78fd902560554fa7da08a6aa78e95a37345ce0",
+    "target_paths": [
+      "clickhouse/datadog_checks/clickhouse/utils.py"
+    ],
+    "primary_target_path": "clickhouse/datadog_checks/clickhouse/utils.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/DataDog__integrations-core_pr21294_fix24807.diff",
+    "diff_bytes": 472,
+    "bug_summary": "Handle non-numeric version suffixes in ClickHouse version parsing",
+    "bug_keywords": [
+      "parse_version",
+      "numeric",
+      "version",
+      "suffixes",
+      "clickhouse",
+      "parsing"
+    ]
+  },
+  {
+    "id": "vllm-project__vllm_pr47058_fix50137",
+    "repo": "vllm-project/vllm",
+    "bug_pr_number": 47058,
+    "bug_pr_url": "https://github.com/vllm-project/vllm/pull/47058",
+    "bug_pr_title": "Remove more unnecessary `load_weights` methods",
+    "bug_commit_sha": "1ab952293587a53dd80c339324596f4168482290",
+    "fix_pr_number": 50137,
+    "fix_pr_url": "https://github.com/vllm-project/vllm/pull/50137",
+    "fix_pr_title": "[Bugfix] Don't transpose fused MoE quantization scales in `RoutedExperts.load_weights`",
+    "fix_commit_sha": "94e9ef0768d0297299069502bf46813dc7479ce5",
+    "target_paths": [
+      "vllm/model_executor/layers/fused_moe/routed_experts.py"
+    ],
+    "primary_target_path": "vllm/model_executor/layers/fused_moe/routed_experts.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/vllm-project__vllm_pr47058_fix50137.diff",
+    "diff_bytes": 10169,
+    "bug_summary": "[Bugfix] Don't transpose fused MoE quantization scales in `RoutedExperts.load_weights`",
+    "bug_keywords": [
+      "routedexperts.load_weights",
+      "transpose",
+      "fused",
+      "quantization",
+      "scales",
+      "routedexperts",
+      "load_weights"
+    ]
+  },
+  {
+    "id": "Hardonian__Foundry_pr18_fix20",
+    "repo": "Hardonian/Foundry",
+    "bug_pr_number": 18,
+    "bug_pr_url": "https://github.com/Hardonian/Foundry/pull/18",
+    "bug_pr_title": "Potential fix for code scanning alert no. 1: Clear-text logging of sensitive information",
+    "bug_commit_sha": "333e1503110fb5feaa607ac77f4c14f6a1799274",
+    "fix_pr_number": 20,
+    "fix_pr_url": "https://github.com/Hardonian/Foundry/pull/20",
+    "fix_pr_title": "fix(cli): stop redacting public key/signature artifacts (restores promote, greens CI)",
+    "fix_commit_sha": "7a0d36f57b8c195b1a9a439f855ccf9961edc0fe",
+    "target_paths": [
+      "src/hardonian_foundry/cli.py"
+    ],
+    "primary_target_path": "src/hardonian_foundry/cli.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/Hardonian__Foundry_pr18_fix20.diff",
+    "diff_bytes": 1209,
+    "bug_summary": "fix(cli): stop redacting public key/signature artifacts (restores promote, greens CI)",
+    "bug_keywords": [
+      "offline-baseline",
+      "redacting",
+      "signature",
+      "artifacts"
+    ]
+  },
+  {
+    "id": "vllm-project__vllm_pr51695_fix54573",
+    "repo": "vllm-project/vllm",
+    "bug_pr_number": 51695,
+    "bug_pr_url": "https://github.com/vllm-project/vllm/pull/51695",
+    "bug_pr_title": "[MOE] Standardize and abstract fused shared expert optimization selection",
+    "bug_commit_sha": "88b2bff2c63d0f28396451f1199d09ee0f3e2d88",
+    "fix_pr_number": 54573,
+    "fix_pr_url": "https://github.com/vllm-project/vllm/pull/54573",
+    "fix_pr_title": "[Fix] Fix FSE compatibility detection for Quark-produced models",
+    "fix_commit_sha": "2fe5cef35eddcaf1c74104002f9abbfe32f9ef4d",
+    "target_paths": [
+      "vllm/model_executor/layers/fused_moe/utils.py",
+      "vllm/model_executor/layers/quantization/utils/config_utils.py"
+    ],
+    "primary_target_path": "vllm/model_executor/layers/fused_moe/utils.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/vllm-project__vllm_pr51695_fix54573.diff",
+    "diff_bytes": 10807,
+    "bug_summary": "[Fix] Fix FSE compatibility detection for Quark-produced models",
+    "bug_keywords": [
+      "compatibility",
+      "detection",
+      "quark"
+    ]
+  },
+  {
+    "id": "urllib3__urllib3_pr5095_fix5260",
+    "repo": "urllib3/urllib3",
+    "bug_pr_number": 5095,
+    "bug_pr_url": "https://github.com/urllib3/urllib3/pull/5095",
+    "bug_pr_title": "Reject invalid URL hosts",
+    "bug_commit_sha": "6284887af1dfc58a221d0e5690bf9a2b77213aef",
+    "fix_pr_number": 5260,
+    "fix_pr_url": "https://github.com/urllib3/urllib3/pull/5260",
+    "fix_pr_title": "Fix several issues with IPv6 and IPv6 zone IDs",
+    "fix_commit_sha": "ed0ed075c6b93f7c515ebd3abe9a7248507ef8c5",
+    "target_paths": [
+      "src/urllib3/util/url.py"
+    ],
+    "primary_target_path": "src/urllib3/util/url.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/urllib3__urllib3_pr5095_fix5260.diff",
+    "diff_bytes": 19422,
+    "bug_summary": "Fix several issues with IPv6 and IPv6 zone IDs",
+    "bug_keywords": [
+      "httpconnectionpool",
+      "httpsconnectionpool",
+      "ipv6",
+      "zone"
+    ]
+  },
+  {
+    "id": "pallets__flask_pr2256_fix2737",
+    "repo": "pallets/flask",
+    "bug_pr_number": 2256,
+    "bug_pr_url": "https://github.com/pallets/flask/pull/2256",
+    "bug_pr_title": "refactor make_response to be easier to follow",
+    "bug_commit_sha": "970a8009f1842d6be8c04f3adea3c2ec97d7eff5",
+    "fix_pr_number": 2737,
+    "fix_pr_url": "https://github.com/pallets/flask/pull/2737",
+    "fix_pr_title": "fix #2736 - remove explicit check for list as a return value in make_response",
+    "fix_commit_sha": "d4fb9d564e4c0afe978e5953b58dfc6ce0fd08fb",
+    "target_paths": [
+      "flask/app.py"
+    ],
+    "primary_target_path": "flask/app.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/pallets__flask_pr2256_fix2737.diff",
+    "diff_bytes": 15590,
+    "bug_summary": "fix #2736 - remove explicit check for list as a return value in make_response",
+    "bug_keywords": [
+      "make_response"
+    ]
+  },
+  {
+    "id": "pallets__werkzeug_pr892_fix1097",
+    "repo": "pallets/werkzeug",
+    "bug_pr_number": 892,
+    "bug_pr_url": "https://github.com/pallets/werkzeug/pull/892",
+    "bug_pr_title": "Allow logging before run_wsgi is called.",
+    "bug_commit_sha": "266db23f4a14a34e72f2b35af7156e9537162084",
+    "fix_pr_number": 1097,
+    "fix_pr_url": "https://github.com/pallets/werkzeug/pull/1097",
+    "fix_pr_title": "Fix regression from PR #892: Werkzeug didn't log the IP of a remote client behind a reverse proxy",
+    "fix_commit_sha": "940baabf298f8b57340651c985bb30c64c2e4ca3",
+    "target_paths": [
+      "werkzeug/serving.py"
+    ],
+    "primary_target_path": "werkzeug/serving.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/pallets__werkzeug_pr892_fix1097.diff",
+    "diff_bytes": 2098,
+    "bug_summary": "Fix regression from PR #892: Werkzeug didn't log the IP of a remote client behind a reverse proxy",
+    "bug_keywords": [
+      "proxyfix",
+      "werkzeug",
+      "remote",
+      "client",
+      "behind",
+      "reverse",
+      "proxy"
+    ]
+  },
+  {
+    "id": "pallets__werkzeug_pr660_fix667",
+    "repo": "pallets/werkzeug",
+    "bug_pr_number": 660,
+    "bug_pr_url": "https://github.com/pallets/werkzeug/pull/660",
+    "bug_pr_title": "routing.build: Allow multiple values for the same field",
+    "bug_commit_sha": "32d47df2b9e99b9efb24e90f1322aedcc80718b1",
+    "fix_pr_number": 667,
+    "fix_pr_url": "https://github.com/pallets/werkzeug/pull/667",
+    "fix_pr_title": "Fix regression from #660",
+    "fix_commit_sha": "b56d94b2ec1875a75d351e26e7a6053683c7b6a4",
+    "target_paths": [
+      "werkzeug/routing.py"
+    ],
+    "primary_target_path": "werkzeug/routing.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/pallets__werkzeug_pr660_fix667.diff",
+    "diff_bytes": 1809,
+    "bug_summary": "Fix regression from #660",
+    "bug_keywords": [
+      "url_for"
+    ]
+  },
+  {
+    "id": "pallets__werkzeug_pr1540_fix1542",
+    "repo": "pallets/werkzeug",
+    "bug_pr_number": 1540,
+    "bug_pr_url": "https://github.com/pallets/werkzeug/pull/1540",
+    "bug_pr_title": "break cycle in chained exceptions",
+    "bug_commit_sha": "bdc17e4cd10bbb17449006cef385ec953a11fc36",
+    "fix_pr_number": 1542,
+    "fix_pr_url": "https://github.com/pallets/werkzeug/pull/1542",
+    "fix_pr_title": "Fix unhashable exception types",
+    "fix_commit_sha": "2cbdf2b02273daccf85845b1e1569096e65ffe58",
+    "target_paths": [
+      "src/werkzeug/debug/tbtools.py"
+    ],
+    "primary_target_path": "src/werkzeug/debug/tbtools.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/pallets__werkzeug_pr1540_fix1542.diff",
+    "diff_bytes": 2308,
+    "bug_summary": "Fix unhashable exception types",
+    "bug_keywords": [
+      "unhashable",
+      "exception"
+    ]
+  },
+  {
+    "id": "pallets__click_pr3126_fix3504",
+    "repo": "pallets/click",
+    "bug_pr_number": 3126,
+    "bug_pr_url": "https://github.com/pallets/click/pull/3126",
+    "bug_pr_title": "Fix: Ensure fish completion handles multiline help strings correctly",
+    "bug_commit_sha": "19fd4d6e18bc9fce451f92f422696b11169faa57",
+    "fix_pr_number": 3504,
+    "fix_pr_url": "https://github.com/pallets/click/pull/3504",
+    "fix_pr_title": "Properly support multiline help string and fix broken fish completion from #3126",
+    "fix_commit_sha": "c3535905c77a29afc84861b29d3ad366ce5451bd",
+    "target_paths": [
+      "src/click/shell_completion.py"
+    ],
+    "primary_target_path": "src/click/shell_completion.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/pallets__click_pr3126_fix3504.diff",
+    "diff_bytes": 5289,
+    "bug_summary": "Properly support multiline help string and fix broken fish completion from #3126",
+    "bug_keywords": [
+      "multiline",
+      "help",
+      "string",
+      "fish",
+      "completion"
+    ]
+  },
+  {
+    "id": "psf__black_pr5039_fix5667",
+    "repo": "psf/black",
+    "bug_pr_number": 5039,
+    "bug_pr_url": "https://github.com/psf/black/pull/5039",
+    "bug_pr_title": "Harden blackd browser-facing request handling",
+    "bug_commit_sha": "69973fd6950985fbeb1090d96da717dc4d8380b0",
+    "fix_pr_number": 5667,
+    "fix_pr_url": "https://github.com/psf/black/pull/5667",
+    "fix_pr_title": "Fix blackd startup on Windows with more than 61 logical CPUs",
+    "fix_commit_sha": "8061c6842563cb8300ccd8f722062f8fd421e42f",
+    "target_paths": [
+      "src/blackd/__init__.py"
+    ],
+    "primary_target_path": "src/blackd/__init__.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/psf__black_pr5039_fix5667.diff",
+    "diff_bytes": 16311,
+    "bug_summary": "Fix blackd startup on Windows with more than 61 logical CPUs",
+    "bug_keywords": [
+      "blackd",
+      "startup",
+      "windows",
+      "logical",
+      "cpus"
+    ]
+  },
+  {
+    "id": "psf__black_pr5237_fix5650",
+    "repo": "psf/black",
+    "bug_pr_number": 5237,
+    "bug_pr_url": "https://github.com/psf/black/pull/5237",
+    "bug_pr_title": "Report parse errors as file:line:column",
+    "bug_commit_sha": "74371e2041a3120a049ced8f1cab0e7a6bc8ecd3",
+    "fix_pr_number": 5650,
+    "fix_pr_url": "https://github.com/psf/black/pull/5650",
+    "fix_pr_title": "Fix line numbers in parse errors and --line-ranges when the file starts with blank lines",
+    "fix_commit_sha": "b1c244db985218e4b643a37153870d059a3f1e21",
+    "target_paths": [
+      "src/black/__init__.py"
+    ],
+    "primary_target_path": "src/black/__init__.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/psf__black_pr5237_fix5650.diff",
+    "diff_bytes": 13980,
+    "bug_summary": "Fix line numbers in parse errors and --line-ranges when the file starts with blank lines",
+    "bug_keywords": [
+      "parse",
+      "ranges",
+      "blank"
+    ]
+  },
+  {
+    "id": "psf__black_pr5627_fix5710",
+    "repo": "psf/black",
+    "bug_pr_number": 5627,
+    "bug_pr_url": "https://github.com/psf/black/pull/5627",
+    "bug_pr_title": "wrap_long_dict_values_in_parens: Respect user choice if no delimiters",
+    "bug_commit_sha": "b10cbe43b8169e688ab86989ddcc8ad2a53ff2cd",
+    "fix_pr_number": 5710,
+    "fix_pr_url": "https://github.com/psf/black/pull/5710",
+    "fix_pr_title": "Fix crash on dict values that need parens when the key has an operator (preview)",
+    "fix_commit_sha": "516c66ba10e08d6224eda1c61dbcdd1d17f54121",
+    "target_paths": [
+      "src/black/linegen.py"
+    ],
+    "primary_target_path": "src/black/linegen.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/psf__black_pr5627_fix5710.diff",
+    "diff_bytes": 10334,
+    "bug_summary": "Fix crash on dict values that need parens when the key has an operator (preview)",
+    "bug_keywords": [
+      "wrap_long_dict_values_in_parens",
+      "dict",
+      "parens"
+    ]
+  },
+  {
+    "id": "scikit-learn__scikit-learn_pr31177_fix35736",
+    "repo": "scikit-learn/scikit-learn",
+    "bug_pr_number": 31177,
+    "bug_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/31177",
+    "bug_pr_title": "Enable config setting `sparse_interface` to control sparray and spmatrix creation",
+    "bug_commit_sha": "0169f83950d594166d02eba34866ec5edda78c99",
+    "fix_pr_number": 35736,
+    "fix_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/35736",
+    "fix_pr_title": "FIX predict on sparse X after sparsify for SGDRegressor and SGDOneClassSVM",
+    "fix_commit_sha": "107d174fb2895d58b10e702f5e85eed51208d37d",
+    "target_paths": [
+      "sklearn/linear_model/_base.py"
+    ],
+    "primary_target_path": "sklearn/linear_model/_base.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/scikit-learn__scikit-learn_pr31177_fix35736.diff",
+    "diff_bytes": 1472,
+    "bug_summary": "FIX predict on sparse X after sparsify for SGDRegressor and SGDOneClassSVM",
+    "bug_keywords": [
+      "predict",
+      "coef_",
+      "sgdregressor",
+      "sgdoneclasssvm",
+      "sparse",
+      "sparsify"
+    ]
+  },
+  {
+    "id": "scikit-learn__scikit-learn_pr34157_fix35489",
+    "repo": "scikit-learn/scikit-learn",
+    "bug_pr_number": 34157,
+    "bug_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/34157",
+    "bug_pr_title": "ENH improve linesearch of NewtonSolver",
+    "bug_commit_sha": "b1710191efb70b8ae3e35c0c14d9dca6387359b2",
+    "fix_pr_number": 35489,
+    "fix_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/35489",
+    "fix_pr_title": "FIX Newton line search: revert polynomial interpolation, add approximate Armijo condition",
+    "fix_commit_sha": "0c6be425323b2835bd89d4113332a1f4c8fc8910",
+    "target_paths": [
+      "sklearn/linear_model/_glm/_newton_solver.py"
+    ],
+    "primary_target_path": "sklearn/linear_model/_glm/_newton_solver.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/scikit-learn__scikit-learn_pr34157_fix35489.diff",
+    "diff_bytes": 13614,
+    "bug_summary": "FIX Newton line search: revert polynomial interpolation, add approximate Armijo condition",
+    "bug_keywords": [
+      "newtonsolver.line_search",
+      "newton-cholesky",
+      "newton-cd-gram",
+      "newton-cd",
+      "newton",
+      "search",
+      "polynomial"
+    ]
+  },
+  {
+    "id": "scikit-learn__scikit-learn_pr28822_fix29330",
+    "repo": "scikit-learn/scikit-learn",
+    "bug_pr_number": 28822,
+    "bug_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/28822",
+    "bug_pr_title": "Fix ColumnTransformer in parallel with joblib's auto memmapping",
+    "bug_commit_sha": "51fca394aa5236503c8abf1f056f50f823ec3d67",
+    "fix_pr_number": 29330,
+    "fix_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/29330",
+    "fix_pr_title": "Fix performance regression in ColumnTransformer",
+    "fix_commit_sha": "4bc61a09eac44a86758c6a02a2b47f912a696d3b",
+    "target_paths": [
+      "sklearn/compose/_column_transformer.py",
+      "sklearn/pipeline.py"
+    ],
+    "primary_target_path": "sklearn/compose/_column_transformer.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/scikit-learn__scikit-learn_pr28822_fix29330.diff",
+    "diff_bytes": 6909,
+    "bug_summary": "Fix performance regression in ColumnTransformer",
+    "bug_keywords": [
+      "performance",
+      "columntransformer"
+    ]
+  },
+  {
+    "id": "sympy__sympy_pr30882_fix30986",
+    "repo": "sympy/sympy",
+    "bug_pr_number": 30882,
+    "bug_pr_url": "https://github.com/sympy/sympy/pull/30882",
+    "bug_pr_title": "better inference with monotonic expressions and additive non-Rational numbers",
+    "bug_commit_sha": "ccf7f5732b145de0da03db190d1f957aaefb8f9a",
+    "fix_pr_number": 30986,
+    "fix_pr_url": "https://github.com/sympy/sympy/pull/30986",
+    "fix_pr_title": "fix regression in `monotonic_sign`",
+    "fix_commit_sha": "ceb4071329f097a1d39302e0acc8185cda44d6b7",
+    "target_paths": [
+      "sympy/core/exprtools.py"
+    ],
+    "primary_target_path": "sympy/core/exprtools.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/sympy__sympy_pr30882_fix30986.diff",
+    "diff_bytes": 6033,
+    "bug_summary": "fix regression in `monotonic_sign`",
+    "bug_keywords": [
+      "monotonic_sign"
+    ]
+  },
+  {
+    "id": "celery__celery_pr8903_fix10408",
+    "repo": "celery/celery",
+    "bug_pr_number": 8903,
+    "bug_pr_url": "https://github.com/celery/celery/pull/8903",
+    "bug_pr_title": "Fix recursive result parents on group in middle of chain",
+    "bug_commit_sha": "62a1a50fb71ae726e0693c91b61703a171153081",
+    "fix_pr_number": 10408,
+    "fix_pr_url": "https://github.com/celery/celery/pull/10408",
+    "fix_pr_title": "fix(canvas): restore GroupResult fan-out in chain as_tuple() (#8903 regression)",
+    "fix_commit_sha": "a094d2a891cb77dcaa6ee432a5102a4863e5beff",
+    "target_paths": [
+      "celery/canvas.py"
+    ],
+    "primary_target_path": "celery/canvas.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/celery__celery_pr8903_fix10408.diff",
+    "diff_bytes": 2237,
+    "bug_summary": "fix(canvas): restore GroupResult fan-out in chain as_tuple() (#8903 regression)",
+    "bug_keywords": [
+      "groupresult",
+      "chord",
+      "canvas",
+      "restore",
+      "chain",
+      "as_tuple"
+    ]
+  },
+  {
+    "id": "celery__celery_pr7734_fix11106",
+    "repo": "celery/celery",
+    "bug_pr_number": 7734,
+    "bug_pr_url": "https://github.com/celery/celery/pull/7734",
+    "bug_pr_title": "Use \"describe_table\" not \"create_table\" to check for existence of DynamoDB table",
+    "bug_commit_sha": "876cc92590c3e4e77a363e0344dae7dc5f4aea29",
+    "fix_pr_number": 11106,
+    "fix_pr_url": "https://github.com/celery/celery/pull/11106",
+    "fix_pr_title": "Fix DynamoDB backend: tolerate ResourceInUseException when pool processes race to create the result table",
+    "fix_commit_sha": "98ddb116529534b4e95c889e39c86d505a8b2d18",
+    "target_paths": [
+      "celery/backends/dynamodb.py"
+    ],
+    "primary_target_path": "celery/backends/dynamodb.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/celery__celery_pr7734_fix11106.diff",
+    "diff_bytes": 4503,
+    "bug_summary": "Fix DynamoDB backend: tolerate ResourceInUseException when pool processes race to create the result table",
+    "bug_keywords": [
+      "resourceinuseexception",
+      "create_table",
+      "dynamodb",
+      "tolerate"
+    ]
+  },
+  {
+    "id": "celery__celery_pr10769_fix10818",
+    "repo": "celery/celery",
+    "bug_pr_number": 10769,
+    "bug_pr_url": "https://github.com/celery/celery/pull/10769",
+    "bug_pr_title": "Fix countdown, expiration, and Beat intervals across DST transitions",
+    "bug_commit_sha": "c523c009bcd5057ae64d9a51370dd9ffa62bc6d4",
+    "fix_pr_number": 10818,
+    "fix_pr_url": "https://github.com/celery/celery/pull/10818",
+    "fix_pr_title": "Fix Celery Beat relative schedule rounding across DST transitions",
+    "fix_commit_sha": "f8d52588ec347613ba20c044e63669cfe738b7a1",
+    "target_paths": [
+      "celery/utils/time.py"
+    ],
+    "primary_target_path": "celery/utils/time.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/celery__celery_pr10769_fix10818.diff",
+    "diff_bytes": 2771,
+    "bug_summary": "Fix Celery Beat relative schedule rounding across DST transitions",
+    "bug_keywords": [
+      "celery",
+      "beat",
+      "relative",
+      "rounding"
+    ]
+  },
+  {
+    "id": "marshmallow-code__marshmallow_pr1309_fix2277",
+    "repo": "marshmallow-code/marshmallow",
+    "bug_pr_number": 1309,
+    "bug_pr_url": "https://github.com/marshmallow-code/marshmallow/pull/1309",
+    "bug_pr_title": "Small perf improvements",
+    "bug_commit_sha": "cc64b91e697478acf81eb425d555695e9d3795c0",
+    "fix_pr_number": 2277,
+    "fix_pr_url": "https://github.com/marshmallow-code/marshmallow/pull/2277",
+    "fix_pr_title": "Remove leaky lru_cache",
+    "fix_commit_sha": "99103a675fa469c05ea93c4cbc91d47fd5556eee",
+    "target_paths": [
+      "src/marshmallow/schema.py"
+    ],
+    "primary_target_path": "src/marshmallow/schema.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/marshmallow-code__marshmallow_pr1309_fix2277.diff",
+    "diff_bytes": 2977,
+    "bug_summary": "Remove leaky lru_cache",
+    "bug_keywords": [
+      "endpoint",
+      "db_session",
+      "myschema",
+      "leaky",
+      "lru_cache"
+    ]
+  },
+  {
+    "id": "python-attrs__attrs_pr1401_fix1417",
+    "repo": "python-attrs/attrs",
+    "bug_pr_number": 1401,
+    "bug_pr_url": "https://github.com/python-attrs/attrs/pull/1401",
+    "bug_pr_title": "Perform attr order checks after field transformer.",
+    "bug_commit_sha": "e048efcb395443608d184a149c0adbca166cb833",
+    "fix_pr_number": 1417,
+    "fix_pr_url": "https://github.com/python-attrs/attrs/pull/1417",
+    "fix_pr_title": "Cope with `field_transformer` being a generator",
+    "fix_commit_sha": "3b0378dd66d33ebddb52be85b8c4aac6a914b1a2",
+    "target_paths": [
+      "src/attr/_make.py"
+    ],
+    "primary_target_path": "src/attr/_make.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/python-attrs__attrs_pr1401_fix1417.diff",
+    "diff_bytes": 6919,
+    "bug_summary": "Cope with `field_transformer` being a generator",
+    "bug_keywords": [
+      "field_transformer",
+      "cope",
+      "generator"
+    ]
+  },
+  {
+    "id": "dateutil__dateutil_pr30_fix191",
+    "repo": "dateutil/dateutil",
+    "bug_pr_number": 30,
+    "bug_pr_url": "https://github.com/dateutil/dateutil/pull/30",
+    "bug_pr_title": "Add smart defaults and fallback options to parser.",
+    "bug_commit_sha": "f6e33a028d38df03823609b5bdb8eb82318108ee",
+    "fix_pr_number": 191,
+    "fix_pr_url": "https://github.com/dateutil/dateutil/pull/191",
+    "fix_pr_title": "Rolled back smart_defaults and fallback_on_invalid_dates modifications to parser",
+    "fix_commit_sha": "4bd8abfca9c502d13b2eded4799658a04875c816",
+    "target_paths": [
+      "dateutil/parser.py"
+    ],
+    "primary_target_path": "dateutil/parser.py",
+    "diff_file": "benchmarks/real_public_prs_diffs/dateutil__dateutil_pr30_fix191.diff",
+    "diff_bytes": 18879,
+    "bug_summary": "Rolled back smart_defaults and fallback_on_invalid_dates modifications to parser",
+    "bug_keywords": [
+      "smart_defaults",
+      "fallback_on_invalid_date",
+      "fallback_on_invalid_dates",
+      "parser"
+    ]
+  }
+]

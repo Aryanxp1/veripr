@@ -1,0 +1,786 @@
+{
+  "benchmark_type": "real_public_prs_head_to_head",
+  "executed_at": "2026-12-23T07:23:27.890675+00:00",
+  "model": "gemini-3.5-flash-lite",
+  "dataset_path": "C:\\Users\\Aryan\\Development\\veripr\\benchmarks\\real_public_prs.json",
+  "cases_evaluated": 24,
+  "caveat": "Each PR has one labelled bug proven by a linked later fix PR. Extra emitted findings not matching the labelled target file + fix keywords are counted as false_alarms for both systems identically (some may be secondary real issues or style nits).",
+  "veripr": {
+    "bugs_found": 1,
+    "bugs_missed": 23,
+    "false_alarms": 1,
+    "recall_pct": 4.17,
+    "precision_pct": 50.0,
+    "hallucinations_quarantined": 1,
+    "turing_eval_count": 4,
+    "local_fallback_eval_count": 0,
+    "unverified_eval_count": 0,
+    "errors": 2,
+    "total_tokens": 270657
+  },
+  "plain_baseline": {
+    "bugs_found": 2,
+    "bugs_missed": 22,
+    "false_alarms": 1,
+    "recall_pct": 8.33,
+    "precision_pct": 66.67,
+    "errors": 0,
+    "total_tokens": 61470
+  },
+  "duration_ms": 457623.94,
+  "trace_ids": [
+    "e645ab8021fe42fca374f8fad542aafe",
+    "9f112d9f7ca542d1902c98866d6b411b",
+    "8b4c506d5f3742798c604120a4071090",
+    "77c8541e86b54201941890c6d7e7eb1c",
+    "63e3f4b466be4979ad191a8779f759c6",
+    "86073631b25d4fa98e330162ad0371f8",
+    "7e0943cc10b54444be743cba78298abc",
+    "48512806b69d41aa95f13189e0bc2a3b",
+    "6de28e5e700c493082183a6c9116ef80",
+    "808689db3fbd44f481ccbb9353a0b4a9",
+    "4eadfd40070249f1862aa6d5190e417c",
+    "8540c9ba326445dabcff908198a646a1",
+    "cbedda8284fa4a839341d9d540bc703f",
+    "f9b8d34bdb8640fbb1b58b7ad709d058",
+    "93501c9ded75439ea7e8868b950316bb",
+    "1b16319435724ec0b00650e1538d70fe",
+    "e939440d828c44b5880235209414ed0b",
+    "4b661c88a14a4a5f95716c0578bb1996",
+    "db0a379d5a8c4b57aab7527e97e53a9a",
+    "64d50298d14e4834a64db65e4acb149d",
+    "4964dbd13b7d43ab96abdf4cacb690c8",
+    "24e99ebe29d840449cefbf1923f6d43d"
+  ],
+  "case_results": [
+    {
+      "id": "pydantic__pydantic_pr2364_fix3819",
+      "repo": "pydantic/pydantic",
+      "bug_pr_url": "https://github.com/pydantic/pydantic/pull/2364",
+      "fix_pr_url": "https://github.com/pydantic/pydantic/pull/3819",
+      "bug_summary": "Fix regression in handling of nested dataclasses in `get_flat_models_from_field`",
+      "primary_target_path": "pydantic/schema.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "e645ab8021fe42fca374f8fad542aafe",
+        "run_id": "run_31f7ae7b3c01",
+        "tokens": 5347,
+        "duration_ms": 8812.7,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 2154,
+        "duration_ms": 1353.86,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "DataDog__integrations-core_pr21294_fix24807",
+      "repo": "DataDog/integrations-core",
+      "bug_pr_url": "https://github.com/DataDog/integrations-core/pull/21294",
+      "fix_pr_url": "https://github.com/DataDog/integrations-core/pull/24807",
+      "bug_summary": "Handle non-numeric version suffixes in ClickHouse version parsing",
+      "primary_target_path": "clickhouse/datadog_checks/clickhouse/utils.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "",
+        "run_id": "",
+        "tokens": 0,
+        "duration_ms": 0.0,
+        "error": "ValidationError: 1 validation error for Finding\ncategory\n  Input should be 'bug', 'security', 'performance', 'maintainability', 'test', 'style', 'documentation' or 'other' [type=literal_error, input_value='robustness', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/literal_error",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 290,
+        "duration_ms": 1308.22,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "vllm-project__vllm_pr47058_fix50137",
+      "repo": "vllm-project/vllm",
+      "bug_pr_url": "https://github.com/vllm-project/vllm/pull/47058",
+      "fix_pr_url": "https://github.com/vllm-project/vllm/pull/50137",
+      "bug_summary": "[Bugfix] Don't transpose fused MoE quantization scales in `RoutedExperts.load_weights`",
+      "primary_target_path": "vllm/model_executor/layers/fused_moe/routed_experts.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "9f112d9f7ca542d1902c98866d6b411b",
+        "run_id": "run_fa0b8e706c91",
+        "tokens": 27744,
+        "duration_ms": 12861.68,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 3170,
+        "duration_ms": 6620.27,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "Hardonian__Foundry_pr18_fix20",
+      "repo": "Hardonian/Foundry",
+      "bug_pr_url": "https://github.com/Hardonian/Foundry/pull/18",
+      "fix_pr_url": "https://github.com/Hardonian/Foundry/pull/20",
+      "bug_summary": "fix(cli): stop redacting public key/signature artifacts (restores promote, greens CI)",
+      "primary_target_path": "src/hardonian_foundry/cli.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "",
+        "run_id": "",
+        "tokens": 0,
+        "duration_ms": 0.0,
+        "error": "BadRequestError: Error code: 400 - [{'error': {'code': 400, 'message': 'Function call is missing a thought_signature in functionCall parts. This is required for tools to work correctly, and missing thought_signature may lead to degraded model performance. Additional data, function call `default_api:read_repo_file` , position 4. Please refer to https://aistudio.google.com/docs/thought-signatures for more details.', 'status': 'INVALID_ARGUMENT'}}]",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 513,
+        "duration_ms": 1946.84,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "vllm-project__vllm_pr51695_fix54573",
+      "repo": "vllm-project/vllm",
+      "bug_pr_url": "https://github.com/vllm-project/vllm/pull/51695",
+      "fix_pr_url": "https://github.com/vllm-project/vllm/pull/54573",
+      "bug_summary": "[Fix] Fix FSE compatibility detection for Quark-produced models",
+      "primary_target_path": "vllm/model_executor/layers/fused_moe/utils.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "quarantined_count": 1,
+        "trace_id": "8b4c506d5f3742798c604120a4071090",
+        "run_id": "run_16230a336695",
+        "tokens": 34202,
+        "duration_ms": 59861.84,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-002",
+            "path": "vllm/model_executor/layers/quantization/utils/config_utils.py",
+            "line": 6,
+            "title": "Use of third-party `regex` module instead of standard library `re`",
+            "check_label": "turing",
+            "faithfulness": 0.7923,
+            "matched_known_bug": false
+          }
+        ],
+        "quarantined": [
+          {
+            "id": "f-001",
+            "title": "Use of `assert` statements for configuration validation in QuarkConfig check",
+            "status": "quarantined_eval",
+            "filter_reason": "contradiction detected against context (score=0.00)"
+          }
+        ]
+      },
+      "plain_baseline": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "tokens": 3478,
+        "duration_ms": 7091.56,
+        "error": "",
+        "emitted": [
+          {
+            "path": "vllm/model_executor/layers/quantization/utils/config_utils.py",
+            "line": 105,
+            "title": "Potential KeyError on QuarkConfig without quant_config dictionary keys",
+            "matched_known_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "urllib3__urllib3_pr5095_fix5260",
+      "repo": "urllib3/urllib3",
+      "bug_pr_url": "https://github.com/urllib3/urllib3/pull/5095",
+      "fix_pr_url": "https://github.com/urllib3/urllib3/pull/5260",
+      "bug_summary": "Fix several issues with IPv6 and IPv6 zone IDs",
+      "primary_target_path": "src/urllib3/util/url.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "77c8541e86b54201941890c6d7e7eb1c",
+        "run_id": "run_30f11a72e1f9",
+        "tokens": 11646,
+        "duration_ms": 3955.06,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 6864,
+        "duration_ms": 6520.66,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__flask_pr2256_fix2737",
+      "repo": "pallets/flask",
+      "bug_pr_url": "https://github.com/pallets/flask/pull/2256",
+      "fix_pr_url": "https://github.com/pallets/flask/pull/2737",
+      "bug_summary": "fix #2736 - remove explicit check for list as a return value in make_response",
+      "primary_target_path": "flask/app.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "63e3f4b466be4979ad191a8779f759c6",
+        "run_id": "run_945fa510a68d",
+        "tokens": 9275,
+        "duration_ms": 8091.4,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 4755,
+        "duration_ms": 1784.28,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__werkzeug_pr892_fix1097",
+      "repo": "pallets/werkzeug",
+      "bug_pr_url": "https://github.com/pallets/werkzeug/pull/892",
+      "fix_pr_url": "https://github.com/pallets/werkzeug/pull/1097",
+      "bug_summary": "Fix regression from PR #892: Werkzeug didn't log the IP of a remote client behind a reverse proxy",
+      "primary_target_path": "werkzeug/serving.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "86073631b25d4fa98e330162ad0371f8",
+        "run_id": "run_84d4f4844faf",
+        "tokens": 13331,
+        "duration_ms": 17391.51,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 822,
+        "duration_ms": 852.83,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__werkzeug_pr660_fix667",
+      "repo": "pallets/werkzeug",
+      "bug_pr_url": "https://github.com/pallets/werkzeug/pull/660",
+      "fix_pr_url": "https://github.com/pallets/werkzeug/pull/667",
+      "bug_summary": "Fix regression from #660",
+      "primary_target_path": "werkzeug/routing.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "7e0943cc10b54444be743cba78298abc",
+        "run_id": "run_539b650ed280",
+        "tokens": 15197,
+        "duration_ms": 17574.53,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 790,
+        "duration_ms": 4237.71,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__werkzeug_pr1540_fix1542",
+      "repo": "pallets/werkzeug",
+      "bug_pr_url": "https://github.com/pallets/werkzeug/pull/1540",
+      "fix_pr_url": "https://github.com/pallets/werkzeug/pull/1542",
+      "bug_summary": "Fix unhashable exception types",
+      "primary_target_path": "src/werkzeug/debug/tbtools.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "48512806b69d41aa95f13189e0bc2a3b",
+        "run_id": "run_2d13c99a8099",
+        "tokens": 14229,
+        "duration_ms": 15316.37,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 919,
+        "duration_ms": 795.25,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__click_pr3126_fix3504",
+      "repo": "pallets/click",
+      "bug_pr_url": "https://github.com/pallets/click/pull/3126",
+      "fix_pr_url": "https://github.com/pallets/click/pull/3504",
+      "bug_summary": "Properly support multiline help string and fix broken fish completion from #3126",
+      "primary_target_path": "src/click/shell_completion.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "6de28e5e700c493082183a6c9116ef80",
+        "run_id": "run_64e92fc7e73d",
+        "tokens": 5182,
+        "duration_ms": 9307.6,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 1905,
+        "duration_ms": 4943.89,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "psf__black_pr5039_fix5667",
+      "repo": "psf/black",
+      "bug_pr_url": "https://github.com/psf/black/pull/5039",
+      "fix_pr_url": "https://github.com/psf/black/pull/5667",
+      "bug_summary": "Fix blackd startup on Windows with more than 61 logical CPUs",
+      "primary_target_path": "src/blackd/__init__.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "808689db3fbd44f481ccbb9353a0b4a9",
+        "run_id": "run_968fc361b0e0",
+        "tokens": 9445,
+        "duration_ms": 9303.99,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 5096,
+        "duration_ms": 2022.82,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "psf__black_pr5237_fix5650",
+      "repo": "psf/black",
+      "bug_pr_url": "https://github.com/psf/black/pull/5237",
+      "fix_pr_url": "https://github.com/psf/black/pull/5650",
+      "bug_summary": "Fix line numbers in parse errors and --line-ranges when the file starts with blank lines",
+      "primary_target_path": "src/black/__init__.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "4eadfd40070249f1862aa6d5190e417c",
+        "run_id": "run_69f5a3071c54",
+        "tokens": 9010,
+        "duration_ms": 8662.46,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 4700,
+        "duration_ms": 1565.71,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "psf__black_pr5627_fix5710",
+      "repo": "psf/black",
+      "bug_pr_url": "https://github.com/psf/black/pull/5627",
+      "fix_pr_url": "https://github.com/psf/black/pull/5710",
+      "bug_summary": "Fix crash on dict values that need parens when the key has an operator (preview)",
+      "primary_target_path": "src/black/linegen.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "8540c9ba326445dabcff908198a646a1",
+        "run_id": "run_e8e477d429bf",
+        "tokens": 7588,
+        "duration_ms": 7216.58,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 3681,
+        "duration_ms": 4769.3,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "scikit-learn__scikit-learn_pr31177_fix35736",
+      "repo": "scikit-learn/scikit-learn",
+      "bug_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/31177",
+      "fix_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/35736",
+      "bug_summary": "FIX predict on sparse X after sparsify for SGDRegressor and SGDOneClassSVM",
+      "primary_target_path": "sklearn/linear_model/_base.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "cbedda8284fa4a839341d9d540bc703f",
+        "run_id": "run_d63533f3740d",
+        "tokens": 12967,
+        "duration_ms": 14256.23,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 639,
+        "duration_ms": 942.2,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "scikit-learn__scikit-learn_pr34157_fix35489",
+      "repo": "scikit-learn/scikit-learn",
+      "bug_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/34157",
+      "fix_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/35489",
+      "bug_summary": "FIX Newton line search: revert polynomial interpolation, add approximate Armijo condition",
+      "primary_target_path": "sklearn/linear_model/_glm/_newton_solver.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "f9b8d34bdb8640fbb1b58b7ad709d058",
+        "run_id": "run_6a459ebab987",
+        "tokens": 8377,
+        "duration_ms": 5543.87,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 4489,
+        "duration_ms": 1616.68,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "scikit-learn__scikit-learn_pr28822_fix29330",
+      "repo": "scikit-learn/scikit-learn",
+      "bug_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/28822",
+      "fix_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/29330",
+      "bug_summary": "Fix performance regression in ColumnTransformer",
+      "primary_target_path": "sklearn/compose/_column_transformer.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "93501c9ded75439ea7e8868b950316bb",
+        "run_id": "run_ce10b6088652",
+        "tokens": 5810,
+        "duration_ms": 3771.41,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 2300,
+        "duration_ms": 7045.78,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "sympy__sympy_pr30882_fix30986",
+      "repo": "sympy/sympy",
+      "bug_pr_url": "https://github.com/sympy/sympy/pull/30882",
+      "fix_pr_url": "https://github.com/sympy/sympy/pull/30986",
+      "bug_summary": "fix regression in `monotonic_sign`",
+      "primary_target_path": "sympy/core/exprtools.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "1b16319435724ec0b00650e1538d70fe",
+        "run_id": "run_943043809bde",
+        "tokens": 5166,
+        "duration_ms": 2691.92,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 2187,
+        "duration_ms": 6353.13,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "celery__celery_pr8903_fix10408",
+      "repo": "celery/celery",
+      "bug_pr_url": "https://github.com/celery/celery/pull/8903",
+      "fix_pr_url": "https://github.com/celery/celery/pull/10408",
+      "bug_summary": "fix(canvas): restore GroupResult fan-out in chain as_tuple() (#8903 regression)",
+      "primary_target_path": "celery/canvas.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "e939440d828c44b5880235209414ed0b",
+        "run_id": "run_78ffd2d3bea6",
+        "tokens": 15654,
+        "duration_ms": 14126.91,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 958,
+        "duration_ms": 4841.87,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "celery__celery_pr7734_fix11106",
+      "repo": "celery/celery",
+      "bug_pr_url": "https://github.com/celery/celery/pull/7734",
+      "fix_pr_url": "https://github.com/celery/celery/pull/11106",
+      "bug_summary": "Fix DynamoDB backend: tolerate ResourceInUseException when pool processes race to create the result table",
+      "primary_target_path": "celery/backends/dynamodb.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "4b661c88a14a4a5f95716c0578bb1996",
+        "run_id": "run_854c769ccb0a",
+        "tokens": 10094,
+        "duration_ms": 11393.92,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 1369,
+        "duration_ms": 1056.85,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "celery__celery_pr10769_fix10818",
+      "repo": "celery/celery",
+      "bug_pr_url": "https://github.com/celery/celery/pull/10769",
+      "fix_pr_url": "https://github.com/celery/celery/pull/10818",
+      "bug_summary": "Fix Celery Beat relative schedule rounding across DST transitions",
+      "primary_target_path": "celery/utils/time.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "db0a379d5a8c4b57aab7527e97e53a9a",
+        "run_id": "run_d0c48fa14bf3",
+        "tokens": 13340,
+        "duration_ms": 12949.73,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 1005,
+        "duration_ms": 2867.34,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "marshmallow-code__marshmallow_pr1309_fix2277",
+      "repo": "marshmallow-code/marshmallow",
+      "bug_pr_url": "https://github.com/marshmallow-code/marshmallow/pull/1309",
+      "fix_pr_url": "https://github.com/marshmallow-code/marshmallow/pull/2277",
+      "bug_summary": "Remove leaky lru_cache",
+      "primary_target_path": "src/marshmallow/schema.py",
+      "veripr": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "64d50298d14e4834a64db65e4acb149d",
+        "run_id": "run_6a891059daca",
+        "tokens": 21516,
+        "duration_ms": 37244.71,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "src/marshmallow/schema.py",
+            "line": 1033,
+            "title": "Memory leak from lru_cache on Schema method retaining self reference",
+            "check_label": "turing",
+            "faithfulness": 0.7385,
+            "matched_known_bug": true
+          },
+          {
+            "id": "f-002",
+            "path": "src/marshmallow/schema.py",
+            "line": 1033,
+            "title": "Memory leak from lru_cache on Schema method retaining self reference",
+            "check_label": "turing",
+            "faithfulness": 0.7385,
+            "matched_known_bug": true
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "tokens": 1165,
+        "duration_ms": 1513.33,
+        "error": "",
+        "emitted": [
+          {
+            "path": "src/marshmallow/schema.py",
+            "line": 1033,
+            "title": "Incorrect lru_cache usage on a method",
+            "matched_known_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "python-attrs__attrs_pr1401_fix1417",
+      "repo": "python-attrs/attrs",
+      "bug_pr_url": "https://github.com/python-attrs/attrs/pull/1401",
+      "fix_pr_url": "https://github.com/python-attrs/attrs/pull/1417",
+      "bug_summary": "Cope with `field_transformer` being a generator",
+      "primary_target_path": "src/attr/_make.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "4964dbd13b7d43ab96abdf4cacb690c8",
+        "run_id": "run_7d4dcbab9c98",
+        "tokens": 5961,
+        "duration_ms": 8443.63,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "tokens": 2562,
+        "duration_ms": 1312.99,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "dateutil__dateutil_pr30_fix191",
+      "repo": "dateutil/dateutil",
+      "bug_pr_url": "https://github.com/dateutil/dateutil/pull/30",
+      "fix_pr_url": "https://github.com/dateutil/dateutil/pull/191",
+      "bug_summary": "Rolled back smart_defaults and fallback_on_invalid_dates modifications to parser",
+      "primary_target_path": "dateutil/parser.py",
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "24e99ebe29d840449cefbf1923f6d43d",
+        "run_id": "run_f162cbaf51fc",
+        "tokens": 9576,
+        "duration_ms": 2873.51,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "tokens": 5659,
+        "duration_ms": 1437.57,
+        "error": "",
+        "emitted": [
+          {
+            "path": "dateutil/parser.py",
+            "line": 523,
+            "title": "Unsupported timedelta keyword argument",
+            "matched_known_bug": false
+          }
+        ]
+      }
+    }
+  ]
+}

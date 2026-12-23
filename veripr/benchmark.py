@@ -23,6 +23,16 @@ from .tools import ObservationLedger
 _DEFAULT_DATASET = Path(__file__).resolve().parent.parent / "benchmarks" / "pr_eval_dataset.json"
 _DEFAULT_E2E_DATASET = Path(__file__).resolve().parent.parent / "benchmarks" / "e2e_pr_cases.json"
 _DEFAULT_E2E_REPORT = Path(__file__).resolve().parent.parent / "benchmarks" / "last_e2e_report.json"
+_DEFAULT_PUBLIC_PRS_DATASET = Path(__file__).resolve().parent.parent / "benchmarks" / "real_public_prs.json"
+_DEFAULT_PUBLIC_PRS_REPORT = Path(__file__).resolve().parent.parent / "benchmarks" / "public_pr_results.json"
+
+_PLAIN_BASELINE_PROMPT = (
+    "You are a code reviewer. Review the following unified git diff and identify real bugs, regressions, "
+    "or security vulnerabilities introduced in this pull request. "
+    "Respond ONLY with JSON in this exact format: "
+    '{"findings": [{"path": "<file>", "line": <int>, "title": "<short title>", "explanation": "<why it is a bug>"}]}. '
+    "Return an empty list if there are no clear bugs."
+)
 
 
 def _pr_f1(tp: int, fp: int, expected_positives: int) -> dict[str, float]:
@@ -448,3 +458,342 @@ def run_e2e_benchmark(
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
+
+
+def load_public_pr_results(report_path: str | Path | None = None) -> dict[str, object]:
+    """Load the persisted 20+ real public PR benchmark results honestly."""
+    path = Path(report_path) if report_path else _DEFAULT_PUBLIC_PRS_REPORT
+    if not path.is_file():
+        return {
+            "available": False,
+            "report_path": str(path),
+            "message": "No public PR benchmark results saved yet. Run `veripr eval --public-prs --save-report`.",
+        }
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["available"] = True
+    return data
+
+
+def _extract_json_findings(raw_text: str) -> list[dict[str, Any]]:
+    text = (raw_text or "").strip()
+    parsed: Any = None
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                parsed = json.loads(text[start : end + 1])
+            except json.JSONDecodeError:
+                parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("findings"), list):
+        return [x for x in parsed["findings"] if isinstance(x, dict)]
+    return []
+
+
+def _finding_matches_public_pr(
+    path: str,
+    title: str,
+    explanation: str,
+    case: dict[str, Any],
+) -> bool:
+    """Neutral path + keyword matcher applied identically to VeriPR and the plain single-prompt baseline."""
+    f_path = (path or "").replace("\\", "/").lstrip("/").lower()
+    targets = [str(p).replace("\\", "/").lstrip("/").lower() for p in case.get("target_paths", [])]
+    if targets and f_path:
+        path_ok = any(f_path == t or f_path.endswith("/" + t) or t.endswith("/" + f_path) for t in targets)
+    else:
+        path_ok = False
+    if not path_ok:
+        return False
+    blob = f"{title} {explanation}".lower()
+    keywords = [str(k).lower() for k in case.get("bug_keywords", []) if str(k).strip()]
+    if not keywords:
+        return False
+    return any(kw in blob for kw in keywords)
+
+
+def _run_plain_baseline_single_prompt(
+    backend: Any,
+    model: str,
+    raw_diff: str,
+) -> tuple[list[dict[str, Any]], int, float, str]:
+    started = time.perf_counter()
+    try:
+        resp = backend.create_completion(
+            model=model,
+            messages=[
+                {"role": "system", "content": _PLAIN_BASELINE_PROMPT},
+                {"role": "user", "content": f"```diff\n{raw_diff[:24000]}\n```"},
+            ],
+            tools=None,
+            temperature=0.1,
+        )
+        tokens = int(getattr(getattr(resp, "usage", None), "total_tokens", 0) or 0)
+        content = resp.choices[0].message.content or ""
+        return _extract_json_findings(content), tokens, round((time.perf_counter() - started) * 1000, 2), ""
+    except Exception as exc:
+        return [], 0, round((time.perf_counter() - started) * 1000, 2), f"{type(exc).__name__}: {exc}"
+
+
+def run_public_pr_benchmark(
+    dataset_path: str | Path | None = None,
+    *,
+    model: str | None = None,
+    backend: Any = None,
+    save_path: str | Path | None = None,
+    limit: int | None = None,
+    case_ids: list[str] | None = None,
+    progress: bool = False,
+) -> dict[str, object]:
+    """
+    Run full VeriPRAgent end-to-end AND a plain single-prompt baseline on the exact same model
+    across 20+ real public GitHub PRs with verified later-fix proof.
+    Reports bugs found, missed, and false alarms honestly with zero benchmark-specific checks.
+    """
+    from .agent import OpenAIChatBackend, VeriPRAgent
+    from .trajectory import VeriPRTrajectLayer
+
+    init_telemetry("veripr-public-pr-benchmark")
+    repo_root = Path(__file__).resolve().parent.parent
+    ds_path = Path(dataset_path) if dataset_path else _DEFAULT_PUBLIC_PRS_DATASET
+    all_cases: list[dict[str, Any]] = json.loads(ds_path.read_text(encoding="utf-8"))
+    cases = [c for c in all_cases if not case_ids or c["id"] in case_ids]
+    if limit is not None and limit > 0:
+        cases = cases[:limit]
+
+    eff_model = model or os.getenv("VERIPR_MODEL") or "gpt-4o-mini"
+    shared_backend = backend or OpenAIChatBackend()
+
+    started = time.perf_counter()
+    tmp_root = Path(tempfile.mkdtemp(prefix="veripr-pub-pr-bench-"))
+    mem_store = VeriPRMemoryStore(tmp_root / "pub_pr.db")
+    tdb_layer = VeriPRTrajectLayer(timeout=1.0)
+
+    v_found = v_missed = v_false_alarms = v_quarantined = 0
+    v_turing = v_local_fb = v_unverified = v_tokens = 0
+    v_errors = 0
+
+    b_found = b_missed = b_false_alarms = b_tokens = 0
+    b_errors = 0
+
+    trace_ids: list[str] = []
+    case_results: list[dict[str, object]] = []
+
+    def _build_report() -> dict[str, object]:
+        total_cases = len(case_results)
+        return {
+            "benchmark_type": "real_public_prs_head_to_head",
+            "executed_at": datetime.now(timezone.utc).isoformat(),
+            "model": eff_model,
+            "dataset_path": str(ds_path),
+            "cases_evaluated": total_cases,
+            "caveat": (
+                "Each PR has one labelled bug proven by a linked later fix PR. "
+                "Extra emitted findings not matching the labelled target file + fix keywords are counted "
+                "as false_alarms for both systems identically (some may be secondary real issues or style nits)."
+            ),
+            "veripr": {
+                "bugs_found": v_found,
+                "bugs_missed": v_missed,
+                "false_alarms": v_false_alarms,
+                "recall_pct": round((v_found / max(1, total_cases)) * 100.0, 2),
+                "precision_pct": round((v_found / max(1, v_found + v_false_alarms)) * 100.0, 2),
+                "hallucinations_quarantined": v_quarantined,
+                "turing_eval_count": v_turing,
+                "local_fallback_eval_count": v_local_fb,
+                "unverified_eval_count": v_unverified,
+                "errors": v_errors,
+                "total_tokens": v_tokens,
+            },
+            "plain_baseline": {
+                "bugs_found": b_found,
+                "bugs_missed": b_missed,
+                "false_alarms": b_false_alarms,
+                "recall_pct": round((b_found / max(1, total_cases)) * 100.0, 2),
+                "precision_pct": round((b_found / max(1, b_found + b_false_alarms)) * 100.0, 2),
+                "errors": b_errors,
+                "total_tokens": b_tokens,
+            },
+            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+            "trace_ids": trace_ids,
+            "case_results": case_results,
+        }
+
+    try:
+        for idx, case in enumerate(cases, start=1):
+            diff_file_path = repo_root / str(case["diff_file"])
+            raw_diff = diff_file_path.read_text(encoding="utf-8", errors="replace")
+            diff_files = parse_unified_diff(raw_diff)
+            if not diff_files:
+                continue
+
+            repo_stub = tmp_root / case["id"]
+            repo_stub.mkdir(parents=True, exist_ok=True)
+            # Materialize added/context hunk lines into repo_stub so read_repo_file works truthfully inside the sandboxed dir
+            for df in diff_files:
+                if df.is_binary or not df.new_path or df.new_path == "/dev/null":
+                    continue
+                target_file = repo_stub / df.new_path
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                lines = [
+                    ln.content
+                    for h in df.hunks
+                    for ln in h.lines
+                    if ln.kind in ("context", "added")
+                ]
+                reconstructed = "\n".join(lines) + ("\n" if lines else "")
+                target_file.write_text(reconstructed, encoding="utf-8")
+                df.new_content = reconstructed
+
+            if progress:
+                print(f"[{idx}/{len(cases)}] {case['repo']} #{case['bug_pr_number']} -> fix #{case['fix_pr_number']}", flush=True)
+
+            # System A: Full VeriPR Agent
+            v_err = ""
+            v_hit = False
+            v_fp = 0
+            v_trace = ""
+            v_run_id = ""
+            v_tok = 0
+            v_dur = 0.0
+            v_emitted: list[dict[str, object]] = []
+            v_quar: list[dict[str, object]] = []
+            try:
+                agent = VeriPRAgent(
+                    backend=shared_backend,
+                    model=eff_model,
+                    memory=mem_store,
+                    traject_layer=tdb_layer,
+                    max_rounds=6,
+                )
+                run = agent.review_diff_files(
+                    repo_stub,
+                    diff_files,
+                    target_label=f"PR {case['repo']}#{case['bug_pr_number']}",
+                )
+                v_trace = run.trace_id
+                v_run_id = run.run_id
+                if v_trace:
+                    trace_ids.append(v_trace)
+                v_tok = run.metrics.total_tokens
+                v_dur = run.metrics.duration_ms
+                v_tokens += v_tok
+
+                verified_f = [f for f in run.findings if f.status == "verified"]
+                quar_f = [f for f in run.findings if f.status != "verified"]
+                v_quarantined += len(quar_f)
+                v_turing += run.metrics.turing_eval_count
+                v_local_fb += run.metrics.local_fallback_eval_count
+                v_unverified += run.metrics.unavailable_eval_count
+
+                for f in verified_f:
+                    matched = _finding_matches_public_pr(
+                        f.anchor.resolved_path or f.path, f.title, f.content, case
+                    )
+                    if matched and not v_hit:
+                        v_hit = True
+                    elif not matched:
+                        v_fp += 1
+                    v_emitted.append(
+                        {
+                            "id": f.id,
+                            "path": f.anchor.resolved_path or f.path,
+                            "line": f.anchor.start_line,
+                            "title": f.title,
+                            "check_label": getattr(f.eval_verdict, "check_label", "turing" if f.eval_verdict.turing_used else ("unverified" if f.eval_verdict.verification_status == "unavailable" else "local fallback")),
+                            "faithfulness": f.eval_verdict.faithfulness_score,
+                            "matched_known_bug": matched,
+                        }
+                    )
+                for f in quar_f:
+                    v_quar.append(
+                        {
+                            "id": f.id,
+                            "title": f.title,
+                            "status": f.status,
+                            "filter_reason": f.filter_reason,
+                        }
+                    )
+            except Exception as exc:
+                v_err = f"{type(exc).__name__}: {exc}"
+                v_errors += 1
+
+            if v_hit:
+                v_found += 1
+            else:
+                v_missed += 1
+            v_false_alarms += v_fp
+
+            # System B: Plain Single-Prompt Baseline (same model, same raw diff)
+            b_findings, b_tok, b_dur, b_err = _run_plain_baseline_single_prompt(
+                shared_backend, eff_model, raw_diff
+            )
+            if b_err:
+                b_errors += 1
+            b_tokens += b_tok
+            b_hit = False
+            b_fp = 0
+            b_emitted: list[dict[str, object]] = []
+            for bf in b_findings:
+                bp = str(bf.get("path") or "")
+                bt = str(bf.get("title") or "")
+                be = str(bf.get("explanation") or bf.get("content") or "")
+                matched = _finding_matches_public_pr(bp, bt, be, case)
+                if matched and not b_hit:
+                    b_hit = True
+                elif not matched:
+                    b_fp += 1
+                b_emitted.append({"path": bp, "line": bf.get("line", 0), "title": bt, "matched_known_bug": matched})
+
+            if b_hit:
+                b_found += 1
+            else:
+                b_missed += 1
+            b_false_alarms += b_fp
+
+            case_results.append(
+                {
+                    "id": case["id"],
+                    "repo": case["repo"],
+                    "bug_pr_url": case["bug_pr_url"],
+                    "fix_pr_url": case["fix_pr_url"],
+                    "bug_summary": case["bug_summary"],
+                    "primary_target_path": case["primary_target_path"],
+                    "veripr": {
+                        "found_bug": v_hit,
+                        "false_alarms": v_fp,
+                        "quarantined_count": len(v_quar),
+                        "trace_id": v_trace,
+                        "run_id": v_run_id,
+                        "tokens": v_tok,
+                        "duration_ms": v_dur,
+                        "error": v_err,
+                        "emitted": v_emitted,
+                        "quarantined": v_quar,
+                    },
+                    "plain_baseline": {
+                        "found_bug": b_hit,
+                        "false_alarms": b_fp,
+                        "tokens": b_tok,
+                        "duration_ms": b_dur,
+                        "error": b_err,
+                        "emitted": b_emitted,
+                    },
+                }
+            )
+            if save_path:
+                partial = Path(save_path)
+                partial.parent.mkdir(parents=True, exist_ok=True)
+                partial.write_text(json.dumps(_build_report(), indent=2), encoding="utf-8")
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+    flush_telemetry()
+    final_report = _build_report()
+    if save_path:
+        out_file = Path(save_path)
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(json.dumps(final_report, indent=2), encoding="utf-8")
+    return final_report

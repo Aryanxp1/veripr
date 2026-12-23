@@ -512,7 +512,31 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
-    from .benchmark import _DEFAULT_E2E_REPORT, run_benchmark, run_e2e_benchmark
+    from .benchmark import (
+        _DEFAULT_E2E_REPORT,
+        _DEFAULT_PUBLIC_PRS_REPORT,
+        run_benchmark,
+        run_e2e_benchmark,
+        run_public_pr_benchmark,
+    )
+
+    if getattr(args, "public_prs", False):
+        save_target = getattr(args, "save_report", None)
+        if save_target == "__default__":
+            save_target = str(_DEFAULT_PUBLIC_PRS_REPORT)
+        case_ids = [c.strip() for c in args.cases.split(",") if c.strip()] if getattr(args, "cases", None) else None
+        report = run_public_pr_benchmark(
+            model=getattr(args, "model", None),
+            save_path=save_target,
+            limit=getattr(args, "limit", None),
+            case_ids=case_ids,
+            progress=not bool(getattr(args, "json", False)),
+        )
+        print(json.dumps(report, indent=2))
+        if getattr(args, "require_turing", False) and int(report["veripr"].get("turing_eval_count", 0) or 0) == 0:
+            print("ERROR: --require-turing set, but zero findings were scored by Future AGI Turing.", file=sys.stderr)
+            return 2
+        return 0
 
     if getattr(args, "e2e", False):
         save_target = getattr(args, "save_report", None)
@@ -773,12 +797,14 @@ def main(argv: list[str] | None = None) -> int:
     p_vw.add_argument("--port", type=int, default=8787)
     p_vw.set_defaults(func=_cmd_serve)
 
-    p_ev = sub.add_parser("eval", help="Run the 24-candidate verification gate suite or live --e2e PR review benchmark")
+    p_ev = sub.add_parser("eval", help="Run the 24-candidate gate suite, --e2e synthetic PRs, or --public-prs 20+ real OSS PR benchmark")
     p_ev.add_argument("--json", action="store_true")
-    p_ev.add_argument("--e2e", action="store_true", help="Run real end-to-end VeriPRAgent reviews on 6 labelled git PRs (4 buggy + 2 clean controls)")
-    p_ev.add_argument("--model", default=None, help="Override LLM model for --e2e run")
-    p_ev.add_argument("--cases", default=None, help="Comma-separated case IDs subset for --e2e")
-    p_ev.add_argument("--save-report", nargs="?", const="__default__", default=None, help="Save --e2e JSON report (default: benchmarks/last_e2e_report.json)")
+    p_ev.add_argument("--e2e", action="store_true", help="Run real end-to-end VeriPRAgent reviews on 6 labelled git PRs")
+    p_ev.add_argument("--public-prs", action="store_true", help="Run head-to-head VeriPR vs plain single-prompt baseline across 20+ real public GitHub PRs")
+    p_ev.add_argument("--limit", type=int, default=None, help="Optional cap on number of PRs for --public-prs")
+    p_ev.add_argument("--model", default=None, help="Override LLM model for --e2e / --public-prs run")
+    p_ev.add_argument("--cases", default=None, help="Comma-separated case IDs subset")
+    p_ev.add_argument("--save-report", nargs="?", const="__default__", default=None, help="Save JSON report to disk")
     p_ev.add_argument("--require-turing", action="store_true", help="Exit 2 if Future AGI Turing cloud evaluation did not score any items")
     p_ev.set_defaults(func=_cmd_eval)
 

@@ -1,0 +1,369 @@
+diff --git a/CHANGES.md b/CHANGES.md
+index bfe4cae366d..93196715512 100644
+--- a/CHANGES.md
++++ b/CHANGES.md
+@@ -132,6 +132,8 @@
+ 
+ <!-- Changes to Black's terminal output and error messages -->
+ 
++- Report parser failures using editor-friendly `path:line:column` locations (#5237)
++
+ ### _Blackd_
+ 
+ <!-- Changes to blackd -->
+diff --git a/docs/usage_and_configuration/the_basics.md b/docs/usage_and_configuration/the_basics.md
+index 69faa2421e0..abe30975c71 100644
+--- a/docs/usage_and_configuration/the_basics.md
++++ b/docs/usage_and_configuration/the_basics.md
+@@ -353,7 +353,7 @@ silenced by `2>/dev/null`).
+ 
+ ```console
+ $ black src/ -q
+-error: cannot format src/black_primer/cli.py: Cannot parse: 5:6
++error: cannot parse: src/black_primer/cli.py:5:6
+     mport asyncio
+          ^
+ ParseError: bad input
+@@ -371,7 +371,7 @@ Using configuration from /tmp/pyproject.toml.
+ src/blib2to3 ignored: matches the --extend-exclude regular expression
+ src/_black_version.py wasn't modified on disk since last run.
+ src/black/__main__.py wasn't modified on disk since last run.
+-error: cannot format src/black_primer/cli.py: Cannot parse: 5:6
++error: cannot parse: src/black_primer/cli.py:5:6
+     mport asyncio
+          ^
+ ParseError: bad input
+@@ -449,7 +449,7 @@ plus a short summary.
+ 
+ ```console
+ $ black src/
+-error: cannot format src/black_primer/cli.py: Cannot parse: 5:6
++error: cannot parse: src/black_primer/cli.py:5:6
+     mport asyncio
+          ^
+ ParseError: bad input
+diff --git a/src/black/__init__.py b/src/black/__init__.py
+index 14e5770e594..8e834ed8315 100644
+--- a/src/black/__init__.py
++++ b/src/black/__init__.py
+@@ -901,7 +901,7 @@ def reformat_code(
+     except Exception as exc:
+         if report.verbose:
+             traceback.print_exc()
+-        report.failed(path, str(exc))
++        report.failed(path, exc)
+ 
+ 
+ # diff-shades depends on being to monkeypatch this function to operate. I know it's
+@@ -965,7 +965,7 @@ def reformat_one(
+     except Exception as exc:
+         if report.verbose:
+             traceback.print_exc()
+-        report.failed(src, str(exc))
++        report.failed(src, exc)
+ 
+ 
+ def format_file_in_place(
+diff --git a/src/black/concurrency.py b/src/black/concurrency.py
+index 09ab9719c01..ba44bab38be 100644
+--- a/src/black/concurrency.py
++++ b/src/black/concurrency.py
+@@ -217,7 +217,7 @@ async def schedule_formatting(
+                 elif exc := task.exception():
+                     if report.verbose:
+                         traceback.print_exception(type(exc), exc, exc.__traceback__)
+-                    report.failed(src, str(exc))
++                    report.failed(src, exc)
+                 else:
+                     changed = Changed.YES if task.result() else Changed.NO
+                     # If the file was written back or was successfully checked as
+diff --git a/src/black/parsing.py b/src/black/parsing.py
+index bdf95d8aff9..be58bc410e1 100644
+--- a/src/black/parsing.py
++++ b/src/black/parsing.py
+@@ -20,6 +20,28 @@
+ class InvalidInput(ValueError):
+     """Raised when input source code fails all parse attempts."""
+ 
++    lineno: int | None = None
++    column: int | None = None
++    context: str | None = None
++    details: str | None = None
++
++    def __init__(
++        self,
++        message: str,
++        lineno: int | None = None,
++        column: int | None = None,
++        context: str | None = None,
++        details: str | None = None,
++    ) -> None:
++        super().__init__(message, lineno, column, context, details)
++        self.lineno = lineno
++        self.column = column
++        self.context = context
++        self.details = details
++
++    def __str__(self) -> str:
++        return str(self.args[0])
++
+ 
+ def get_grammars(target_versions: set[TargetVersion]) -> list[Grammar]:
+     if not target_versions:
+@@ -80,15 +102,18 @@ def lib2to3_parse(
+                 faulty_line = lines[lineno - 1]
+             except IndexError:
+                 faulty_line = "<line number missing in source>"
+-            error_msg = (
+-                f"Cannot parse{tv_str}: {lineno}:{column}\n"
+-                f"    {faulty_line}\n"
+-                f"    {' ' * (column - 1)}^\n"
+-                f"ParseError: {pe.msg}"
++            context = f"cannot parse{tv_str}"
++            details = "\n".join((
++                "",
++                f"    {faulty_line}",
++                f"    {' ' * (column - 1)}^",
++                f"ParseError: {pe.msg}",
++            ))
++            error_msg = f"{context}: {lineno}:{column}{details}"
++            errors[grammar.version] = InvalidInput(
++                error_msg, lineno, column, context, details
+             )
+ 
+-            errors[grammar.version] = InvalidInput(error_msg)
+-
+         except TokenError as te:
+             lineno, column = te.args[1]
+             lines = src_txt.splitlines()
+@@ -96,13 +121,17 @@ def lib2to3_parse(
+                 faulty_line = lines[lineno - 1]
+             except IndexError:
+                 faulty_line = "<line number missing in source>"
+-            error_msg = (
+-                f"Cannot parse{tv_str}: {lineno}:{column}\n"
+-                f"    {faulty_line}\n"
+-                f"    {' ' * (column - 1)}^\n"
+-                f"TokenError: {te.args[0]}"
++            context = f"cannot parse{tv_str}"
++            details = "\n".join((
++                "",
++                f"    {faulty_line}",
++                f"    {' ' * (column - 1)}^",
++                f"TokenError: {te.args[0]}",
++            ))
++            error_msg = f"{context}: {lineno}:{column}{details}"
++            errors[grammar.version] = InvalidInput(
++                error_msg, lineno, column, context, details
+             )
+-            errors[grammar.version] = InvalidInput(error_msg)
+ 
+     else:
+         # Choose the latest version when raising the actual parsing error.
+diff --git a/src/black/report.py b/src/black/report.py
+index 7b7a094a656..2736529c8e1 100644
+--- a/src/black/report.py
++++ b/src/black/report.py
+@@ -7,6 +7,7 @@
+ from pathlib import Path
+ 
+ from black.output import err, out, style_output
++from black.parsing import InvalidInput
+ 
+ 
+ class Changed(Enum):
+@@ -47,9 +48,21 @@ def done(self, src: Path, changed: Changed) -> None:
+                 out(msg, bold=False)
+             self.same_count += 1
+ 
+-    def failed(self, src: Path, message: str) -> None:
++    def failed(self, src: Path, message: BaseException) -> None:
+         """Increment the counter for failed reformatting. Write out a message."""
+-        err(f"error: cannot format {src}: {message}")
++        if (
++            isinstance(message, InvalidInput)
++            and message.lineno is not None
++            and message.column is not None
++            and message.context
++        ):
++            details = message.details or ""
++            err(
++                f"error: {message.context}: {src}:{message.lineno}:"
++                f"{message.column}{details}"
++            )
++        else:
++            err(f"error: cannot format {src}: {message}")
+         self.failure_count += 1
+ 
+     def path_ignored(self, path: Path, message: str) -> None:
+diff --git a/tests/test_black.py b/tests/test_black.py
+index aa0c82091cb..c33715c9529 100644
+--- a/tests/test_black.py
++++ b/tests/test_black.py
+@@ -7,6 +7,7 @@
+ import logging
+ import multiprocessing
+ import os
++import pickle
+ import re
+ import sys
+ import textwrap
+@@ -133,6 +134,40 @@ def invokeBlack(
+     assert result.exit_code == exit_code, msg
+ 
+ 
++def test_invalid_input_error_includes_path_location(tmp_path: Path) -> None:
++    source = tmp_path / "invalid.py"
++    source.write_text("return if you can\n", encoding="utf8")
++
++    result = BlackRunner().invoke(
++        black.main, ["--config", str(THIS_DIR / "empty.toml"), str(source)]
++    )
++
++    assert result.exit_code == 123
++    assert (
++        f"error: cannot parse: {source}:1:7\n"
++        "    return if you can\n"
++        "          ^\n"
++        "ParseError: bad input\n"
++        in result.stderr
++    )
++
++    second_source = tmp_path / "also_invalid.py"
++    second_source.write_text("print(\n", encoding="utf8")
++    result = BlackRunner().invoke(
++        black.main,
++        [
++            "--config",
++            str(THIS_DIR / "empty.toml"),
++            str(source),
++            str(second_source),
++        ],
++    )
++
++    assert result.exit_code == 123
++    assert f"error: cannot parse: {source}:1:7\n" in result.stderr
++    assert f"error: cannot parse: {second_source}:1:6\n" in result.stderr
++
++
+ class BlackTestCase(BlackBaseTestCase):
+     invokeBlack = staticmethod(invokeBlack)
+ 
+@@ -550,7 +585,7 @@ def err(msg: str, **kwargs: Any) -> None:
+             report.check = True
+             self.assertEqual(report.return_code, 1)
+             report.check = False
+-            report.failed(Path("e1"), "boom")
++            report.failed(Path("e1"), Exception("boom"))
+             self.assertEqual(len(out_lines), 3)
+             self.assertEqual(len(err_lines), 1)
+             self.assertEqual(err_lines[-1], "error: cannot format e1: boom")
+@@ -570,7 +605,7 @@ def err(msg: str, **kwargs: Any) -> None:
+                 " reformat.",
+             )
+             self.assertEqual(report.return_code, 123)
+-            report.failed(Path("e2"), "boom")
++            report.failed(Path("e2"), Exception("boom"))
+             self.assertEqual(len(out_lines), 4)
+             self.assertEqual(len(err_lines), 2)
+             self.assertEqual(err_lines[-1], "error: cannot format e2: boom")
+@@ -647,7 +682,7 @@ def err(msg: str, **kwargs: Any) -> None:
+             report.check = True
+             self.assertEqual(report.return_code, 1)
+             report.check = False
+-            report.failed(Path("e1"), "boom")
++            report.failed(Path("e1"), Exception("boom"))
+             self.assertEqual(len(out_lines), 0)
+             self.assertEqual(len(err_lines), 1)
+             self.assertEqual(err_lines[-1], "error: cannot format e1: boom")
+@@ -666,7 +701,7 @@ def err(msg: str, **kwargs: Any) -> None:
+                 " reformat.",
+             )
+             self.assertEqual(report.return_code, 123)
+-            report.failed(Path("e2"), "boom")
++            report.failed(Path("e2"), Exception("boom"))
+             self.assertEqual(len(out_lines), 0)
+             self.assertEqual(len(err_lines), 2)
+             self.assertEqual(err_lines[-1], "error: cannot format e2: boom")
+@@ -743,7 +778,7 @@ def err(msg: str, **kwargs: Any) -> None:
+             report.check = True
+             self.assertEqual(report.return_code, 1)
+             report.check = False
+-            report.failed(Path("e1"), "boom")
++            report.failed(Path("e1"), Exception("boom"))
+             self.assertEqual(len(out_lines), 1)
+             self.assertEqual(len(err_lines), 1)
+             self.assertEqual(err_lines[-1], "error: cannot format e1: boom")
+@@ -763,7 +798,7 @@ def err(msg: str, **kwargs: Any) -> None:
+                 " reformat.",
+             )
+             self.assertEqual(report.return_code, 123)
+-            report.failed(Path("e2"), "boom")
++            report.failed(Path("e2"), Exception("boom"))
+             self.assertEqual(len(out_lines), 2)
+             self.assertEqual(len(err_lines), 2)
+             self.assertEqual(err_lines[-1], "error: cannot format e2: boom")
+@@ -813,8 +848,16 @@ def test_report_respects_no_color(self) -> None:
+         self.assertEqual(output, unstyle(output))
+ 
+     def test_lib2to3_parse(self) -> None:
+-        with self.assertRaises(black.InvalidInput):
++        with self.assertRaises(black.InvalidInput) as exc_info:
+             black.lib2to3_parse("invalid syntax")
++        error = exc_info.exception
++        restored_error = pickle.loads(pickle.dumps(error))
++        self.assertEqual((error.lineno, error.column), (1, 8))
++        self.assertEqual(str(restored_error), str(error))
++        self.assertEqual(
++            (error.lineno, error.column),
++            (restored_error.lineno, restored_error.column),
++        )
+ 
+         straddling = "x + y"
+         black.lib2to3_parse(straddling)
+@@ -1044,7 +1087,7 @@ def test_format_file_contents(self) -> None:
+             black.format_file_contents(invalid, mode=mode, fast=False)
+         self.assertEqual(
+             str(e.exception),
+-            "Cannot parse: 1:7\n"
++            "cannot parse: 1:7\n"
+             "    return if you can\n"
+             "          ^\n"
+             "ParseError: bad input",
+@@ -2068,7 +2111,7 @@ def test_for_handled_unexpected_eof_error(self) -> None:
+ 
+         exc_info.match(
+             re.escape(
+-                "Cannot parse: 1:6\n"
++                "cannot parse: 1:6\n"
+                 "    print(\n"
+                 "         ^\n"
+                 "TokenError: Unexpected EOF in multi-line statement"
+diff --git a/tests/test_blackd.py b/tests/test_blackd.py
+index 3030ee96d0e..4704475301f 100644
+--- a/tests/test_blackd.py
++++ b/tests/test_blackd.py
+@@ -56,8 +56,8 @@ async def test_blackd_request_syntax_error(self) -> None:
+         self.assertEqual(response.status, 400)
+         content = await response.text()
+         self.assertTrue(
+-            content.startswith("Cannot parse"),
+-            msg=f"Expected error to start with 'Cannot parse', got {repr(content)}",
++            content.startswith("cannot parse"),
++            msg=f"Expected error to start with 'cannot parse', got {repr(content)}",
+         )
+ 
+     async def test_blackd_unsupported_version(self) -> None:
+diff --git a/tests/test_format.py b/tests/test_format.py
+index 2a9d6280143..00806618d1f 100644
+--- a/tests/test_format.py
++++ b/tests/test_format.py
+@@ -91,7 +91,7 @@ def test_patma_invalid() -> None:
+ 
+     exc_info.match(
+         re.escape(
+-            "Cannot parse for target version Python 3.10: 10:11\n"
++            "cannot parse for target version Python 3.10: 10:11\n"
+             "        case a := b:\n"
+             "              ^\n"
+             "ParseError: bad input"

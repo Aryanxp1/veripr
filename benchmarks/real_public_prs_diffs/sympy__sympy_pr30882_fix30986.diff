@@ -1,0 +1,182 @@
+diff --git a/sympy/core/add.py b/sympy/core/add.py
+index 9e396869b14d..a916db82a841 100644
+--- a/sympy/core/add.py
++++ b/sympy/core/add.py
+@@ -37,6 +37,25 @@ def _could_extract_minus_sign(expr):
+     return bool(expr.sort_key() < (-expr).sort_key())
+ 
+ 
++def _ca_terms(expr):
++    # return (c, a) where expr = c + a and c is a
++    # Symbol-free real number
++    if not expr.is_Add:
++        return S.Zero, expr
++    num, other = sift(
++        expr.args,
++        lambda x: (
++            x.is_number
++            and x.is_extended_real is True
++            and not any(t.is_Symbol for t in x.atoms())
++        ),
++        binary=True,
++    )
++    c = expr._new_rawargs(*num)
++    a = expr._new_rawargs(*other)
++    return c, a
++
++
+ def _addsort(args):
+     # in-place sorting of args
+     args.sort(key=_args_sortkey)
+@@ -778,7 +797,7 @@ def _all_nonneg_or_nonppos(self):
+     def _eval_is_extended_positive(self):
+         if self.is_number:
+             return super()._eval_is_extended_positive()
+-        c, a = self.as_coeff_Add()
++        c, a = _ca_terms(self)
+         if not c.is_zero:
+             from .exprtools import _monotonic_sign
+             v = _monotonic_sign(a)
+@@ -829,7 +848,7 @@ def _eval_is_extended_positive(self):
+ 
+     def _eval_is_extended_nonnegative(self):
+         if not self.is_number:
+-            c, a = self.as_coeff_Add()
++            c, a = _ca_terms(self)
+             if not c.is_zero and a.is_extended_nonnegative:
+                 from .exprtools import _monotonic_sign
+                 v = _monotonic_sign(a)
+@@ -844,7 +863,7 @@ def _eval_is_extended_nonnegative(self):
+ 
+     def _eval_is_extended_nonpositive(self):
+         if not self.is_number:
+-            c, a = self.as_coeff_Add()
++            c, a = _ca_terms(self)
+             if not c.is_zero and a.is_extended_nonpositive:
+                 from .exprtools import _monotonic_sign
+                 v = _monotonic_sign(a)
+@@ -860,7 +879,7 @@ def _eval_is_extended_nonpositive(self):
+     def _eval_is_extended_negative(self):
+         if self.is_number:
+             return super()._eval_is_extended_negative()
+-        c, a = self.as_coeff_Add()
++        c, a = _ca_terms(self)
+         if not c.is_zero:
+             from .exprtools import _monotonic_sign
+             v = _monotonic_sign(a)
+diff --git a/sympy/core/exprtools.py b/sympy/core/exprtools.py
+index 286d81957fc3..5cbfdf644366 100644
+--- a/sympy/core/exprtools.py
++++ b/sympy/core/exprtools.py
+@@ -23,7 +23,7 @@
+ from collections import defaultdict
+ 
+ 
+-_eps = Dummy(positive=True)
++_eps = Dummy('eps', positive=True)
+ 
+ 
+ def _isnumber(i):
+@@ -46,7 +46,8 @@ def _monotonic_sign(self):
+       of values for the variables.
+     - M(x, y, ...) + A: a monomial M whose factors are all signed and a constant, A.
+     - A/M(x, y, ...) + B: the inverse of a monomial and constants A and B.
+-    - P(x): a univariate polynomial
++    - F(x): a univariate expression that is monotonic over the known range of x,
++      or a polynomial whose extrema can be determined.
+ 
+     Examples
+     ========
+@@ -106,7 +107,7 @@ def _monotonic_sign(self):
+             return S.Zero
+         return None
+ 
+-    # univariate polynomial
++    # univariate
+     free = self.free_symbols
+     if len(free) == 1:
+         if self.is_polynomial():
+@@ -152,6 +153,37 @@ def _monotonic_sign(self):
+                         else:
+                             return Dummy('npos', nonpositive=True)
+         else:
++            x = next(iter(free))
++            x0 = _monotonic_sign(x)
++
++            if x0 not in (None, _eps, -_eps):
++                d = self.diff(x)
++                y = self.subs(x, x0)
++
++                if x.is_nonnegative:
++                    if d.is_positive:
++                        if y.is_positive:
++                            return y
++                        if y.is_zero:
++                            return Dummy('nneg', nonnegative=True)
++                    elif d.is_negative:
++                        if y.is_negative:
++                            return y
++                        if y.is_zero:
++                            return Dummy('npos', nonpositive=True)
++
++                elif x.is_nonpositive:
++                    if d.is_positive:
++                        if y.is_negative:
++                            return y
++                        if y.is_zero:
++                            return Dummy('npos', nonpositive=True)
++                    elif d.is_negative:
++                        if y.is_positive:
++                            return y
++                        if y.is_zero:
++                            return Dummy('nneg', nonnegative=True)
++
+             n, d = self.as_numer_denom()
+             den = None
+             if n.is_number:
+diff --git a/sympy/core/tests/test_exprtools.py b/sympy/core/tests/test_exprtools.py
+index 94a4588efaec..ec1786d985cd 100644
+--- a/sympy/core/tests/test_exprtools.py
++++ b/sympy/core/tests/test_exprtools.py
+@@ -515,6 +515,41 @@ def test_monotonic_sign():
+     assert r.is_nonpositive is True
+     assert r.is_negative is None
+ 
++    # issue 9154
++    p = Dummy(prime=True, odd=True)
++    assert F(log(p) - 1) == log(3) - 1
++    assert F(sqrt(p) - sqrt(2)) == sqrt(3) - sqrt(2)
++    assert log(p) >= 1
++    assert (sqrt(p) - sqrt(2)).is_positive is True
++
++    # coverage
++    nn = Dummy(integer=True, nonnegative=True)
++
++    r = F(exp(nn) - 1)
++    assert r.is_nonnegative is True
++    assert r.is_positive is None
++
++    r = F(exp(-nn) - 1)
++    assert r.is_nonpositive is True
++    assert r.is_negative is None
++
++    np = Dummy(integer=True, nonpositive=True)
++
++    assert F(exp(np) - 2) == -1
++
++    r = F(exp(np) - 1)
++    assert r.is_nonpositive is True
++    assert r.is_negative is None
++
++    assert F(exp(-np) - S.Half) == S.Half
++
++    r = F(exp(-np) - 1)
++    assert r.is_nonnegative is True
++    assert r.is_positive is None
++
++    nn = Dummy(integer=True, nonnegative=True)
++    assert F(exp(-nn) - 2) == -1
++
+ 
+ def test_issue_17256():
+     from sympy.sets.fancysets import Range

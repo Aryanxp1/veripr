@@ -18,7 +18,13 @@ from pydantic import BaseModel, Field
 
 from .agent import VeriPRAgent
 from .anchor import anchor_or_relocate, build_unified_patch, compute_line_diff, validate_patch_targets
-from .benchmark import _DEFAULT_E2E_REPORT, load_last_e2e_report, run_benchmark, run_e2e_benchmark
+from .benchmark import (
+    _DEFAULT_E2E_REPORT,
+    load_last_e2e_report,
+    load_public_pr_results,
+    run_benchmark,
+    run_e2e_benchmark,
+)
 from .diff_parser import load_git_diff, parse_unified_diff
 from .evaluation import evaluate_finding
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment, resolve_target_input
@@ -435,6 +441,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/api/benchmark/e2e")
     def benchmark_e2e_latest() -> dict[str, object]:
         return load_last_e2e_report()
+
+    @app.get("/api/benchmark/public-prs")
+    def benchmark_public_prs_latest() -> dict[str, object]:
+        return load_public_pr_results()
 
     @app.post("/api/benchmark/e2e/run")
     def benchmark_e2e_run(model: str | None = Query(default=None)) -> dict[str, object]:
