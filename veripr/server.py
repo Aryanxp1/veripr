@@ -9,9 +9,9 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -24,15 +24,37 @@ from .benchmark import (
     run_benchmark,
     run_e2e_benchmark,
 )
+from .control_plane import ControlPlaneStore, DeviceConnectionHub
+from .control_plane_models import (
+    AllowedReposUpdateRequest,
+    DesktopPairRequest,
+    DesktopSetupRequest,
+    DeviceCapabilities,
+    JobCreateRequest,
+    PairingCompleteRequest,
+    PairingStartRequest,
+    PushTokenRegisterRequest,
+    SyncedRunPayload,
+)
+from .desktop_setup import (
+    build_device_capabilities,
+    detect_local_dependencies,
+    load_desktop_config,
+    save_allowed_repos,
+    save_desktop_setup,
+)
+from .device_bridge import LocalDeviceBridge
 from .diff_parser import load_git_diff, parse_unified_diff
 from .evaluation import evaluate_finding
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment, resolve_target_input
 from .memory import VeriPRMemoryStore
 from .models import Finding, ReviewRun
 from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_same_origin_request
+from .remote_worker import execute_remote_pr_job, validate_remote_pr_ref
 from .reporting import build_compare_payload, render_export_html, render_export_sarif
 from .rules import TeamRuleEngine
 from .sandbox import docker_daemon_available, is_sandbox_disabled_on_public_deploy, verify_patch_in_sandbox
+from .secret_store import EncryptedSecretStore
 from .security import (
     AuthPrincipal,
     InMemoryRateLimiter,
@@ -40,6 +62,7 @@ from .security import (
     auth_is_required,
     classify_rate_limit_bucket,
     create_session_token,
+    is_desktop_mode,
     is_host_mutation_blocked,
     is_public_deployment,
     rate_limit_config,
@@ -74,6 +97,7 @@ _PUBLIC_API_ALLOWLIST = {
     ("GET", "/api/auth/me"),
     ("GET", "/api/benchmark/e2e"),
     ("GET", "/api/benchmark/public-prs"),
+    ("POST", "/api/cloud/pairing/complete"),
 }
 
 
@@ -219,9 +243,31 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     )
     app.add_middleware(_SSESafeGZipMiddleware, minimum_size=500)
     memory = VeriPRMemoryStore(db_path)
+    control_plane = ControlPlaneStore(db_path)
+    device_hub = DeviceConnectionHub()
+    secret_store = EncryptedSecretStore()
+    device_bridge = LocalDeviceBridge(memory, secret_store)
     limiter = InMemoryRateLimiter()
     tdb_cache_lock = threading.Lock()
     tdb_status_cache: dict[str, Any] = {"url": "", "ts": 0.0, "data": None}
+
+    def _resolve_device_token(raw_token: str) -> AuthPrincipal | None:
+        auth = control_plane.authenticate_device_token(raw_token)
+        if auth is None:
+            return None
+        dev, owner_id, scopes = auth
+        return AuthPrincipal(
+            user_id=owner_id,
+            auth_method="device",
+            is_admin=False,
+            device_id=dev.device_id,
+            scopes=scopes,
+        )
+
+    app.state.control_plane = control_plane
+    app.state.device_hub = device_hub
+    app.state.secret_store = secret_store
+    app.state.device_bridge = device_bridge
 
     def _cached_tdb_status(*, force: bool = False) -> dict[str, object]:
         url = default_trajectdb_url()
@@ -250,6 +296,22 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         host_header = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
         if not is_allowed_host(host_header):
             return JSONResponse({"detail": f"Forbidden Host header: {host_header}"}, status_code=403)
+        req_origin = (request.headers.get("origin") or "").strip()
+        is_tauri_desktop_origin = is_desktop_mode() and (
+            req_origin.startswith("tauri://localhost")
+            or req_origin.startswith("http://tauri.localhost")
+            or req_origin.startswith("https://tauri.localhost")
+        )
+        if request.method.upper() == "OPTIONS" and is_tauri_desktop_origin:
+            return Response(
+                status_code=204,
+                headers={
+                    "Access-Control-Allow-Origin": req_origin,
+                    "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+                    "Access-Control-Allow-Headers": "Content-Type,Authorization,X-VeriPR-Token",
+                    "Access-Control-Allow-Credentials": "true",
+                },
+            )
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not is_same_origin_request(request):
             return JSONResponse({"detail": "Cross-origin state-changing requests are forbidden."}, status_code=403)
 
@@ -257,7 +319,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         method = request.method.upper()
         principal: AuthPrincipal | None = None
         if path.startswith("/api/"):
-            principal, auth_msg = resolve_request_principal(request)
+            principal, auth_msg = resolve_request_principal(
+                request, device_token_resolver=_resolve_device_token
+            )
             request.state.principal = principal
             is_public_route = (method, path) in _PUBLIC_API_ALLOWLIST or method == "OPTIONS"
             if not is_public_route and principal is None:
@@ -280,6 +344,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             request.state.principal = None
 
         response = await call_next(request)
+        if is_tauri_desktop_origin:
+            response.headers["Access-Control-Allow-Origin"] = req_origin
+            response.headers["Access-Control-Allow-Credentials"] = "true"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -1048,6 +1115,431 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=403, detail=f"HTTP {method} is not allowed on /api/v1/{clean_sub}.")
 
         return await forward_trajectdb_request(request, default_trajectdb_url(), f"/api/v1/{clean_sub}")
+
+    def _require_scope(request: Request, scope: str) -> AuthPrincipal:
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        if principal.auth_method == "device" and scope not in principal.scopes:
+            raise HTTPException(status_code=403, detail=f"Device token missing required scope: {scope}")
+        return principal
+
+    def _require_local_desktop(request: Request) -> None:
+        if is_public_deployment():
+            raise HTTPException(
+                status_code=403,
+                detail="Desktop setup endpoints are disabled on public cloud deployments.",
+            )
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if principal is not None and principal.auth_method == "device":
+            raise HTTPException(
+                status_code=403,
+                detail="Device tokens cannot modify local desktop setup or secrets.",
+            )
+
+    @app.post("/api/cloud/pairing/start")
+    def cloud_pairing_start(req: PairingStartRequest, request: Request) -> dict[str, object]:
+        principal = _require_scope(request, "devices:read")
+        if principal.auth_method == "device":
+            raise HTTPException(status_code=403, detail="Paired devices cannot mint new pairing codes.")
+        cloud_url = str(request.base_url).rstrip("/")
+        resp = control_plane.create_pairing_session(
+            owner_id=principal.user_id,
+            device_name=req.device_name,
+            platform=req.platform,
+            requested_scopes=req.requested_scopes,
+            ttl_seconds=req.ttl_seconds,
+            cloud_url=cloud_url,
+        )
+        return resp.model_dump()
+
+    @app.post("/api/cloud/pairing/complete")
+    def cloud_pairing_complete(req: PairingCompleteRequest, request: Request) -> dict[str, object]:
+        cloud_url = str(request.base_url).rstrip("/")
+        try:
+            resp = control_plane.complete_pairing(
+                pairing_code=req.pairing_code,
+                capabilities=req.capabilities,
+                allowed_repos=req.allowed_repos,
+                cloud_url=cloud_url,
+            )
+            return resp.model_dump()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/cloud/devices")
+    def cloud_list_devices(request: Request) -> list[dict[str, object]]:
+        principal = _require_scope(request, "devices:read")
+        online = device_hub.online_device_ids(principal.user_id)
+        return [d.model_dump() for d in control_plane.list_devices(principal.user_id, online_ids=online)]
+
+    @app.delete("/api/cloud/devices/{device_id}")
+    async def cloud_revoke_device(device_id: str, request: Request) -> dict[str, object]:
+        principal = _require_scope(request, "devices:read")
+        if principal.auth_method == "device":
+            raise HTTPException(status_code=403, detail="Paired devices cannot revoke devices.")
+        revoked = control_plane.revoke_device(device_id, principal.user_id)
+        if not revoked:
+            raise HTTPException(status_code=404, detail="Device not found or already revoked.")
+        await device_hub.disconnect_device(principal.user_id, device_id)
+        return {"ok": True, "device_id": device_id}
+
+    @app.post("/api/cloud/jobs")
+    async def cloud_create_job(req: JobCreateRequest, request: Request) -> dict[str, object]:
+        principal = _require_scope(request, "jobs:create")
+        owner_id = principal.user_id
+
+        if req.job_type == "apply_patch" and principal.auth_method == "device" and "runs:apply" not in principal.scopes:
+            raise HTTPException(status_code=403, detail="Device token missing required scope: runs:apply")
+        if req.job_type == "decision" and principal.auth_method == "device" and "runs:decide" not in principal.scopes:
+            raise HTTPException(status_code=403, detail="Device token missing required scope: runs:decide")
+
+        payload: dict[str, Any] = {
+            "repo_path": req.repo_path,
+            "pr_ref": req.pr_ref,
+            "mode": req.mode,
+            "model": req.model,
+            "run_id": req.run_id,
+            "finding_id": req.finding_id,
+            "decision": req.decision,
+            "reason": req.reason,
+        }
+
+        if req.execution_target == "remote_worker" or req.job_type == "review_remote_pr":
+            if req.job_type != "review_remote_pr":
+                raise HTTPException(status_code=400, detail="Remote worker supports only job_type='review_remote_pr'.")
+            try:
+                norm_pr = validate_remote_pr_ref(req.pr_ref or req.repo_path or "")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            payload["pr_ref"] = norm_pr
+            job = control_plane.create_job(
+                owner_id=owner_id,
+                job_type="review_remote_pr",
+                execution_target="remote_worker",
+                target_device_id=None,
+                payload=payload,
+            )
+
+            def _run_remote() -> None:
+                try:
+                    execute_remote_pr_job(job, control_plane, memory)
+                except Exception:
+                    pass
+
+            if os.getenv("VERIPR_SYNC_REMOTE_WORKER") == "1":
+                _run_remote()
+            else:
+                threading.Thread(target=_run_remote, daemon=True).start()
+            fresh = control_plane.get_job(job.job_id, owner_id) or job
+            return fresh.model_dump()
+
+        if req.target_device_id:
+            dev = control_plane.get_device(req.target_device_id, owner_id)
+            if dev is None or dev.revoked_at is not None:
+                raise HTTPException(status_code=404, detail="Target desktop device not found or revoked.")
+        else:
+            online_devs = control_plane.list_devices(owner_id, online_ids=device_hub.online_device_ids(owner_id))
+            desktop_match = next(
+                (d for d in online_devs if d.online and d.revoked_at is None and "worker:execute" in d.scopes),
+                None,
+            )
+            req_target = desktop_match.device_id if desktop_match else None
+            if req_target is None:
+                raise HTTPException(status_code=409, detail="No online desktop device available for local execution.")
+            req = req.model_copy(update={"target_device_id": req_target})
+
+        job = control_plane.create_job(
+            owner_id=owner_id,
+            job_type=req.job_type,
+            execution_target="local_desktop",
+            target_device_id=req.target_device_id,
+            payload=payload,
+        )
+        dispatched = await device_hub.dispatch_frame(
+            owner_id,
+            str(req.target_device_id),
+            {
+                "type": "job_dispatch",
+                "job_id": job.job_id,
+                "job_type": job.job_type,
+                "payload": payload,
+            },
+        )
+        if dispatched:
+            job = control_plane.append_job_event(
+                job.job_id,
+                owner_id,
+                kind="dispatched",
+                message=f"Dispatched to desktop {req.target_device_id}.",
+                new_status="dispatched",
+            ) or job
+            await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+        else:
+            job = control_plane.append_job_event(
+                job.job_id,
+                owner_id,
+                kind="queued",
+                message="Desktop offline; job remains queued until reconnection.",
+            ) or job
+        return job.model_dump()
+
+    @app.get("/api/cloud/jobs")
+    def cloud_list_jobs(request: Request) -> list[dict[str, object]]:
+        principal = _require_scope(request, "jobs:read")
+        return [j.model_dump() for j in control_plane.list_jobs(principal.user_id)]
+
+    @app.get("/api/cloud/jobs/{job_id}")
+    def cloud_get_job(job_id: str, request: Request) -> dict[str, object]:
+        principal = _require_scope(request, "jobs:read")
+        job = control_plane.get_job(job_id, principal.user_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return job.model_dump()
+
+    @app.post("/api/cloud/jobs/{job_id}/cancel")
+    async def cloud_cancel_job(job_id: str, request: Request) -> dict[str, object]:
+        principal = _require_scope(request, "jobs:create")
+        job = control_plane.cancel_job(job_id, principal.user_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if job.target_device_id:
+            await device_hub.dispatch_frame(
+                principal.user_id,
+                job.target_device_id,
+                {"type": "job_cancel", "job_id": job.job_id},
+            )
+        await device_hub.broadcast_to_owner(principal.user_id, {"type": "job_update", "job": job.model_dump()})
+        return job.model_dump()
+
+    @app.get("/api/cloud/runs")
+    def cloud_list_runs(request: Request) -> list[dict[str, object]]:
+        principal = _require_scope(request, "runs:read")
+        return [r.model_dump() for r in control_plane.list_synced_runs(principal.user_id)]
+
+    @app.get("/api/cloud/runs/{run_id}")
+    def cloud_get_run(run_id: str, request: Request) -> dict[str, object]:
+        principal = _require_scope(request, "runs:read")
+        run = control_plane.get_synced_run(run_id, principal.user_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Synced run not found")
+        return run.model_dump()
+
+    @app.post("/api/cloud/runs/{run_id}/findings/{finding_id}/decision")
+    async def cloud_decide_finding(
+        run_id: str, finding_id: str, req: DecisionRequest, request: Request
+    ) -> dict[str, object]:
+        principal = _require_scope(request, "runs:decide")
+        updated = control_plane.update_synced_finding_decision(run_id, finding_id, principal.user_id, req.decision)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Synced run or finding not found")
+        if updated.device_id and updated.device_id != "remote-worker":
+            job = control_plane.create_job(
+                owner_id=principal.user_id,
+                job_type="decision",
+                execution_target="local_desktop",
+                target_device_id=updated.device_id,
+                payload={"run_id": run_id, "finding_id": finding_id, "decision": req.decision, "reason": req.reason},
+            )
+            await device_hub.dispatch_frame(
+                principal.user_id,
+                updated.device_id,
+                {"type": "job_dispatch", "job_id": job.job_id, "job_type": "decision", "payload": job.payload},
+            )
+        await device_hub.broadcast_to_owner(principal.user_id, {"type": "run_update", "run": updated.model_dump()})
+        return updated.model_dump()
+
+    @app.post("/api/cloud/push-tokens")
+    def cloud_register_push_token(req: PushTokenRegisterRequest, request: Request) -> dict[str, object]:
+        principal = _require_scope(request, "notifications:read")
+        rec = control_plane.register_push_token(
+            owner_id=principal.user_id,
+            expo_push_token=req.expo_push_token,
+            platform=req.platform,
+            device_id=req.device_id or principal.device_id,
+        )
+        return rec.model_dump()
+
+    @app.get("/api/cloud/notifications")
+    def cloud_list_notifications(request: Request) -> list[dict[str, object]]:
+        principal = _require_scope(request, "notifications:read")
+        return [n.model_dump() for n in control_plane.list_notifications(principal.user_id)]
+
+    @app.post("/api/cloud/notifications/{notification_id}/read")
+    def cloud_read_notification(notification_id: str, request: Request) -> dict[str, object]:
+        principal = _require_scope(request, "notifications:read")
+        ok = control_plane.mark_notification_read(notification_id, principal.user_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Notification not found")
+        return {"ok": True}
+
+    @app.websocket("/api/cloud/ws/device")
+    async def cloud_ws_device(websocket: WebSocket) -> None:
+        auth_header = (websocket.headers.get("authorization") or "").strip()
+        raw_tok = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        if not raw_tok:
+            raw_tok = (websocket.headers.get("x-veripr-token") or "").strip()
+        auth = control_plane.authenticate_device_token(raw_tok)
+        if auth is None:
+            await websocket.close(code=4401, reason="Unauthorized device token")
+            return
+        dev, owner_id, scopes = auth
+        if "worker:execute" not in scopes:
+            await websocket.close(code=4403, reason="Missing worker:execute scope")
+            return
+        await websocket.accept()
+        await device_hub.register_device(owner_id, dev.device_id, websocket)
+        control_plane.update_device_heartbeat(dev.device_id, owner_id)
+        try:
+            while True:
+                data = await websocket.receive_json()
+                msg_type = str(data.get("type") or "")
+                if msg_type in {"hello", "heartbeat"}:
+                    caps = DeviceCapabilities.model_validate(data.get("capabilities") or {})
+                    repos = data.get("allowed_repos") if isinstance(data.get("allowed_repos"), list) else None
+                    control_plane.update_device_heartbeat(dev.device_id, owner_id, capabilities=caps, allowed_repos=repos)
+                elif msg_type == "job_progress":
+                    job_id = str(data.get("job_id") or "")
+                    job = control_plane.append_job_event(
+                        job_id,
+                        owner_id,
+                        kind=str(data.get("kind") or "step"),
+                        message=str(data.get("message") or ""),
+                        data=data.get("data") if isinstance(data.get("data"), dict) else {},
+                        new_status="running",
+                    )
+                    if job is not None:
+                        await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+                elif msg_type == "job_result":
+                    job_id = str(data.get("job_id") or "")
+                    ok = bool(data.get("ok", True))
+                    msg = str(data.get("message") or "")
+                    raw_run = data.get("synced_run")
+                    result_run_id: str | None = None
+                    if isinstance(raw_run, dict):
+                        synced = SyncedRunPayload.model_validate(raw_run)
+                        control_plane.save_synced_run(owner_id, dev.device_id, synced)
+                        result_run_id = synced.run_id
+                        await device_hub.broadcast_to_owner(owner_id, {"type": "run_update", "run": synced.model_dump()})
+                    status_val = "completed" if ok else "failed"
+                    job = control_plane.update_job_status(
+                        job_id,
+                        owner_id,
+                        status_val,
+                        error="" if ok else msg,
+                        result_run_id=result_run_id,
+                    )
+                    if job is not None:
+                        control_plane.append_job_event(job_id, owner_id, kind=status_val, message=msg or status_val)
+                        control_plane.create_notification(
+                            owner_id=owner_id,
+                            kind=f"job_{status_val}",
+                            title=f"{job.job_type} {status_val}",
+                            body=msg or f"Completed on {dev.device_name}.",
+                            run_id=result_run_id,
+                            job_id=job_id,
+                        )
+                        await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+                elif msg_type == "job_error":
+                    job_id = str(data.get("job_id") or "")
+                    err = str(data.get("error") or "Execution error")
+                    job = control_plane.update_job_status(job_id, owner_id, "failed", error=err)
+                    if job is not None:
+                        control_plane.append_job_event(job_id, owner_id, kind="error", message=err)
+                        control_plane.create_notification(
+                            owner_id=owner_id,
+                            kind="job_failed",
+                            title=f"{job.job_type} failed",
+                            body=err,
+                            job_id=job_id,
+                        )
+                        await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await device_hub.unregister_device(owner_id, dev.device_id, websocket)
+
+    @app.websocket("/api/cloud/ws/client")
+    async def cloud_ws_client(websocket: WebSocket) -> None:
+        auth_header = (websocket.headers.get("authorization") or "").strip()
+        raw_tok = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        if not raw_tok:
+            raw_tok = (websocket.query_params.get("token") or "").strip()
+        principal: AuthPrincipal | None = None
+        if raw_tok.startswith("vprd_"):
+            principal = _resolve_device_token(raw_tok)
+        elif raw_tok:
+            principal = verify_token(raw_tok, auth_method="bearer")
+        if principal is None:
+            await websocket.close(code=4401, reason="Unauthorized")
+            return
+        await websocket.accept()
+        await device_hub.register_client(principal.user_id, websocket)
+        try:
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await device_hub.unregister_client(principal.user_id, websocket)
+
+    @app.get("/api/desktop/dependencies")
+    def desktop_dependencies(request: Request) -> dict[str, object]:
+        _require_local_desktop(request)
+        return detect_local_dependencies(secret_store, cloud_bridge_status=device_bridge.status()).model_dump()
+
+    @app.post("/api/desktop/setup")
+    def desktop_setup(req: DesktopSetupRequest, request: Request) -> dict[str, object]:
+        _require_local_desktop(request)
+        return save_desktop_setup(req, secret_store).model_dump()
+
+    @app.put("/api/desktop/allowed-repos")
+    def desktop_allowed_repos(req: AllowedReposUpdateRequest, request: Request) -> dict[str, object]:
+        _require_local_desktop(request)
+        saved = save_allowed_repos(req.allowed_repos)
+        return {"ok": True, "allowed_repos": saved}
+
+    @app.post("/api/desktop/cloud/pair")
+    def desktop_cloud_pair(req: DesktopPairRequest, request: Request) -> dict[str, object]:
+        _require_local_desktop(request)
+        import httpx as _httpx
+
+        cloud_url = req.cloud_url.strip().rstrip("/")
+        caps = build_device_capabilities(secret_store)
+        allowed = list(load_desktop_config().get("allowed_repos") or [])
+        try:
+            resp = _httpx.post(
+                f"{cloud_url}/api/cloud/pairing/complete",
+                json={
+                    "pairing_code": req.pairing_code.strip().upper(),
+                    "capabilities": caps.model_dump(),
+                    "allowed_repos": allowed,
+                },
+                timeout=10.0,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Failed to reach cloud control plane: {exc}") from exc
+        if resp.status_code >= 400:
+            raise HTTPException(status_code=resp.status_code, detail=resp.text[:300])
+        data = resp.json()
+        dev = data.get("device") or {}
+        secret_store.set_secret("CLOUD_URL", cloud_url)
+        secret_store.set_secret("CLOUD_DEVICE_ID", str(dev.get("device_id") or ""))
+        secret_store.set_secret("CLOUD_OWNER_ID", str(dev.get("owner_id") or ""))
+        secret_store.set_secret("CLOUD_DEVICE_TOKEN", str(data.get("device_token") or ""))
+        device_bridge.start_if_paired()
+        return {"ok": True, "device": dev, "bridge": device_bridge.status()}
+
+    @app.post("/api/desktop/cloud/disconnect")
+    def desktop_cloud_disconnect(request: Request) -> dict[str, object]:
+        _require_local_desktop(request)
+        device_bridge.stop(clear_pairing=True)
+        return {"ok": True, "bridge": device_bridge.status()}
+
+    @app.get("/api/desktop/cloud/status")
+    def desktop_cloud_status(request: Request) -> dict[str, object]:
+        _require_local_desktop(request)
+        return device_bridge.status()
 
     @app.get("/{full_path:path}", response_class=HTMLResponse)
     def spa_fallback(full_path: str) -> str:

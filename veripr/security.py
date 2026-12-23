@@ -10,10 +10,10 @@ import secrets
 import threading
 import time
 from collections import deque
-from typing import Literal
+from typing import Callable, Literal
 
 from fastapi import Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 SESSION_COOKIE_NAME = "veripr_session"
 _USER_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -22,8 +22,13 @@ _PROCESS_SESSION_SECRET = secrets.token_hex(32)
 
 class AuthPrincipal(BaseModel):
     user_id: str
-    auth_method: Literal["bearer", "header", "session", "local"]
+    auth_method: Literal["bearer", "header", "session", "local", "device", "desktop"]
     is_admin: bool = False
+    device_id: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+
+
+DeviceTokenResolver = Callable[[str], AuthPrincipal | None]
 
 
 def is_public_deployment() -> bool:
@@ -88,8 +93,14 @@ def configured_user_tokens() -> dict[str, str]:
     return tokens
 
 
+def is_desktop_mode() -> bool:
+    return os.getenv("VERIPR_DESKTOP_MODE") == "1"
+
+
 def auth_is_required() -> bool:
-    return bool(configured_user_tokens()) or is_public_deployment()
+    return bool(configured_user_tokens()) or is_public_deployment() or (
+        is_desktop_mode() and bool((os.getenv("VERIPR_DESKTOP_TOKEN") or "").strip())
+    )
 
 
 def verify_token(token: str, *, auth_method: Literal["bearer", "header"] = "bearer") -> AuthPrincipal | None:
@@ -143,13 +154,25 @@ def verify_session_token(raw: str) -> AuthPrincipal | None:
     return AuthPrincipal(user_id=user_id, auth_method="session", is_admin=(user_id == "admin"))
 
 
-def resolve_request_principal(request: Request) -> tuple[AuthPrincipal | None, str]:
-    """Authenticate via Bearer token, X-VeriPR-Token header, or signed HttpOnly session cookie."""
+def resolve_request_principal(
+    request: Request,
+    *,
+    device_token_resolver: DeviceTokenResolver | None = None,
+) -> tuple[AuthPrincipal | None, str]:
+    """Authenticate via desktop token, device token, Bearer token, X-VeriPR-Token header, or signed HttpOnly session cookie."""
     tokens = configured_user_tokens()
+    desktop_tok = (os.getenv("VERIPR_DESKTOP_TOKEN") or "").strip() if is_desktop_mode() else ""
 
     auth_header = (request.headers.get("authorization") or "").strip()
     if auth_header.lower().startswith("bearer "):
         supplied = auth_header[7:].strip()
+        if desktop_tok and hmac.compare_digest(supplied, desktop_tok):
+            return AuthPrincipal(user_id="local", auth_method="desktop", is_admin=True), ""
+        if supplied.startswith("vprd_") and device_token_resolver is not None:
+            dev_principal = device_token_resolver(supplied)
+            if dev_principal is not None:
+                return dev_principal, ""
+            return None, "Unauthorized: invalid or revoked device token."
         principal = verify_token(supplied, auth_method="bearer")
         if principal is not None:
             return principal, ""
@@ -157,6 +180,13 @@ def resolve_request_principal(request: Request) -> tuple[AuthPrincipal | None, s
 
     header_tok = (request.headers.get("x-veripr-token") or "").strip()
     if header_tok:
+        if desktop_tok and hmac.compare_digest(header_tok, desktop_tok):
+            return AuthPrincipal(user_id="local", auth_method="desktop", is_admin=True), ""
+        if header_tok.startswith("vprd_") and device_token_resolver is not None:
+            dev_principal = device_token_resolver(header_tok)
+            if dev_principal is not None:
+                return dev_principal, ""
+            return None, "Unauthorized: invalid or revoked device token."
         principal = verify_token(header_tok, auth_method="header")
         if principal is not None:
             return principal, ""
@@ -170,6 +200,8 @@ def resolve_request_principal(request: Request) -> tuple[AuthPrincipal | None, s
         if tokens or is_public_deployment():
             return None, "Unauthorized: invalid or expired session cookie."
 
+    if desktop_tok:
+        return None, "Desktop authentication required: supply X-VeriPR-Token."
     if tokens:
         return None, "Authentication required: supply Bearer token, X-VeriPR-Token, or sign in via /api/auth/login."
     if is_public_deployment():
@@ -201,7 +233,7 @@ def rate_limit_config(bucket: str) -> tuple[int, float]:
 def classify_rate_limit_bucket(method: str, path: str) -> str | None:
     if not path.startswith("/api/") or path == "/api/health":
         return None
-    if path == "/api/auth/login":
+    if path in {"/api/auth/login", "/api/cloud/pairing/complete"}:
         return "auth"
     if path in {
         "/api/review",
@@ -209,6 +241,8 @@ def classify_rate_limit_bucket(method: str, path: str) -> str | None:
         "/api/trajectories/counterfactual-demo",
         "/api/benchmark/e2e/run",
     }:
+        return "expensive"
+    if method.upper() == "POST" and path == "/api/cloud/jobs":
         return "expensive"
     if path.startswith("/api/trajectories/") and ("/branch" in path):
         return "expensive"

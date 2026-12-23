@@ -45,9 +45,15 @@ def is_same_origin_request(request: Request) -> bool:
     if origin.lower() == "null":
         return False
     parsed = urlparse(origin)
+    origin_scheme = (parsed.scheme or "").strip().lower()
     origin_host = (parsed.hostname or "").strip().lower()
     if not origin_host:
         return False
+    if os.getenv("VERIPR_DESKTOP_MODE") == "1" and (
+        (origin_scheme == "tauri" and origin_host == "localhost")
+        or (origin_scheme in {"http", "https"} and origin_host == "tauri.localhost")
+    ):
+        return True
     host_header = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
     if host_header == "testserver":
         return origin_host in allowed_hosts() or origin_host in _LOOPBACK_HOSTS
