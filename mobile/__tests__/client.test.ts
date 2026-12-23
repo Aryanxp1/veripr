@@ -1,0 +1,92 @@
+jest.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+
+import { canApplyPatch, parsePairingInput, VeriPRCloudClient } from '../src/api/client';
+import type { SyncedFindingSummary } from '../src/types/contracts';
+
+function makeFinding(overrides: Partial<SyncedFindingSummary> = {}): SyncedFindingSummary {
+  return {
+    id: 'f-1',
+    path: 'app.py',
+    title: 'SQL injection',
+    content: 'Use params',
+    category: 'security',
+    severity: 'critical',
+    rule_matched: 'security_api.md',
+    status: 'verified',
+    check_label: 'turing',
+    turing_used: true,
+    faithfulness_score: 0.95,
+    groundedness_score: 0.96,
+    start_line: 10,
+    end_line: 10,
+    existing_code: 'cur.execute(f"{x}")',
+    suggestion_code: 'cur.execute("?", (x,))',
+    patch_diff: '--- a/app.py\n+++ b/app.py',
+    patch_valid: true,
+    citations: ['obs-000001'],
+    human_decision: 'approved',
+    sandbox_ran: true,
+    sandbox_ok: true,
+    sandbox_status: 'verified',
+    sandbox_mode: 'docker',
+    sandbox_summary: 'passed',
+    filter_reason: '',
+    ...overrides,
+  };
+}
+
+describe('VeriPR mobile client & fail-closed guards', () => {
+  test('canApplyPatch requires approved + Docker verified + ran + ok + valid patch', () => {
+    expect(canApplyPatch(makeFinding())).toBe(true);
+    expect(canApplyPatch(makeFinding({ human_decision: 'pending' }))).toBe(false);
+    expect(canApplyPatch(makeFinding({ sandbox_mode: 'unverified' }))).toBe(false);
+    expect(canApplyPatch(makeFinding({ sandbox_ok: false }))).toBe(false);
+    expect(canApplyPatch(makeFinding({ sandbox_ran: false }))).toBe(false);
+    expect(canApplyPatch(makeFinding({ sandbox_status: 'partially_verified' }))).toBe(false);
+    expect(canApplyPatch(makeFinding({ status: 'quarantined_eval' }))).toBe(false);
+  });
+
+  test('parsePairingInput handles raw code and QR JSON', () => {
+    expect(parsePairingInput('ab12cd', 'https://veripr.example/')).toEqual({
+      cloudUrl: 'https://veripr.example',
+      pairingCode: 'AB12CD',
+    });
+    expect(
+      parsePairingInput(
+        JSON.stringify({ cloud_url: 'https://cloud.veripr.dev/', pairing_code: 'xy89zw' }),
+        '',
+      ),
+    ).toEqual({
+      cloudUrl: 'https://cloud.veripr.dev',
+      pairingCode: 'XY89ZW',
+    });
+  });
+
+  test('client attaches Bearer device token and calls real cloud endpoints', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const mockFetch = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify([]),
+      } as Response;
+    }) as typeof fetch;
+
+    const client = new VeriPRCloudClient('https://cloud.example.com/', 'vprd_dev1.secret', mockFetch);
+    await client.listDevices();
+    await client.createJob({
+      job_type: 'review_remote_pr',
+      execution_target: 'remote_worker',
+      pr_ref: 'octocat/hello-world#42',
+    });
+
+    expect(calls[0].url).toBe('https://cloud.example.com/api/cloud/devices');
+    expect((calls[0].init?.headers as Record<string, string>).Authorization).toBe('Bearer vprd_dev1.secret');
+    expect(calls[1].url).toBe('https://cloud.example.com/api/cloud/jobs');
+    expect(JSON.parse(String(calls[1].init?.body)).pr_ref).toBe('octocat/hello-world#42');
+    expect(client.toClientWebSocketUrl()).toBe(
+      'wss://cloud.example.com/api/cloud/ws/client?token=vprd_dev1.secret',
+    );
+  });
+});

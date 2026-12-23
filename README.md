@@ -109,6 +109,24 @@ python scripts/run_original_tests_audit.py
 veripr eval --public-prs --checkout-repos --runs 2 --save-report
 ```
 
+## Desktop & Mobile Companion
+
+VeriPR runs as a hybrid desktop + cloud control plane + mobile product around the **same agent engine** (zero duplicated review logic — see [`docs/hybrid-architecture.md`](docs/hybrid-architecture.md)):
+
+- **Windows Desktop (`desktop/` + `veripr/sidecar_main.py`):** Tauri 2 shell bundling the React portal and a loopback-only (`127.0.0.1`) PyInstaller sidecar protected by an ephemeral `X-VeriPR-Token`, Windows DPAPI secret storage, dependency detection, and a first-run Setup & Device Pairing wizard.
+- **Cloud Control Plane (`veripr/control_plane.py`, `veripr/device_bridge.py`, `veripr/remote_worker.py`):** Device pairing with single-use codes and SHA-256 hashed tokens, outbound-only WSS bridge (no arbitrary shell execution; `allowed_repos` enforced; remote `apply_patch` hard-locks `allow_unverified_override=False`), isolated ephemeral GitHub PR worker, and Expo push notifications.
+- **Mobile Companion (`mobile/`):** Expo React Native app (Android-first, iOS-compatible) with `expo-secure-store`, device pairing, job launch/progress, findings with explicit `turing` / `local fallback` / `unverified` check labels, evidence excerpts, Approve/Reject, Docker verify, and fail-closed gated Apply Patch.
+
+```bash
+# Build Windows PyInstaller sidecar & Tauri 2 NSIS installer
+python scripts/generate_desktop_icons.py
+python scripts/build_sidecar.py --skip-frontend
+cd desktop && npm install && npm run tauri:build
+
+# Verify mobile companion (Android/iOS)
+cd mobile && npm install && npm run typecheck && npm test && npx expo export --platform android
+```
+
 ## Documentation
 
 - **2–3 min judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)

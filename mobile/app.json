@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "VeriPR",
+    "slug": "veripr-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#000000",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.veripr.mobile"
+    },
+    "android": {
+      "package": "dev.veripr.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#0a120e"
+      },
+      "permissions": ["POST_NOTIFICATIONS"]
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        {
+          "color": "#2BDE5E"
+        }
+      ]
+    ]
+  }
+}
