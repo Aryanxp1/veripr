@@ -7,6 +7,7 @@
 [![VeriPR CI](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml/badge.svg)](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Future AGI](https://img.shields.io/badge/Future%20AGI-TraceAI%20%2B%20Turing%20Evals-2BDE5E)](docs/future-agi-trace-study.md)
+[![TrajectDB](https://img.shields.io/badge/TrajectDB-OTLP%20%2B%20ATQL%20%2B%20Branching-E11D48)](#trajectdb-integration-problem-usage--implementation)
 [![Docker Sandbox](https://img.shields.io/badge/Sandbox-Docker%20--network%3Dnone-2496ED?logo=docker&logoColor=white)](veripr/sandbox.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
@@ -18,9 +19,11 @@
 
 ## Problem
 
-AI PR reviewers frequently waste engineer time by hallucinating line numbers or nonexistent APIs, ignoring team rules, proposing untested patches, and silently claiming checks passed when evaluators or test runners were unavailable.
+AI PR reviewers frequently waste engineer time by hallucinating line numbers or nonexistent APIs, ignoring team rules, proposing untested patches, silently claiming checks passed when evaluators or test runners were unavailable, and leaving teams blind to *why* a multi-step review missed a bug or got quarantined.
 
-**VeriPR** grounds every finding in immutable tool observations and verbatim diff quotes, labels every finding's check honestly as **`turing`**, **`local fallback`**, or **`unverified`**, runs candidate patch tests strictly inside a **secret-free, `--network=none` Docker container**, **blocks patch application unless Docker verification (`ran=true`, `ok=true`, `verified`) AND human approval both pass**, and locks down every API endpoint with authentication, user-scoped data, and rate limiting.
+**VeriPR** solves both sides of the problem:
+1. **Zero-Hallucination Grounding & Fail-Closed Execution:** Grounds every finding in immutable tool observations (`[[obs-xxxxxx]]`) and verbatim diff quotes, labels every finding's check honestly as **`turing`**, **`local fallback`**, or **`unverified`**, runs candidate patch tests strictly inside a **secret-free, `--network=none` Docker container**, **blocks patch application unless Docker verification (`ran=true`, `ok=true`, `verified`) AND human approval both pass**, and locks down every API endpoint with authentication, user-scoped data, and rate limiting.
+2. **Full-Lifecycle Trajectory Observability & Counterfactual Branching ([TrajectDB](#trajectdb-integration-problem-usage--implementation)):** Records every LLM round, tool observation, eval verdict, HITL approval, and Docker sandbox check in **TrajectDB** via OTLP, lets engineers query agent failures in **SQL + ATQL**, and genuinely **branches from any step** to re-run with a different model, prompt, or team ruleset.
 
 ## Demo
 
@@ -70,14 +73,68 @@ veripr review --repo . --mode auto   # or: python start.py / veripr serve --open
    - **`unverified`** — evaluator errored or unavailable (fails closed: `passed=False`).
 4. **Diff-Proof Fact-Checker & Docker-Only Sandbox:** Conservative diff-proof filtering (`quarantined_fact_check`), followed by network-isolated Docker testing and fail-closed human-approved patch application.
 
-> **TrajectDB Trajectory Layer & Observatory ([`docs/trajectdb.md`](docs/trajectdb.md)):** Layered optionally on top of SQLite (gracefully offline-safe) to ingest full agent OTLP traces (`/v1/traces`), log HITL & Docker sandbox scores, query runs via read-only SQL & ATQL (`SHOW TREE`, `ANALYZE CACHE`, `DIFF TRAJECTORIES`), inspect spans in a Langfuse-style Waterfall/Tree Observatory (`/observatory` & `:4318`), and execute **real step-level Copy-on-Write counterfactual branching** (*"What would VeriPR have concluded with a different model or team rule set?"*).
+---
+
+## TrajectDB Integration: Problem, Usage & Implementation
+
+### Why TrajectDB? (The Problem It Solves)
+
+A multi-round PR review agent is a stateful execution graph — not a single prompt/response row:
+- **Flat logs hide causal failures:** When a finding is missed or quarantined (`quarantined_ungrounded`, `quarantined_eval`, `quarantined_fact_check`), storing only the final JSON hides *which tool read, prompt round, or evaluator step caused the divergence*.
+- **Testing fixes is slow & destructive:** Checking *"Would stricter security rules or a different model have caught this SQL injection?"* normally forces re-running the entire review from scratch with no structural diff between runs.
+- **No visibility into prompt cache reuse or HITL outcomes:** Teams cannot query across runs to see which models waste tokens, which rules trigger human rejections, or which patches pass Docker sandboxing.
+
+**VeriPR layers [TrajectDB](https://github.com/future-agi/trajectdb) directly on top of SQLite — zero rewrite, offline-safe (`trajectdb_synced: false` when offline) — turning every PR review into a queryable, branchable, diffable agent trajectory.**
+
+### How TrajectDB Is Used in VeriPR
+
+1. **Complete PR-Review Lifecycle Capture (OTLP `/v1/traces` + Scores):** Every `veripr.run` exports linked spans (`trace_id`, `run_id`, `parent_run_id`, `branch_name`, `branch_from_step`) covering rule matching, tool calls (`inspect_diff_hunks`, `read_repo_file`, `search_codebase`, `inspect_python_symbols`), LLM rounds, quote anchoring, Future AGI Turing evals, diff-proof fact-checking, Docker sandbox runs, and human-in-the-loop decisions (`approved`, `rejected`, `applied`) logged as queryable TrajectDB scores.
+2. **Behavioral Debugging via Read-Only SQL & ATQL:** Engineers query across all past runs directly from the Studio/Observatory SQL Console or CLI using a strict read-only SQL/ATQL validator (blocking mutations, comments, and multi-statements):
+   - `SHOW TREE '<trace_id>'` & `SHOW TIMELINE '<trace_id>'` — inspect exact call hierarchy and step latency.
+   - `ANALYZE CACHE '<trace_id>'` — measure shared-prefix KV prompt cache reuse across review rounds.
+   - `DIFF TRAJECTORIES '<base_trace>' VS '<branch_trace>'` — Merkle DAG structural diff between a base run and a counterfactual branch.
+   - Standard `SELECT` analytics over `spans` and `scores` (model latency, token totals, quarantine rates, HITL acceptance).
+3. **Genuine Step-Level Counterfactual Branching (Not Fake Replay):** From any checkpoint step (`GUARDRAIL`, `LLM`, `TOOL`), VeriPR creates a **Copy-on-Write TrajectDB branch** (`cf/...`) and **actually re-runs `VeriPRAgent.branch_review()`** from that checkpoint using a different model, prompt, or team ruleset (`default.md` vs `security_api.md`). Includes a 1-click live demo answering: *"What would VeriPR have concluded on `api/orders.py` using `security_api.md` instead of `default.md`?"*
+4. **TrajectDB Observatory UI (`/observatory` & `:4318`):** A Langfuse-style master-detail inspector built in VeriPR's inverted crimson-magenta theme featuring an auto-loaded trace picker, toggleable **Waterfall / Tree** view, 4-tab **Span Inspector** (`Span Details` with one-click **`Replay from Step N`**, `Prompt Cache` reuse bar, `Replay Plan`, `Raw JSON`), SQL/ATQL Console, and clickable Search & Cluster cards.
+
+### Implementation Architecture
+
+| Component | Source File | What It Implements |
+|---|---|---|
+| **Trajectory Layer & SQL Guard** | [`veripr/trajectory.py`](veripr/trajectory.py) | `VeriPRTrajectLayer` (OTLP/span ingestion, HITL & sandbox score logging, `validate_readonly_sql`, SQL/ATQL presets, `get_timeline`, `diff_trajectories`, CoW branch management, live `run_counterfactual_demo`, binary lifecycle manager). |
+| **Step-Level Agent Branching** | [`veripr/agent.py`](veripr/agent.py) | Records replayable `StepCheckpoint` snapshots during review and runs genuine mid-step `VeriPRAgent.branch_review()` executions with overridden models, prompts, or team rulesets. |
+| **Dual OTLP Telemetry** | [`veripr/telemetry.py`](veripr/telemetry.py) | Routes OpenTelemetry spans concurrently to Future AGI `traceAI` cloud and local TrajectDB `/v1/traces` (`refresh_trajectdb_exporter`). |
+| **Observatory Gateway Proxy** | [`veripr/observatory_proxy.py`](veripr/observatory_proxy.py) | Runs the TrajectDB Rust engine (`:4319`) behind VeriPR's Observatory gateway (`:4318`), serving the custom UI while transparently proxying OTLP and `/api/v1/*`. |
+| **Observatory & Trajectory UI** | [`frontend/src/pages/ObservatoryPage.tsx`](frontend/src/pages/ObservatoryPage.tsx) | Left-sidebar Observatory with auto-loaded trace picker, Waterfall/Tree latency explorer, 4-tab Span Inspector, SQL/ATQL Console, Branch Diffs, and Search & Clusters. |
+| **Multi-Tenant Security Guards** | [`veripr/server.py`](veripr/server.py) | Enforces `owner_id` filtering on `sync_all_runs` and locks global TrajectDB endpoints (`/api/trajectdb/sync`, `/query`, `/start`, `/api/v1/*`) to admin-only on public/multi-tenant deployments. |
+| **Binary-Backed Live CI** | [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`tests/test_trajectdb.py`](tests/test_trajectdb.py) | Downloads the SHA256-verified Linux `trajectdb` binary in CI and runs `VERIPR_REQUIRE_LIVE_TRAJECTDB=1` tests verifying OTLP ingest, SQL/ATQL queries, HITL scores, step branching, and multi-tenant isolation (`tests/test_trajectdb_multitenant.py`) with zero skips. |
+
+```bash
+# Start TrajectDB Rust engine (:4319) + VeriPR Observatory gateway (:4318)
+veripr trajectdb start
+
+# Run the live counterfactual demo (default.md vs security_api.md on api/orders.py)
+veripr trajectdb demo
+
+# Query trajectories in read-only SQL / ATQL
+veripr trajectdb query "SELECT model, conversation_id AS branch, COUNT(*) AS spans FROM spans GROUP BY model, branch"
+veripr trajectdb query "SHOW TREE"
+
+# Branch any existing run from step N with a different ruleset or model
+veripr trajectdb branch <run_id> --from-step 0 --rule security_api.md
+```
+
+| Studio Trajectory Explorer & Counterfactual Branching | TrajectDB Observatory (`:4318` & `/observatory`) |
+|---|---|
+| ![VeriPR Trajectory Explorer](docs/screenshots/studio-trajectory-explorer.png) | ![TrajectDB Observatory UI](docs/screenshots/trajectdb-observatory-4318.png) |
+
+> Full TrajectDB setup, binary installation, and endpoint reference: [`docs/trajectdb.md`](docs/trajectdb.md).
 
 ---
 
-## Studio & Observatory Workspace
+## Studio Workspace
 
-- **VeriPR Studio (`/studio`):** Sidebar-driven workspace with a **Review Inbox** (`All` / `Needs Review` / `Clean`), 1-line Quick Review Bar, collapsible **PR Walkthrough** card (Merge Risk badge, Effort `N/5`, Resolution Progress), and a **2-pane split file-tree workbench** (`M`/`A`/`D` indicators, inline colored unified diff, `F` Focus Mode, `J`/`K` file stepping) plus human-gated Approve / Reject / Docker Verify / Apply Patch controls.
-- **TrajectDB Observatory (`/observatory` & `:4318`):** Matching sidebar layout with auto-loaded trace picker, toggleable **Waterfall / Tree** span explorer, 4-tab **Span Inspector** (`Span Details` with one-click **`Replay from Step N`**, `Prompt Cache` reuse bar, `Replay Plan`, `Raw JSON`), read-only SQL/ATQL Console, and clickable Search & Cluster cards.
+- **VeriPR Studio (`/studio`):** Sidebar-driven workspace modeled on CodeRabbit and Graphite with a **Review Inbox** (`All` / `Needs Review` / `Clean`), 1-line Quick Review Bar, collapsible **PR Walkthrough** card (Merge Risk badge, Effort `N/5`, Resolution Progress), and a **2-pane split file-tree workbench** (`M`/`A`/`D` indicators, inline colored unified diff, `F` Focus Mode, `J`/`K` file stepping) plus human-gated Approve / Reject / Docker Verify / Apply Patch controls.
 
 ---
 
