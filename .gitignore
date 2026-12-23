@@ -10,3 +10,12 @@ build/
 *.egg-info/
 frontend/node_modules/
 frontend/.vite/
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/binaries/*.exe
+desktop/src-tauri/binaries/veripr-backend-*
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/android/app/build/
+mobile/ios/build/
