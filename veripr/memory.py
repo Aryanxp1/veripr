@@ -32,8 +32,9 @@ class VeriPRMemoryStore:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     @contextlib.contextmanager
@@ -47,6 +48,8 @@ class VeriPRMemoryStore:
 
     def _init_schema(self) -> None:
         with self._session() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS review_runs (
@@ -57,6 +60,7 @@ class VeriPRMemoryStore:
                     model TEXT NOT NULL,
                     payload_json TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_runs_created ON review_runs(created_at DESC);
                 CREATE TABLE IF NOT EXISTS repo_feedback (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     repo_path TEXT NOT NULL,

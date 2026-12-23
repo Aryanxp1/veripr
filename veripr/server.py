@@ -6,6 +6,7 @@ import os
 import queue
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,16 +16,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .agent import VeriPRAgent
-from .anchor import compute_line_diff
+from .anchor import anchor_or_relocate, build_unified_patch, compute_line_diff, validate_patch_targets
 from .benchmark import run_benchmark
-from .diff_parser import load_git_diff
+from .diff_parser import load_git_diff, parse_unified_diff
+from .evaluation import evaluate_finding
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment, resolve_target_input
 from .memory import VeriPRMemoryStore
-from .models import ReviewRun
+from .models import Finding, ReviewRun
 from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_same_origin_request
 from .reporting import build_compare_payload, render_export_html, render_export_sarif
 from .rules import TeamRuleEngine
 from .sandbox import verify_patch_in_sandbox
+from .tools import ObservationLedger
 from .trajectory import (
     VeriPRTrajectLayer,
     default_trajectdb_url,
@@ -88,6 +91,18 @@ class CounterfactualDemoRequest(BaseModel):
     rule_preset: str = "security_api.md"
 
 
+class GateProbeRequest(BaseModel):
+    path: str = Field(default="api/orders.py", min_length=1, max_length=160)
+    source_code: str = Field(..., min_length=1, max_length=12000)
+    title: str = Field(..., min_length=1, max_length=240)
+    claim: str = Field(..., min_length=1, max_length=2500)
+    existing_code: str = Field(default="", max_length=4000)
+    suggestion_code: str = Field(default="", max_length=4000)
+    citation_id: str = Field(default="obs-000001", max_length=64)
+    category: Literal["bug", "security", "performance", "maintainability", "test", "style", "documentation", "other"] = "security"
+    severity: Literal["critical", "high", "medium", "low"] = "high"
+
+
 def _is_cloud_restricted() -> bool:
     if os.getenv("VERIPR_DISALLOW_LOCAL_PATHS") == "1":
         return True
@@ -131,7 +146,7 @@ def _check_optional_access_token(request: Request) -> JSONResponse | None:
     path = request.url.path
     if not path.startswith("/api/"):
         return None
-    if path in {"/api/trajectdb/query", "/api/v1/query"}:
+    if path in {"/api/trajectdb/query", "/api/v1/query", "/api/gate/probe"}:
         return None
     auth_header = (request.headers.get("authorization") or "").strip()
     supplied = ""
@@ -147,6 +162,26 @@ def _check_optional_access_token(request: Request) -> JSONResponse | None:
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="VeriPR Studio", version="0.1.0", docs_url="/api/docs", redoc_url="/api/redoc")
     memory = VeriPRMemoryStore(db_path)
+    tdb_cache_lock = threading.Lock()
+    tdb_status_cache: dict[str, Any] = {"url": "", "ts": 0.0, "data": None}
+
+    def _cached_tdb_status(*, force: bool = False) -> dict[str, object]:
+        url = default_trajectdb_url()
+        now = time.monotonic()
+        with tdb_cache_lock:
+            if not force and tdb_status_cache["data"] is not None and tdb_status_cache["url"] == url and (now - float(tdb_status_cache["ts"])) < 3.0:
+                return dict(tdb_status_cache["data"])
+        fresh = VeriPRTrajectLayer(url=url, timeout=0.4).status()
+        with tdb_cache_lock:
+            tdb_status_cache["url"] = url
+            tdb_status_cache["ts"] = time.monotonic()
+            tdb_status_cache["data"] = dict(fresh)
+        return fresh
+
+    def _invalidate_tdb_cache() -> None:
+        with tdb_cache_lock:
+            tdb_status_cache["ts"] = 0.0
+            tdb_status_cache["data"] = None
     if _ASSETS_DIR.is_dir():
         app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")
     if _STATIC_DIR.is_dir():
@@ -192,7 +227,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict[str, object]:
-        tdb_status = VeriPRTrajectLayer(timeout=0.5).status()
+        tdb_status = _cached_tdb_status()
         return {
             "ok": True,
             "has_llm_key": bool(os.getenv("VERIPR_API_KEY") or os.getenv("OPENAI_API_KEY")),
@@ -240,6 +275,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/trajectdb/start")
     def trajectdb_start() -> dict[str, object]:
         res = VeriPRTrajectLayer(timeout=1.5).start_server()
+        _invalidate_tdb_cache()
         if not res.get("ok"):
             raise HTTPException(status_code=503, detail=str(res.get("error") or "Failed to start TrajectDB"))
         return res
@@ -248,6 +284,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def trajectdb_sync() -> dict[str, object]:
         layer = VeriPRTrajectLayer(timeout=2.5)
         st = layer.status()
+        _invalidate_tdb_cache()
         if not st.get("reachable"):
             raise HTTPException(status_code=503, detail=st.get("error") or "TrajectDB server is offline")
         return layer.sync_all_runs(memory)
@@ -374,6 +411,146 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/api/benchmark")
     def benchmark_endpoint() -> dict[str, object]:
         return run_benchmark()
+
+    @app.post("/api/gate/probe")
+    def probe_gate(req: GateProbeRequest) -> dict[str, object]:
+        """Run a live, in-memory 4-layer anti-hallucination verification probe against arbitrary code + claim."""
+        started = time.perf_counter()
+        rel_path = req.path.replace("\\", "/").lstrip("/") or "snippet.py"
+        if ".." in rel_path.split("/") or rel_path.startswith("."):
+            raise HTTPException(status_code=400, detail="Path must be a clean repository-relative path.")
+
+        src_lines = req.source_code.splitlines()
+        raw_diff = "\n".join(
+            [
+                f"diff --git a/{rel_path} b/{rel_path}",
+                "new file mode 100644",
+                "--- /dev/null",
+                f"+++ b/{rel_path}",
+                f"@@ -0,0 +1,{len(src_lines)} @@ probe",
+                *[f"+{ln}" for ln in src_lines],
+            ]
+        )
+        diff_files = parse_unified_diff(raw_diff)
+        diff_files[0].new_content = req.source_code
+
+        ledger = ObservationLedger()
+        obs = ledger.record("inspect_diff_hunks", rel_path, f"Inspected {rel_path}", raw_diff)
+
+        raw_cite = req.citation_id.strip().strip("[]")
+        cites = [raw_cite] if raw_cite else []
+        rule_name, _ = TeamRuleEngine().resolve_for_file(diff_files[0])
+        finding = Finding(
+            id="probe-001",
+            path=rel_path,
+            title=req.title.strip(),
+            content=req.claim.strip(),
+            category=req.category,
+            severity=req.severity,
+            rule_matched=rule_name,
+            existing_code=req.existing_code,
+            suggestion_code=req.suggestion_code,
+            citations=cites,
+        )
+
+        # Layer 1: Observation Ledger citation check
+        cites_ok, merged_cites, cite_reason = ledger.validate_citations(
+            finding.citations, f"{finding.title} {finding.content}"
+        )
+        finding.citations = merged_cites
+
+        # Layer 2: Deterministic quote anchor
+        anchor = anchor_or_relocate(finding.existing_code, finding.path, diff_files)
+
+        # Layer 3: Future AGI Turing + deterministic symbol & omission evaluation
+        cite_ctx = ledger.context_for_citations(merged_cites if cites_ok else [])
+        verdict = evaluate_finding(
+            finding,
+            diff_files[0],
+            cite_ctx,
+            anchor,
+            citation_valid=cites_ok,
+        )
+
+        # Layer 4: Safe single-target unified patch validation
+        patch_diff = ""
+        patch_ok = True
+        patch_detail = "No patch suggestion supplied (read-only finding)."
+        if anchor.anchored and req.suggestion_code.strip():
+            patch_diff = build_unified_patch(
+                diff_files[0], anchor.start_line, anchor.end_line, req.suggestion_code
+            )
+            if patch_diff:
+                patch_ok, patch_msg = validate_patch_targets(patch_diff, allowed_path=rel_path)
+                patch_detail = (
+                    f"Single-target unified patch verified for {rel_path}:{anchor.start_line}-{anchor.end_line}."
+                    if patch_ok
+                    else patch_msg
+                )
+            else:
+                patch_ok = False
+                patch_detail = "Could not build unified patch for anchored range."
+        elif req.suggestion_code.strip():
+            patch_ok = False
+            patch_detail = "Patch generation skipped because quote anchor failed."
+
+        if not anchor.anchored:
+            overall_status = "quarantined_ungrounded"
+            final_reason = anchor.reason
+        elif not cites_ok:
+            overall_status = "quarantined_citation"
+            final_reason = cite_reason
+        elif not verdict.passed:
+            overall_status = "quarantined_eval"
+            final_reason = "; ".join(verdict.reasons)
+        else:
+            overall_status = "verified"
+            final_reason = f"All gates passed at {anchor.resolved_path}:{anchor.start_line}-{anchor.end_line}."
+
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        return {
+            "overall_status": overall_status,
+            "verified": overall_status == "verified",
+            "final_reason": final_reason,
+            "rule_matched": rule_name,
+            "valid_obs_id": obs.obs_id,
+            "duration_ms": duration_ms,
+            "anchor": anchor.model_dump(),
+            "eval_verdict": verdict.model_dump(),
+            "patch_diff": patch_diff,
+            "layers": [
+                {
+                    "id": "layer-1-ledger",
+                    "name": "Layer 1 · Observation Ledger",
+                    "passed": cites_ok,
+                    "detail": cite_reason if not cites_ok else f"Verified citation {', '.join(f'[[{c}]]' for c in merged_cites)}",
+                },
+                {
+                    "id": "layer-2-anchor",
+                    "name": "Layer 2 · Verbatim Quote Anchor",
+                    "passed": anchor.anchored,
+                    "detail": (
+                        f"Anchored at {anchor.resolved_path}:{anchor.start_line}-{anchor.end_line} ({anchor.anchor_side})"
+                        if anchor.anchored
+                        else anchor.reason
+                    ),
+                },
+                {
+                    "id": "layer-3-eval",
+                    "name": f"Layer 3 · Future AGI Eval ({verdict.engine})",
+                    "passed": verdict.passed,
+                    "detail": (
+                        f"faith={verdict.faithfulness_score:.2f}, grounded={verdict.groundedness_score:.2f} — {'; '.join(verdict.reasons)}"
+                    ),
+                },
+                {
+                    "id": "layer-4-patch",
+                    "name": "Layer 4 · Safe Patch Containment",
+                    "passed": patch_ok,
+                    "detail": patch_detail,
+                },
+            ],
+        }
 
     @app.get("/api/runs")
     def list_runs() -> list[dict[str, object]]:

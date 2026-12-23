@@ -5,6 +5,7 @@ import os
 import re
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Protocol
@@ -754,6 +755,7 @@ class VeriPRAgent:
 
             # Stage 3: Anti-hallucination verification pipeline on every candidate
             diff_by_path = {df.display_path: df for df in diff_files}
+            prepared_stage3: list[tuple[Finding, DiffFile | None, AnchorResult, bool, str]] = []
             for finding in candidates:
                 # 3A: Observation Citation Verification
                 cites_ok, merged_cites, cite_reason = ledger.validate_citations(
@@ -794,16 +796,28 @@ class VeriPRAgent:
                     elif patch:
                         finding.patch_valid = True
 
-                # 3D: Future AGI ai-evaluation Gate
-                cite_ctx = ledger.context_for_citations(finding.citations)
-                verdict = evaluate_finding(
-                    finding,
-                    df,
+                prepared_stage3.append((finding, df, anchor, cites_ok, cite_reason))
+
+            # 3D: Parallel Future AGI ai-evaluation Gate (preserves deterministic order while overlapping cloud RTT)
+            def _eval_one(item: tuple[Finding, DiffFile | None, AnchorResult, bool, str]):
+                f_item, df_item, anc_item, c_ok, _ = item
+                cite_ctx = ledger.context_for_citations(f_item.citations if c_ok else [])
+                return evaluate_finding(
+                    f_item,
+                    df_item,
                     cite_ctx,
-                    anchor,
-                    citation_valid=cites_ok,
+                    anc_item,
+                    citation_valid=c_ok,
                     min_faithfulness=self.min_faithfulness,
                 )
+
+            if len(prepared_stage3) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(prepared_stage3))) as eval_pool:
+                    verdicts = list(eval_pool.map(_eval_one, prepared_stage3))
+            else:
+                verdicts = [_eval_one(item) for item in prepared_stage3]
+
+            for (finding, _, anchor, cites_ok, cite_reason), verdict in zip(prepared_stage3, verdicts):
                 finding.eval_verdict = verdict
 
                 # 3E: Assign strict status (hard quarantine on failures — never leak line-0 hallucinations)

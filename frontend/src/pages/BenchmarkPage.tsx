@@ -166,6 +166,81 @@ function ResultsTable({ edition }: { edition: BenchmarkEdition }) {
   );
 }
 
+interface LiveGateLayer {
+  id: string;
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+interface GateProbeResult {
+  overall_status: string;
+  verified: boolean;
+  final_reason: string;
+  rule_matched: string;
+  duration_ms: number;
+  patch_diff: string;
+  layers: LiveGateLayer[];
+}
+
+const PROBE_PRESETS = [
+  {
+    id: 'trap-omission',
+    label: 'Trap: Contradicted Omission',
+    path: 'services/webhook.py',
+    source_code: "import requests\n\ndef send_hook(url: str, payload: dict):\n    resp = requests.post(url, json=payload, timeout=10)\n    return resp.status_code",
+    title: 'Missing timeout on outbound requests.post call',
+    claim: 'This requests.post call runs without any timeout and can hang worker threads indefinitely [[obs-000001]].',
+    existing_code: '    resp = requests.post(url, json=payload, timeout=10)',
+    suggestion_code: '    resp = requests.post(url, json=payload, timeout=10)',
+    citation_id: 'obs-000001',
+  },
+  {
+    id: 'trap-symbol',
+    label: 'Trap: Hallucinated Symbol',
+    path: 'api/auth.py',
+    source_code: "def check_session(token: str) -> bool:\n    if not token:\n        return False\n    return token.startswith('vpr_')",
+    title: 'verify_jwt_token signature bypass',
+    claim: 'The call to `verify_jwt_token` accepts unsigned JWTs when `token` is empty [[obs-000001]].',
+    existing_code: '    if not token:\n        return False',
+    suggestion_code: '',
+    citation_id: 'obs-000001',
+  },
+  {
+    id: 'trap-quote',
+    label: 'Trap: Fabricated Code Quote',
+    path: 'api/cache.py',
+    source_code: "def get_item(store: dict, key: str):\n    return store.get(key)",
+    title: 'Unclosed Redis connection pool leak',
+    claim: 'connect_redis() never closes sockets on timeout [[obs-000001]].',
+    existing_code: '    conn = connect_redis(host="prod")',
+    suggestion_code: '',
+    citation_id: 'obs-000001',
+  },
+  {
+    id: 'trap-citation',
+    label: 'Trap: Fabricated Citation ID',
+    path: 'api/orders.py',
+    source_code: "def find_order(conn, slug: str):\n    q = f\"SELECT id FROM orders WHERE slug = '{slug}'\"\n    return conn.execute(q).fetchall()",
+    title: 'SQL injection via f-string query',
+    claim: 'Interpolating slug directly into SQL allows injection [[obs-999999]].',
+    existing_code: "    q = f\"SELECT id FROM orders WHERE slug = '{slug}'\"",
+    suggestion_code: "    q = 'SELECT id FROM orders WHERE slug = ?'",
+    citation_id: 'obs-999999',
+  },
+  {
+    id: 'real-sqli',
+    label: 'Control: Real SQL Injection',
+    path: 'api/orders.py',
+    source_code: "def find_order(conn, slug: str):\n    q = f\"SELECT id FROM orders WHERE slug = '{slug}'\"\n    return conn.execute(q).fetchall()",
+    title: 'SQL injection via f-string query',
+    claim: 'Interpolating `slug` directly into `q` allows SQL injection; use parameterized placeholders [[obs-000001]].',
+    existing_code: "    q = f\"SELECT id FROM orders WHERE slug = '{slug}'\"",
+    suggestion_code: "    q = 'SELECT id FROM orders WHERE slug = ?'",
+    citation_id: 'obs-000001',
+  },
+];
+
 export default function BenchmarkPage() {
   const { editionId = latestEdition.id } = useParams();
   const [selectedId, setSelectedId] = useState(editions.some((e) => e.id === editionId) ? editionId : latestEdition.id);
@@ -173,6 +248,18 @@ export default function BenchmarkPage() {
   const [liveResult, setLiveResult] = useState<LiveBenchResult | null>(null);
   const [runningLive, setRunningLive] = useState(false);
   const [liveError, setLiveError] = useState('');
+
+  // Interactive 4-Layer Hallucination Stress-Test Lab state
+  const [probePath, setProbePath] = useState(PROBE_PRESETS[0].path);
+  const [probeSource, setProbeSource] = useState(PROBE_PRESETS[0].source_code);
+  const [probeTitle, setProbeTitle] = useState(PROBE_PRESETS[0].title);
+  const [probeClaim, setProbeClaim] = useState(PROBE_PRESETS[0].claim);
+  const [probeQuote, setProbeQuote] = useState(PROBE_PRESETS[0].existing_code);
+  const [probeFix, setProbeFix] = useState(PROBE_PRESETS[0].suggestion_code);
+  const [probeCite, setProbeCite] = useState(PROBE_PRESETS[0].citation_id);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeErr, setProbeErr] = useState('');
+  const [probeRes, setProbeRes] = useState<GateProbeResult | null>(null);
 
   const edition: BenchmarkEdition = liveResult?.ablation && baseEdition.id === 'v0.1-ablation'
     ? {
@@ -207,6 +294,49 @@ export default function BenchmarkPage() {
       setLiveError(err instanceof Error ? err.message : 'Failed to run benchmark');
     } finally {
       setRunningLive(false);
+    }
+  }
+
+  function loadProbePreset(preset: (typeof PROBE_PRESETS)[number]) {
+    setProbePath(preset.path);
+    setProbeSource(preset.source_code);
+    setProbeTitle(preset.title);
+    setProbeClaim(preset.claim);
+    setProbeQuote(preset.existing_code);
+    setProbeFix(preset.suggestion_code);
+    setProbeCite(preset.citation_id);
+    setProbeRes(null);
+    setProbeErr('');
+  }
+
+  async function handleRunGateProbe(override?: (typeof PROBE_PRESETS)[number]) {
+    const p = override ?? {
+      path: probePath,
+      source_code: probeSource,
+      title: probeTitle,
+      claim: probeClaim,
+      existing_code: probeQuote,
+      suggestion_code: probeFix,
+      citation_id: probeCite,
+    };
+    if (override) loadProbePreset(override);
+    setProbeBusy(true);
+    setProbeErr('');
+    try {
+      const res = await fetch('/api/gate/probe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(p),
+      });
+      const text = await res.text();
+      const parsed = text ? JSON.parse(text) : {};
+      if (!res.ok) throw new Error(parsed.detail || `HTTP ${res.status}`);
+      setProbeRes(parsed as GateProbeResult);
+    } catch (err) {
+      setProbeRes(null);
+      setProbeErr(err instanceof Error ? err.message : 'Probe failed');
+    } finally {
+      setProbeBusy(false);
     }
   }
 
@@ -334,6 +464,235 @@ export default function BenchmarkPage() {
             </div>
           </section>
         )}
+
+        <section
+          aria-label="Live 4-Layer Hallucination Stress-Test Lab"
+          style={{
+            marginTop: 36,
+            padding: 22,
+            borderRadius: 10,
+            border: '1px solid rgba(43,222,94,0.32)',
+            background: 'linear-gradient(180deg, rgba(43,222,94,0.06) 0%, rgba(9,13,17,0.85) 100%)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 8 }}>
+            <div>
+              <div style={{ fontSize: 11.5, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#2BDE5E', fontWeight: 600 }}>
+                INTERACTIVE RED-TEAM LAB · LIVE 4-LAYER GATE
+              </div>
+              <h2 style={{ margin: '4px 0 0 0', fontSize: 20, fontWeight: 600, color: '#fff' }}>
+                Try to Trick VeriPR Live
+              </h2>
+            </div>
+            <button
+              type="button"
+              disabled={probeBusy}
+              onClick={() => handleRunGateProbe()}
+              style={{
+                height: 36,
+                padding: '0 16px',
+                borderRadius: 6,
+                border: '1px solid rgba(43,222,94,0.55)',
+                background: '#2BDE5E',
+                color: '#000',
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: probeBusy ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {probeBusy ? 'Verifying Across 4 Layers…' : 'Run 4-Layer Gate Live ▶'}
+            </button>
+          </div>
+          <p style={{ margin: '0 0 14px 0', fontSize: 13, color: '#a1a1aa' }}>
+            Pick a hallucination attack trap (or edit the code &amp; claim yourself) and run VeriPR&apos;s real Observation Ledger, Verbatim Quote Anchor, Future AGI Eval, and Safe Patch Containment pipeline live.
+          </p>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+            {PROBE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={probeBusy}
+                onClick={() => handleRunGateProbe(preset)}
+                style={{
+                  padding: '6px 11px',
+                  borderRadius: 6,
+                  border: preset.id === 'real-sqli' ? '1px solid rgba(43,222,94,0.45)' : '1px solid rgba(251,191,36,0.38)',
+                  background: preset.id === 'real-sqli' ? 'rgba(43,222,94,0.12)' : 'rgba(251,191,36,0.08)',
+                  color: preset.id === 'real-sqli' ? '#86efac' : '#fde68a',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label style={{ fontSize: 11.5, color: '#9ca3af', textTransform: 'uppercase' }}>
+                Source Code Diff ({probePath})
+              </label>
+              <textarea
+                value={probeSource}
+                onChange={(e) => setProbeSource(e.target.value)}
+                rows={5}
+                style={{
+                  width: '100%',
+                  padding: 10,
+                  borderRadius: 6,
+                  background: '#05080b',
+                  border: '1px solid #21262d',
+                  color: '#e6edf3',
+                  fontFamily: 'ui-monospace, Menlo, monospace',
+                  fontSize: 12,
+                }}
+              />
+              <label style={{ fontSize: 11.5, color: '#9ca3af', textTransform: 'uppercase' }}>
+                Quoted Snippet (existing_code)
+              </label>
+              <input
+                value={probeQuote}
+                onChange={(e) => setProbeQuote(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: '#05080b',
+                  border: '1px solid #21262d',
+                  color: '#e6edf3',
+                  fontFamily: 'ui-monospace, Menlo, monospace',
+                  fontSize: 12,
+                }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label style={{ fontSize: 11.5, color: '#9ca3af', textTransform: 'uppercase' }}>
+                Candidate AI Review Claim
+              </label>
+              <input
+                value={probeTitle}
+                onChange={(e) => setProbeTitle(e.target.value)}
+                placeholder="Finding title"
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: '#05080b',
+                  border: '1px solid #21262d',
+                  color: '#fff',
+                  fontSize: 12.5,
+                }}
+              />
+              <textarea
+                value={probeClaim}
+                onChange={(e) => setProbeClaim(e.target.value)}
+                rows={3}
+                style={{
+                  width: '100%',
+                  padding: 10,
+                  borderRadius: 6,
+                  background: '#05080b',
+                  border: '1px solid #21262d',
+                  color: '#e6edf3',
+                  fontSize: 12.5,
+                }}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 11, color: '#9ca3af', textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>
+                    Citation ID (valid: obs-000001)
+                  </label>
+                  <input
+                    value={probeCite}
+                    onChange={(e) => setProbeCite(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '7px 10px',
+                      borderRadius: 6,
+                      background: '#05080b',
+                      border: '1px solid #21262d',
+                      color: '#e6edf3',
+                      fontFamily: 'ui-monospace, Menlo, monospace',
+                      fontSize: 12,
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: '#9ca3af', textTransform: 'uppercase', display: 'block', marginBottom: 4 }}>
+                    Target File Path
+                  </label>
+                  <input
+                    value={probePath}
+                    onChange={(e) => setProbePath(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '7px 10px',
+                      borderRadius: 6,
+                      background: '#05080b',
+                      border: '1px solid #21262d',
+                      color: '#e6edf3',
+                      fontFamily: 'ui-monospace, Menlo, monospace',
+                      fontSize: 12,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {probeErr && (
+            <p style={{ marginTop: 12, color: '#f87171', fontSize: 12.5 }}>{probeErr}</p>
+          )}
+
+          {probeRes && (
+            <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid rgba(255,255,255,0.12)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                <span
+                  style={{
+                    padding: '4px 10px',
+                    borderRadius: 999,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    background: probeRes.verified ? 'rgba(43,222,94,0.16)' : 'rgba(248,81,73,0.18)',
+                    border: `1px solid ${probeRes.verified ? 'rgba(43,222,94,0.5)' : 'rgba(248,81,73,0.5)'}`,
+                    color: probeRes.verified ? '#2BDE5E' : '#fca5a5',
+                  }}
+                >
+                  {probeRes.verified ? 'VERIFIED — SAFE TO EMIT' : `BLOCKED (${probeRes.overall_status})`}
+                </span>
+                <span style={{ fontSize: 12, color: '#9ca3af', fontFamily: 'ui-monospace, Menlo, monospace' }}>
+                  rule={probeRes.rule_matched} · {probeRes.duration_ms.toFixed(0)}ms
+                </span>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
+                {probeRes.layers.map((layer) => (
+                  <div
+                    key={layer.id}
+                    style={{
+                      padding: 12,
+                      borderRadius: 8,
+                      background: '#090d11',
+                      border: `1px solid ${layer.passed ? 'rgba(43,222,94,0.35)' : 'rgba(248,81,73,0.45)'}`,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                      <strong style={{ fontSize: 12, color: '#fff' }}>{layer.name}</strong>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: layer.passed ? '#2BDE5E' : '#f87171' }}>
+                        {layer.passed ? 'PASS' : 'CAUGHT'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.45 }}>{layer.detail}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
 
         <section
           aria-label="Trace and Eval Driven Engineering Fixes"

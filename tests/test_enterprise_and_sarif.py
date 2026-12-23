@@ -171,3 +171,83 @@ def test_veripr_init_rules_api_memory_api_and_sarif_endpoint(tmp_path: Path, cap
     written = json.loads(sarif_out.read_text(encoding="utf-8"))
     assert written["version"] == "2.1.0"
     assert len(written["runs"][0]["results"]) == 1
+
+
+def test_live_four_layer_gate_probe_and_sqlite_wal(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("FI_API_KEY", raising=False)
+    monkeypatch.delenv("FI_SECRET_KEY", raising=False)
+
+    db_path = tmp_path / "wal_probe.db"
+    store = VeriPRMemoryStore(db_path)
+    with store._session() as conn:
+        mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+    assert mode == "wal"
+
+    client = TestClient(create_app(db_path=db_path))
+
+    # Trap 1: Contradicted omission (timeout=10 explicitly present in quoted line)
+    r_omission = client.post(
+        "/api/gate/probe",
+        json={
+            "path": "services/webhook.py",
+            "source_code": "import requests\n\ndef send_hook(url, payload):\n    return requests.post(url, json=payload, timeout=10)\n",
+            "title": "Missing timeout on requests.post",
+            "claim": "This call runs without any timeout and can hang forever [[obs-000001]].",
+            "existing_code": "    return requests.post(url, json=payload, timeout=10)",
+            "citation_id": "obs-000001",
+        },
+    )
+    assert r_omission.status_code == 200
+    assert r_omission.json()["verified"] is False
+    assert r_omission.json()["overall_status"] == "quarantined_eval"
+
+    # Trap 2: Fabricated quote not present in source_code
+    r_quote = client.post(
+        "/api/gate/probe",
+        json={
+            "path": "api/cache.py",
+            "source_code": "def get_item(store, key):\n    return store.get(key)\n",
+            "title": "Redis leak",
+            "claim": "connect_redis() leaks sockets [[obs-000001]].",
+            "existing_code": "    conn = connect_redis()",
+            "citation_id": "obs-000001",
+        },
+    )
+    assert r_quote.status_code == 200
+    assert r_quote.json()["overall_status"] == "quarantined_ungrounded"
+
+    # Trap 3: Fabricated observation citation ID
+    r_cite = client.post(
+        "/api/gate/probe",
+        json={
+            "path": "api/orders.py",
+            "source_code": "def find(conn, slug):\n    q = f\"SELECT id FROM orders WHERE slug = '{slug}'\"\n    return conn.execute(q)\n",
+            "title": "SQL injection",
+            "claim": "Interpolating `slug` allows SQL injection [[obs-999999]].",
+            "existing_code": "    q = f\"SELECT id FROM orders WHERE slug = '{slug}'\"",
+            "citation_id": "obs-999999",
+        },
+    )
+    assert r_cite.status_code == 200
+    assert r_cite.json()["overall_status"] == "quarantined_citation"
+
+    # Control: Real grounded SQLi bug with valid citation & fix passes all 4 layers
+    r_real = client.post(
+        "/api/gate/probe",
+        json={
+            "path": "api/orders.py",
+            "source_code": "def find(conn, slug):\n    q = f\"SELECT id FROM orders WHERE slug = '{slug}'\"\n    return conn.execute(q)\n",
+            "title": "SQL injection via f-string query",
+            "claim": "Interpolating `slug` directly into `q` allows SQL injection [[obs-000001]].",
+            "existing_code": "    q = f\"SELECT id FROM orders WHERE slug = '{slug}'\"",
+            "suggestion_code": "    q = 'SELECT id FROM orders WHERE slug = ?'",
+            "citation_id": "obs-000001",
+        },
+    )
+    assert r_real.status_code == 200
+    real_json = r_real.json()
+    assert real_json["verified"] is True
+    assert real_json["overall_status"] == "verified"
+    assert all(layer["passed"] for layer in real_json["layers"])
+    assert "--- a/api/orders.py" in real_json["patch_diff"]
+

@@ -113,7 +113,9 @@ veripr/
 ├── frontend/                 # Vite + React 18 + TypeScript + Tailwind SPA + NeuralMatrixCanvas
 ├── scripts/                  # Render build & startup automation scripts
 ├── benchmarks/               # 8-scenario / 16-candidate hallucination benchmark dataset
-├── tests/                    # Automated test suite (24 tests: anchoring, ledger, agent, HITL, security, SARIF, TrajectDB)
+├── tests/                    # Automated test suite (25 tests: anchoring, ledger, agent, HITL, security, SARIF, Gate Probe, TrajectDB)
+├── .github/workflows/ci.yml  # Automated GitHub Actions CI (pytest + 8/8 benchmark gate + React build)
+├── docs/examples/            # Drop-in GitHub Actions PR review + SARIF 2.1.0 Code Scanning workflow
 ├── docs/assets/              # Vector brand logo & architecture diagram SVGs
 ├── docs/screenshots/         # Captured UI, Studio & Observatory verification screenshots
 ├── render.yaml               # One-click Render Blueprint deployment manifest
@@ -188,7 +190,7 @@ veripr trajectdb query "SELECT model, conversation_id AS branch, COUNT(*) AS spa
 veripr trajectdb branch <run_id> --from-step 0 --rule security_api.md
 
 # Launch VeriPR Portal & Live Studio (http://127.0.0.1:8787)
-# Routes: / (Portal), /studio (Live Studio), /observatory (TrajectDB Observatory), /benchmark, /docs, /blog, /api/docs
+# Routes: / (Portal), /studio (Live Studio + Rules/Memory), /observatory (TrajectDB Observatory), /benchmark (Ablation + Live 4-Layer Red-Team Lab), /docs, /blog, /api/docs
 veripr serve
 ```
 
