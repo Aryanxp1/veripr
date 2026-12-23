@@ -202,3 +202,116 @@ def test_extract_fix_test_functions_and_adjudicated_matcher() -> None:
     assert _finding_matches_adjudicated(
         "src/marshmallow/schema.py", "Style nit", "Rename variable", adj, line=1033
     ) is False
+
+
+def test_full_symbol_corpus_and_prose_symbol_ratio_and_preseed_compaction(monkeypatch) -> None:
+    monkeypatch.delenv("FI_API_KEY", raising=False)
+    monkeypatch.delenv("FI_SECRET_KEY", raising=False)
+    monkeypatch.setattr("veripr.evaluation._select_eval_engine", lambda: ("local", None, False))
+    monkeypatch.setattr("veripr.evaluation._local_nli_model_available", lambda: False)
+
+    # Valid symbol beyond char 3000 in full file content must NOT be falsely quarantined
+    filler = "# " + ("x" * 3400) + "\n"
+    diff = (
+        "diff --git a/cli.py b/cli.py\n"
+        "--- a/cli.py\n"
+        "+++ b/cli.py\n"
+        "@@ -1,2 +1,3 @@\n"
+        " def _sanitize(v):\n"
+        "+    return '[REDACTED]'\n"
+        "     return v\n"
+    )
+    df = parse_unified_diff(diff)[0]
+    df.new_content = "def _sanitize(v):\n    return '[REDACTED]'\n" + filler + "def keygen():\n    return True\n"
+    finding_late_sym = Finding(
+        id="f-late",
+        path="cli.py",
+        title="Redaction breaks keygen output",
+        content="Calling `_sanitize` strips output produced by `keygen` [[obs-000001]].",
+        existing_code="    return '[REDACTED]'",
+        citations=["obs-000001"],
+    )
+    anc = AnchorResult(anchored=True, resolved_path="cli.py", start_line=2, end_line=2)
+    v_ok = evaluate_finding(finding_late_sym, df, "[obs-000001] " + filler + "keygen", anc, citation_valid=True)
+    assert v_ok.passed is True
+
+    # Nonexistent fabricated symbol still fails closed
+    finding_fake = Finding(
+        id="f-fake",
+        path="cli.py",
+        title="Bypass in verify_jwt_token",
+        content="Calling `verify_jwt_token` bypasses checks [[obs-000001]].",
+        existing_code="    return '[REDACTED]'",
+        citations=["obs-000001"],
+    )
+    v_bad = evaluate_finding(finding_fake, df, "[obs-000001] " + df.new_content, anc, citation_valid=True)
+    assert v_bad.passed is False
+
+    # Ordinary English prose explanation around a real bug must not drop below 0.45 on local fallback
+    dt_diff = (
+        "diff --git a/dateutil/parser.py b/dateutil/parser.py\n"
+        "--- a/dateutil/parser.py\n"
+        "+++ b/dateutil/parser.py\n"
+        "@@ -505,1 +505,2 @@\n"
+        "+default += datetime.timedelta(months=1)\n"
+    )
+    dt_df = parse_unified_diff(dt_diff)[0]
+    dt_df.new_content = "default += datetime.timedelta(months=1)\n"
+    dt_finding = Finding(
+        id="f-dt",
+        path="dateutil/parser.py",
+        title="Invalid keyword argument 'months' passed to datetime.timedelta",
+        content="Passing months to datetime.timedelta raises TypeError at runtime when parsing relative dates [[obs-000001]].",
+        existing_code="default += datetime.timedelta(months=1)",
+        citations=["obs-000001"],
+    )
+    dt_anc = AnchorResult(anchored=True, resolved_path="dateutil/parser.py", start_line=505, end_line=505)
+    v_dt = evaluate_finding(dt_finding, dt_df, "[obs-000001] " + dt_df.new_content, dt_anc, citation_valid=True)
+    assert v_dt.passed is True
+
+    # _build_llm_messages_window keeps pre-seeded diff full on round 1, compacts on round 2+
+    user_content = (
+        "Repo\n\n### Pre-Seeded Diff Observations\n[[obs-000001]]\n"
+        + ("+line\n" * 600)
+        + "\n\nYou have 5 rounds."
+    )
+    r1_msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": user_content}]
+    assert len(_build_llm_messages_window(r1_msgs, max_old_preseed_chars=500)[1]["content"]) == len(user_content)
+    r2_msgs = [
+        *r1_msgs,
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
+        {"role": "tool", "tool_call_id": "1", "content": "ok"},
+    ]
+    r2_win = _build_llm_messages_window(r2_msgs, max_old_preseed_chars=500)
+    assert "pre-seeded diff compacted after round 1" in r2_win[1]["content"]
+    assert "obs-000001" in r2_win[1]["content"]
+    assert "You have 5 rounds." in r2_win[1]["content"]
+
+
+def test_paired_original_tests_audit_has_genuine_fail_to_pass_evidence() -> None:
+    root = Path(__file__).resolve().parent.parent
+    audit = json.loads((root / "benchmarks" / "original_tests_results.json").read_text(encoding="utf-8"))
+    assert audit["execution_mode"] == "paired_buggy_vs_fixed"
+    assert audit["network_mode"] == "none"
+    assert audit["cases_total"] == 24
+    assert len(audit["results"]) == 24
+    assert audit["transition_counts"].get("fail->pass", 0) >= 1
+    for row in audit["results"]:
+        if row["transition"] == "fail->pass":
+            assert row["buggy_result"]["status"] == "failed"
+            assert row["fixed_result"]["status"] == "passed"
+            assert row["image"]
+            assert row["command"]
+
+
+def test_compute_rate_limit_cooldown_honors_future_reset_at() -> None:
+    from datetime import datetime, timedelta, timezone
+    from veripr.evaluation import _compute_rate_limit_cooldown_s
+
+    future_iso = (datetime.now(timezone.utc) + timedelta(minutes=25)).isoformat()
+    cd = _compute_rate_limit_cooldown_s(f'{{"reset_at": "{future_iso}"}}')
+    assert 1400.0 <= cd <= 1600.0
+
+    far_iso = (datetime.now(timezone.utc) + timedelta(hours=5)).isoformat()
+    assert _compute_rate_limit_cooldown_s(f'{{"reset_at": "{far_iso}"}}') == 3600.0
+    assert _compute_rate_limit_cooldown_s("plain 429 without timestamp") == 120.0

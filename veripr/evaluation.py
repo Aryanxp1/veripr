@@ -8,6 +8,7 @@ import threading
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from typing import Any
 
 from .models import AnchorResult, DiffFile, EvalVerdict, Finding
@@ -43,6 +44,24 @@ def _reset_turing_rate_limit_cache() -> None:
         _TURING_RL_REASON = ""
 
 
+def _compute_rate_limit_cooldown_s(raw: str) -> float:
+    """Honor ISO reset_at from Future AGI 429 responses (bounded to [120s, 3600s])."""
+    m = _RESET_AT_RE.search(raw or "")
+    if not m:
+        return _TURING_RL_COOLDOWN_S
+    try:
+        iso = m.group(1).replace("Z", "+00:00")
+        reset_dt = datetime.fromisoformat(iso)
+        if reset_dt.tzinfo is None:
+            reset_dt = reset_dt.replace(tzinfo=timezone.utc)
+        delta_s = (reset_dt - datetime.now(timezone.utc)).total_seconds()
+        if delta_s > 0:
+            return max(_TURING_RL_COOLDOWN_S, min(3600.0, delta_s))
+    except Exception:
+        pass
+    return _TURING_RL_COOLDOWN_S
+
+
 def _parse_turing_rate_limit_reason(raw: str) -> tuple[bool, str]:
     text = raw or ""
     low = text.lower()
@@ -57,12 +76,33 @@ _LANG_BUILTINS = (
     set(dir(builtins))
     | set(keyword.kwlist)
     | {
+        "self", "cls",
         "Error", "TypeError", "SyntaxError", "ReferenceError", "Promise", "Response", "Request",
         "true", "false", "null", "undefined", "void", "string", "number", "boolean",
         "const", "let", "var", "function", "throw", "catch", "finally", "switch", "case",
         "defer", "func", "go", "chan", "struct", "interface", "package", "select",
     }
 )
+
+
+def _extract_claim_code_tokens(text: str, ctx_ids: set[str]) -> set[str]:
+    """Extract code-shaped tokens and context-matched identifiers without penalizing ordinary English prose."""
+    tokens: set[str] = set()
+    for bt in re.findall(r"`([A-Za-z_][A-Za-z0-9_.]*)`", text or ""):
+        base = bt.split(".")[0]
+        if base not in _LANG_BUILTINS:
+            tokens.add(base)
+    for tok in _extract_code_identifiers(text):
+        if tok in _LANG_BUILTINS:
+            continue
+        is_code_shaped = (
+            "_" in tok
+            or bool(re.search(r"[a-z][A-Z]", tok))
+            or (len(tok) >= 3 and tok.isupper())
+        )
+        if is_code_shaped or tok in ctx_ids:
+            tokens.add(tok)
+    return tokens
 
 
 def _extract_code_identifiers(text: str) -> set[str]:
@@ -125,7 +165,7 @@ def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: b
                     is_rl, clean_note = _parse_turing_rate_limit_reason(str(exc))
                     if is_rl:
                         with _TURING_RL_LOCK:
-                            _TURING_RL_UNTIL = time.monotonic() + _TURING_RL_COOLDOWN_S
+                            _TURING_RL_UNTIL = time.monotonic() + _compute_rate_limit_cooldown_s(str(exc))
                             _TURING_RL_REASON = clean_note
                     return _run_local(clean_note)
                 raise
@@ -145,7 +185,7 @@ def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: b
                 is_rl, clean_note = _parse_turing_rate_limit_reason(err_note)
                 if is_rl:
                     with _TURING_RL_LOCK:
-                        _TURING_RL_UNTIL = time.monotonic() + _TURING_RL_COOLDOWN_S
+                        _TURING_RL_UNTIL = time.monotonic() + _compute_rate_limit_cooldown_s(err_note)
                         _TURING_RL_REASON = clean_note
                 return _run_local(clean_note)
 
@@ -194,9 +234,18 @@ def evaluate_finding(
         reasons: list[str] = []
         details: dict[str, Any] = {}
 
-        # Deterministic code-symbol overlap check (runs before remote Turing calls so obvious traps fast-fail)
-        claim_ids = _extract_code_identifiers(claim_text)
-        ctx_ids = _extract_code_identifiers(context_text)
+        # Deterministic code-symbol existence checks use full observed file/citation corpus
+        # while keeping context_text compact for Turing/local NLI calls.
+        symbol_corpus = "\n".join(
+            part
+            for part in (
+                context_text,
+                citation_context,
+                diff_file.new_content if diff_file and diff_file.new_content else "",
+            )
+            if part
+        )
+        ctx_ids = _extract_code_identifiers(symbol_corpus)
         rule_tokens = {r.strip() for r in (finding.rule_matched or "").split("+") if r.strip()}
         rule_tokens |= {r.removesuffix(".md") for r in rule_tokens}
         allowed_doc_refs = rule_tokens | {target_path_label, os.path.basename(target_path_label)}
@@ -208,10 +257,13 @@ def evaluate_finding(
             and sym not in allowed_doc_refs
             and sym.split(".")[0] not in _LANG_BUILTINS
             and sym.split(".")[0] not in ctx_ids
-            and sym not in context_text
+            and sym not in symbol_corpus
         )
+        claim_code_tokens = _extract_claim_code_tokens(claim_text, ctx_ids)
         symbol_ratio = (
-            len(claim_ids & ctx_ids) / len(claim_ids) if claim_ids else 1.0
+            len(claim_code_tokens & ctx_ids) / len(claim_code_tokens)
+            if claim_code_tokens
+            else 0.5
         )
 
         # Run Future AGI ai-evaluation metrics; skip remote Turing cloud calls if deterministic gates already failed

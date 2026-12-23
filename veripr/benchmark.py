@@ -922,7 +922,7 @@ def _classify_docker_pytest_result(proc_rc: int, stdout: str, stderr: str, image
         return {"status": "passed", "tests": chosen, "image": image, "command": cmd_str, "returncode": proc_rc, "detail": last_line}
     if proc_rc == 5:
         return {"status": "skipped_no_tests", "tests": chosen, "image": image, "command": cmd_str, "returncode": proc_rc, "detail": "pytest collected 0 tests (exit 5)"}
-    if "ModuleNotFoundError" in out or "ImportError" in out:
+    if proc_rc in (2, 4) and ("ModuleNotFoundError" in out or "ImportError" in out):
         return {"status": "skipped_missing_deps", "tests": chosen, "image": image, "command": cmd_str, "returncode": proc_rc, "detail": last_line}
     return {"status": "failed", "tests": chosen, "image": image, "command": cmd_str, "returncode": proc_rc, "detail": out[-450:]}
 
@@ -1483,6 +1483,7 @@ def run_public_pr_benchmark(
                         memory=mem_store,
                         traject_layer=tdb_layer,
                         max_rounds=5,
+                        flush_traces=False,
                     )
                     run = agent.review_diff_files(
                         repo_dir,

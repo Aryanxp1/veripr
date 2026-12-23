@@ -1,273 +1,704 @@
 {
+  "execution_mode": "paired_buggy_vs_fixed",
+  "executed_at": "2026-12-23T12:37:41.263411+00:00",
   "network_mode": "none",
   "cases_total": 24,
-  "summary_counts": {
-    "skipped_image_not_built": 1,
-    "skipped_env_unsupported": 10,
+  "transition_counts": {
     "skipped_missing_deps": 4,
+    "unsupported": 10,
+    "no_regression_tests": 4,
+    "fail->fail": 1,
+    "fail->pass": 4,
+    "skipped_timeout": 1
+  },
+  "summary_counts": {
+    "skipped_missing_deps": 4,
+    "unsupported": 10,
+    "no_regression_tests": 4,
+    "fail->fail": 1,
+    "fail->pass": 4,
+    "skipped_timeout": 1
+  },
+  "buggy_summary_counts": {
+    "skipped_missing_deps": 5,
+    "skipped_env_unsupported": 10,
     "skipped_no_tests": 4,
-    "failed": 1,
-    "passed": 3,
+    "failed": 5
+  },
+  "fixed_summary_counts": {
+    "failed": 2,
+    "skipped_env_unsupported": 10,
+    "skipped_missing_deps": 3,
+    "skipped_no_tests": 4,
+    "passed": 4,
     "skipped_timeout": 1
   },
   "results": [
     {
       "id": "pydantic__pydantic_pr2364_fix3819",
       "repo": "pydantic/pydantic",
-      "commit": "82fb6ebfc9be",
-      "status": "skipped_image_not_built",
+      "bug_commit": "82fb6ebfc9be",
+      "fix_commit": "faee3301eb2c",
+      "transition": "skipped_missing_deps",
       "tests": [
         "tests/test_schema.py"
       ],
+      "selected_test_functions": [
+        "test_nested_python_dataclasses"
+      ],
       "image": "veripr-bench-pydantic:py312",
-      "detail": "Run `python scripts/build_bench_docker_images.py pydantic/pydantic` to build pinned image."
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_nested_python_dataclasses tests/test_schema.py",
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "skipped_missing_deps",
+        "tests": [
+          "tests/test_schema.py"
+        ],
+        "image": "veripr-bench-pydantic:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_nested_python_dataclasses tests/test_schema.py",
+        "returncode": 2,
+        "detail": "1 error in 2.02s"
+      },
+      "fixed_result": {
+        "status": "failed",
+        "tests": [
+          "tests/test_schema.py"
+        ],
+        "image": "veripr-bench-pydantic:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_nested_python_dataclasses tests/test_schema.py",
+        "returncode": 1,
+        "detail": "ass_params, param) for param in dataclass_params.__slots__}\n>       cls = dataclass(_cls, config=config, **stdlib_dataclass_parameters)\nE       TypeError: dataclass() got an unexpected keyword argument 'match_args'\n\npydantic/dataclasses.py:266: TypeError\n=========================== short test summary info ============================\nFAILED tests/test_schema.py::test_nested_python_dataclasses - TypeError: data...\n1 failed, 243 deselected in 3.54s"
+      }
     },
     {
       "id": "DataDog__integrations-core_pr21294_fix24807",
       "repo": "DataDog/integrations-core",
-      "commit": "ea18f7f54e10",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "ea18f7f54e10",
+      "fix_commit": "8d78fd902560",
+      "transition": "unsupported",
       "tests": [
         "clickhouse/tests/test_utils.py"
       ],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Requires full Datadog Agent runtime + datadog_checks_base monorepo harness"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires full Datadog Agent runtime + datadog_checks_base monorepo harness"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires full Datadog Agent runtime + datadog_checks_base monorepo harness"
+      }
     },
     {
       "id": "vllm-project__vllm_pr47058_fix50137",
       "repo": "vllm-project/vllm",
-      "commit": "1ab952293587",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "1ab952293587",
+      "fix_commit": "94e9ef0768d0",
+      "transition": "unsupported",
       "tests": [
         "tests/kernels/moe/test_moe_weight_loading_padded.py"
       ],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Requires CUDA/PyTorch GPU runtime not available in CPU-only offline Docker"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires CUDA/PyTorch GPU runtime not available in CPU-only offline Docker"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires CUDA/PyTorch GPU runtime not available in CPU-only offline Docker"
+      }
     },
     {
       "id": "Hardonian__Foundry_pr18_fix20",
       "repo": "Hardonian/Foundry",
-      "commit": "333e1503110f",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "333e1503110f",
+      "fix_commit": "7a0d36f57b8c",
+      "transition": "unsupported",
       "tests": [],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Fix PR #20 contains no test files in diff"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Fix PR #20 contains no test files in diff"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Fix PR #20 contains no test files in diff"
+      }
     },
     {
       "id": "vllm-project__vllm_pr51695_fix54573",
       "repo": "vllm-project/vllm",
-      "commit": "88b2bff2c63d",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "88b2bff2c63d",
+      "fix_commit": "2fe5cef35edd",
+      "transition": "unsupported",
       "tests": [
         "tests/model_executor/layers/test_fused_shared_expert.py"
       ],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Requires CUDA/PyTorch GPU runtime not available in CPU-only offline Docker"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires CUDA/PyTorch GPU runtime not available in CPU-only offline Docker"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires CUDA/PyTorch GPU runtime not available in CPU-only offline Docker"
+      }
     },
     {
       "id": "urllib3__urllib3_pr5095_fix5260",
       "repo": "urllib3/urllib3",
-      "commit": "6284887af1df",
-      "status": "skipped_missing_deps",
+      "bug_commit": "6284887af1df",
+      "fix_commit": "ed0ed075c6b9",
+      "transition": "skipped_missing_deps",
       "tests": [
         "test/test_connectionpool.py",
         "test/test_poolmanager.py"
       ],
+      "selected_test_functions": [
+        "test_unbracketed_scoped_ipv6",
+        "test_scoped_ipv6_zone_case_changes_host_identity",
+        "test_scoped_ipv6_redirect_target_preserved_on_retry",
+        "test_scoped_ipv6_zone_case_separates_pools",
+        "test_scoped_ipv6_url_zone_case_separates_pools"
+      ],
       "image": "veripr-bench-urllib3:py312",
-      "detail": "ModuleNotFoundError: No module named 'urllib3._version'"
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_unbracketed_scoped_ipv6 or test_scoped_ipv6_zone_case_changes_host_identity or test_scoped_ipv6_redirect_target_preserved_on_retry or test_scoped_ipv6_zone_case_separates_pools or test_scoped_ipv6_url_zone_case_separates_pools test/test_connectionpool.py test/test_poolmanager.py",
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "skipped_missing_deps",
+        "tests": [
+          "test/test_connectionpool.py",
+          "test/test_poolmanager.py"
+        ],
+        "image": "veripr-bench-urllib3:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_unbracketed_scoped_ipv6 or test_scoped_ipv6_zone_case_changes_host_identity or test_scoped_ipv6_redirect_target_preserved_on_retry or test_scoped_ipv6_zone_case_separates_pools or test_scoped_ipv6_url_zone_case_separates_pools test/test_connectionpool.py test/test_poolmanager.py",
+        "returncode": 4,
+        "detail": "ModuleNotFoundError: No module named 'urllib3._version'"
+      },
+      "fixed_result": {
+        "status": "skipped_missing_deps",
+        "tests": [
+          "test/test_connectionpool.py",
+          "test/test_poolmanager.py"
+        ],
+        "image": "veripr-bench-urllib3:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_unbracketed_scoped_ipv6 or test_scoped_ipv6_zone_case_changes_host_identity or test_scoped_ipv6_redirect_target_preserved_on_retry or test_scoped_ipv6_zone_case_separates_pools or test_scoped_ipv6_url_zone_case_separates_pools test/test_connectionpool.py test/test_poolmanager.py",
+        "returncode": 4,
+        "detail": "ModuleNotFoundError: No module named 'urllib3._version'"
+      }
     },
     {
       "id": "pallets__flask_pr2256_fix2737",
       "repo": "pallets/flask",
-      "commit": "970a8009f184",
-      "status": "skipped_no_tests",
+      "bug_commit": "970a8009f184",
+      "fix_commit": "d4fb9d564e4c",
+      "transition": "no_regression_tests",
       "tests": [],
+      "selected_test_functions": [],
       "image": "veripr-bench-flask:py312",
-      "detail": "No non-fixture test files present at buggy commit."
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_no_tests",
+        "detail": "No non-fixture regression test files in fix PR."
+      },
+      "fixed_result": {
+        "status": "skipped_no_tests",
+        "detail": "No non-fixture regression test files in fix PR."
+      }
     },
     {
       "id": "pallets__werkzeug_pr892_fix1097",
       "repo": "pallets/werkzeug",
-      "commit": "266db23f4a14",
-      "status": "skipped_no_tests",
+      "bug_commit": "266db23f4a14",
+      "fix_commit": "940baabf298f",
+      "transition": "no_regression_tests",
       "tests": [],
+      "selected_test_functions": [],
       "image": "veripr-bench-werkzeug:py312",
-      "detail": "No non-fixture test files present at buggy commit."
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_no_tests",
+        "detail": "No non-fixture regression test files in fix PR."
+      },
+      "fixed_result": {
+        "status": "skipped_no_tests",
+        "detail": "No non-fixture regression test files in fix PR."
+      }
     },
     {
       "id": "pallets__werkzeug_pr660_fix667",
       "repo": "pallets/werkzeug",
-      "commit": "32d47df2b9e9",
-      "status": "failed",
+      "bug_commit": "32d47df2b9e9",
+      "fix_commit": "b56d94b2ec18",
+      "transition": "fail->fail",
       "tests": [
         "tests/test_routing.py"
       ],
+      "selected_test_functions": [],
       "image": "veripr-bench-werkzeug:py312",
       "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_routing.py",
-      "detail": "Traceback (most recent call last):\n  File \"/usr/local/bin/pytest\", line 8, in <module>\n    sys.exit(console_main())\n             ^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/_pytest/config/__init__.py\", line 201, in console_main\n    code = main()\n           ^^^^^^\n  File \"/usr/loca"
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "failed",
+        "tests": [
+          "tests/test_routing.py"
+        ],
+        "image": "veripr-bench-werkzeug:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_routing.py",
+        "returncode": 1,
+        "detail": "^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/_pytest/config/findpaths.py\", line 57, in load_config_dict_from_file\n    fail(CFG_PYTEST_SECTION.format(filename=\"setup.cfg\"), pytrace=False)\n  File \"/usr/local/lib/python3.12/site-packages/_pytest/outcomes.py\", line 178, in fail\n    raise Failed(msg=reason, pytrace=pytrace)\nFailed: [pytest] section in setup.cfg files is no longer supported, change to [tool:pytest] instead."
+      },
+      "fixed_result": {
+        "status": "failed",
+        "tests": [
+          "tests/test_routing.py"
+        ],
+        "image": "veripr-bench-werkzeug:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_routing.py",
+        "returncode": 1,
+        "detail": "^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/local/lib/python3.12/site-packages/_pytest/config/findpaths.py\", line 57, in load_config_dict_from_file\n    fail(CFG_PYTEST_SECTION.format(filename=\"setup.cfg\"), pytrace=False)\n  File \"/usr/local/lib/python3.12/site-packages/_pytest/outcomes.py\", line 178, in fail\n    raise Failed(msg=reason, pytrace=pytrace)\nFailed: [pytest] section in setup.cfg files is no longer supported, change to [tool:pytest] instead."
+      }
     },
     {
       "id": "pallets__werkzeug_pr1540_fix1542",
       "repo": "pallets/werkzeug",
-      "commit": "bdc17e4cd10b",
-      "status": "passed",
+      "bug_commit": "bdc17e4cd10b",
+      "fix_commit": "2cbdf2b02273",
+      "transition": "fail->pass",
       "tests": [
         "tests/test_debug.py"
       ],
+      "selected_test_functions": [
+        "test_non_hashable_exception"
+      ],
       "image": "veripr-bench-werkzeug:py312",
-      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_debug.py",
-      "detail": "21 passed, 3 skipped, 1 warning in 0.61s"
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_non_hashable_exception tests/test_debug.py",
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "failed",
+        "tests": [
+          "tests/test_debug.py"
+        ],
+        "image": "veripr-bench-werkzeug:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_non_hashable_exception tests/test_debug.py",
+        "returncode": 1,
+        "detail": "ut - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html\n    @pytest.mark.timeout(2)\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================\nFAILED tests/test_debug.py::test_non_hashable_exception - TypeError: unhashab...\n1 failed, 24 deselected, 1 warning in 1.11s"
+      },
+      "fixed_result": {
+        "status": "passed",
+        "tests": [
+          "tests/test_debug.py"
+        ],
+        "image": "veripr-bench-werkzeug:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_non_hashable_exception tests/test_debug.py",
+        "returncode": 0,
+        "detail": "1 passed, 24 deselected, 1 warning in 1.11s"
+      }
     },
     {
       "id": "pallets__click_pr3126_fix3504",
       "repo": "pallets/click",
-      "commit": "19fd4d6e18bc",
-      "status": "passed",
+      "bug_commit": "19fd4d6e18bc",
+      "fix_commit": "c3535905c77a",
+      "transition": "fail->pass",
       "tests": [
         "tests/test_shell_completion.py"
       ],
+      "selected_test_functions": [],
       "image": "veripr-bench-click:py312",
       "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_shell_completion.py",
-      "detail": "53 passed in 0.27s"
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "failed",
+        "tests": [
+          "tests/test_shell_completion.py"
+        ],
+        "image": "veripr-bench-click:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_shell_completion.py",
+        "returncode": 1,
+        "detail": "AILED tests/test_shell_completion.py::test_full_complete[fish-env4-plain,a\\nplain,b\\tbee\\n]\nFAILED tests/test_shell_completion.py::test_full_complete[fish-env5-plain,b\\tbee\\n]\nFAILED tests/test_shell_completion.py::test_full_complete[fish-env6-plain,b\\tbee\\n]\nFAILED tests/test_shell_completion.py::test_source_uses_lf_line_endings - ass...\nFAILED tests/test_shell_completion.py::test_choice_case_sensitive[False-expect0]\n5 failed, 48 passed in 0.75s"
+      },
+      "fixed_result": {
+        "status": "passed",
+        "tests": [
+          "tests/test_shell_completion.py"
+        ],
+        "image": "veripr-bench-click:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_shell_completion.py",
+        "returncode": 0,
+        "detail": "53 passed in 0.61s"
+      }
     },
     {
       "id": "psf__black_pr5039_fix5667",
       "repo": "psf/black",
-      "commit": "69973fd69509",
-      "status": "skipped_missing_deps",
+      "bug_commit": "69973fd69509",
+      "fix_commit": "8061c6842563",
+      "transition": "skipped_missing_deps",
       "tests": [
         "tests/test_blackd.py"
       ],
+      "selected_test_functions": [
+        "test_cap_process_pool_workers",
+        "test_blackd_startup_on_windows_with_many_cpus"
+      ],
       "image": "veripr-bench-black:py312",
-      "detail": "1 error in 0.36s"
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_cap_process_pool_workers or test_blackd_startup_on_windows_with_many_cpus tests/test_blackd.py",
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "skipped_missing_deps",
+        "tests": [
+          "tests/test_blackd.py"
+        ],
+        "image": "veripr-bench-black:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_cap_process_pool_workers or test_blackd_startup_on_windows_with_many_cpus tests/test_blackd.py",
+        "returncode": 2,
+        "detail": "1 error in 1.08s"
+      },
+      "fixed_result": {
+        "status": "skipped_missing_deps",
+        "tests": [
+          "tests/test_blackd.py"
+        ],
+        "image": "veripr-bench-black:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_cap_process_pool_workers or test_blackd_startup_on_windows_with_many_cpus tests/test_blackd.py",
+        "returncode": 2,
+        "detail": "1 error in 2.55s"
+      }
     },
     {
       "id": "psf__black_pr5237_fix5650",
       "repo": "psf/black",
-      "commit": "74371e2041a3",
-      "status": "skipped_missing_deps",
+      "bug_commit": "74371e2041a3",
+      "fix_commit": "b1c244db9852",
+      "transition": "skipped_missing_deps",
       "tests": [
         "tests/test_black.py"
       ],
+      "selected_test_functions": [
+        "test_invalid_input_error_line_number_with_leading_blank_lines",
+        "test_form_feed_on_first_line_is_retained",
+        "test_line_ranges_after_leading_blank_lines_target_the_right_lines"
+      ],
       "image": "veripr-bench-black:py312",
-      "detail": "1 error in 0.46s"
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_invalid_input_error_line_number_with_leading_blank_lines or test_form_feed_on_first_line_is_retained or test_line_ranges_after_leading_blank_lines_target_the_right_lines tests/test_black.py",
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "skipped_missing_deps",
+        "tests": [
+          "tests/test_black.py"
+        ],
+        "image": "veripr-bench-black:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_invalid_input_error_line_number_with_leading_blank_lines or test_form_feed_on_first_line_is_retained or test_line_ranges_after_leading_blank_lines_target_the_right_lines tests/test_black.py",
+        "returncode": 2,
+        "detail": "1 error in 0.79s"
+      },
+      "fixed_result": {
+        "status": "skipped_missing_deps",
+        "tests": [
+          "tests/test_black.py"
+        ],
+        "image": "veripr-bench-black:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_invalid_input_error_line_number_with_leading_blank_lines or test_form_feed_on_first_line_is_retained or test_line_ranges_after_leading_blank_lines_target_the_right_lines tests/test_black.py",
+        "returncode": 2,
+        "detail": "1 error in 0.79s"
+      }
     },
     {
       "id": "psf__black_pr5627_fix5710",
       "repo": "psf/black",
-      "commit": "b10cbe43b816",
-      "status": "skipped_no_tests",
+      "bug_commit": "b10cbe43b816",
+      "fix_commit": "516c66ba10e0",
+      "transition": "no_regression_tests",
       "tests": [],
+      "selected_test_functions": [],
       "image": "veripr-bench-black:py312",
-      "detail": "No non-fixture test files present at buggy commit."
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_no_tests",
+        "detail": "No non-fixture regression test files in fix PR."
+      },
+      "fixed_result": {
+        "status": "skipped_no_tests",
+        "detail": "No non-fixture regression test files in fix PR."
+      }
     },
     {
       "id": "scikit-learn__scikit-learn_pr31177_fix35736",
       "repo": "scikit-learn/scikit-learn",
-      "commit": "0169f83950d5",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "0169f83950d5",
+      "fix_commit": "107d174fb289",
+      "transition": "unsupported",
       "tests": [],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+      }
     },
     {
       "id": "scikit-learn__scikit-learn_pr34157_fix35489",
       "repo": "scikit-learn/scikit-learn",
-      "commit": "b1710191efb7",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "b1710191efb7",
+      "fix_commit": "0c6be425323b",
+      "transition": "unsupported",
       "tests": [
-        "sklearn/linear_model/_glm/tests/test_glm.py"
+        "sklearn/linear_model/_glm/tests/test_glm.py",
+        "sklearn/linear_model/_glm/tests/test_newton_solver.py"
       ],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+      }
     },
     {
       "id": "scikit-learn__scikit-learn_pr28822_fix29330",
       "repo": "scikit-learn/scikit-learn",
-      "commit": "51fca394aa52",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "51fca394aa52",
+      "fix_commit": "4bc61a09eac4",
+      "transition": "unsupported",
       "tests": [],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires compiled Cython/C++ extensions and numpy/scipy build toolchain"
+      }
     },
     {
       "id": "sympy__sympy_pr30882_fix30986",
       "repo": "sympy/sympy",
-      "commit": "ccf7f5732b14",
-      "status": "skipped_timeout",
+      "bug_commit": "ccf7f5732b14",
+      "fix_commit": "ceb4071329f0",
+      "transition": "fail->pass",
       "tests": [
         "sympy/core/tests/test_exprtools.py",
         "sympy/solvers/tests/test_solveset.py"
       ],
+      "selected_test_functions": [
+        "test_monotonic_sign_discontinuous_integer_domain",
+        "test_monotonic_sign_safe_functions",
+        "test_linear_coeffs"
+      ],
       "image": "veripr-bench-sympy:py312",
-      "detail": "timed out after 45s"
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_monotonic_sign_discontinuous_integer_domain or test_monotonic_sign_safe_functions or test_linear_coeffs sympy/core/tests/test_exprtools.py sympy/solvers/tests/test_solveset.py",
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "failed",
+        "tests": [
+          "sympy/core/tests/test_exprtools.py",
+          "sympy/solvers/tests/test_solveset.py"
+        ],
+        "image": "veripr-bench-sympy:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_monotonic_sign_discontinuous_integer_domain or test_monotonic_sign_safe_functions or test_linear_coeffs sympy/core/tests/test_exprtools.py sympy/solvers/tests/test_solveset.py",
+        "returncode": 1,
+        "detail": "                        DO *NOT* COMMIT!                                \n=========================== short test summary info ============================\nFAILED sympy/core/tests/test_exprtools.py::test_monotonic_sign_discontinuous_integer_domain\nFAILED sympy/core/tests/test_exprtools.py::test_monotonic_sign_safe_functions\nFAILED sympy/core/tests/test_exprtools.py::test_linear_coeffs - ImportError: ...\n3 failed, 228 deselected, 1 warning in 10.75s"
+      },
+      "fixed_result": {
+        "status": "passed",
+        "tests": [
+          "sympy/core/tests/test_exprtools.py",
+          "sympy/solvers/tests/test_solveset.py"
+        ],
+        "image": "veripr-bench-sympy:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_monotonic_sign_discontinuous_integer_domain or test_monotonic_sign_safe_functions or test_linear_coeffs sympy/core/tests/test_exprtools.py sympy/solvers/tests/test_solveset.py",
+        "returncode": 0,
+        "detail": "3 passed, 228 deselected, 1 warning in 10.17s"
+      }
     },
     {
       "id": "celery__celery_pr8903_fix10408",
       "repo": "celery/celery",
-      "commit": "62a1a50fb71a",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "62a1a50fb71a",
+      "fix_commit": "a094d2a891cb",
+      "transition": "unsupported",
       "tests": [
         "t/unit/tasks/test_canvas.py"
       ],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+      }
     },
     {
       "id": "celery__celery_pr7734_fix11106",
       "repo": "celery/celery",
-      "commit": "876cc92590c3",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "876cc92590c3",
+      "fix_commit": "98ddb1165295",
+      "transition": "unsupported",
       "tests": [
         "t/unit/backends/test_dynamodb.py"
       ],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+      }
     },
     {
       "id": "celery__celery_pr10769_fix10818",
       "repo": "celery/celery",
-      "commit": "c523c009bcd5",
-      "status": "skipped_env_unsupported",
+      "bug_commit": "c523c009bcd5",
+      "fix_commit": "f8d52588ec34",
+      "transition": "unsupported",
       "tests": [
         "t/integration/test_beat.py",
         "t/unit/app/test_beat.py",
         "t/unit/app/test_schedules.py"
       ],
+      "selected_test_functions": [],
       "image": "",
-      "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+      },
+      "fixed_result": {
+        "status": "skipped_env_unsupported",
+        "detail": "Requires kombu/billiard/vine/amqp multi-package broker ecosystem"
+      }
     },
     {
       "id": "marshmallow-code__marshmallow_pr1309_fix2277",
       "repo": "marshmallow-code/marshmallow",
-      "commit": "cc64b91e6974",
-      "status": "skipped_no_tests",
+      "bug_commit": "cc64b91e6974",
+      "fix_commit": "99103a675fa4",
+      "transition": "no_regression_tests",
       "tests": [],
+      "selected_test_functions": [],
       "image": "veripr-bench-marshmallow:py312",
-      "detail": "No non-fixture test files present at buggy commit."
+      "command": "",
+      "test_injection_method": "none",
+      "buggy_result": {
+        "status": "skipped_no_tests",
+        "detail": "No non-fixture regression test files in fix PR."
+      },
+      "fixed_result": {
+        "status": "skipped_no_tests",
+        "detail": "No non-fixture regression test files in fix PR."
+      }
     },
     {
       "id": "python-attrs__attrs_pr1401_fix1417",
       "repo": "python-attrs/attrs",
-      "commit": "e048efcb3954",
-      "status": "passed",
+      "bug_commit": "e048efcb3954",
+      "fix_commit": "3b0378dd66d3",
+      "transition": "fail->pass",
       "tests": [
         "tests/test_hooks.py"
       ],
+      "selected_test_functions": [
+        "test_hook_generator"
+      ],
       "image": "veripr-bench-attrs:py312",
-      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider tests/test_hooks.py",
-      "detail": "  self, setting.name, getattr(defaults, setting.name)"
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_hook_generator tests/test_hooks.py",
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "failed",
+        "tests": [
+          "tests/test_hooks.py"
+        ],
+        "image": "veripr-bench-attrs:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_hook_generator tests/test_hooks.py",
+        "returncode": 1,
+        "detail": "=======\nFAILED tests/test_hooks.py::TestTransformHook::test_hook_generator - Assertio...\n1 failed, 13 deselected in 0.44s\n\n/usr/local/lib/python3.12/site-packages/hypothesis/_settings.py:193: HypothesisWarning: The database setting is not configured, and the default location is unusable - falling back to an in-memory database for this session.  path=PosixPath('/workspace/.hypothesis/examples')\n  self, setting.name, getattr(defaults, setting.name)"
+      },
+      "fixed_result": {
+        "status": "passed",
+        "tests": [
+          "tests/test_hooks.py"
+        ],
+        "image": "veripr-bench-attrs:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider -k test_hook_generator tests/test_hooks.py",
+        "returncode": 0,
+        "detail": "  self, setting.name, getattr(defaults, setting.name)"
+      }
     },
     {
       "id": "dateutil__dateutil_pr30_fix191",
       "repo": "dateutil/dateutil",
-      "commit": "f6e33a028d38",
-      "status": "skipped_missing_deps",
+      "bug_commit": "f6e33a028d38",
+      "fix_commit": "4bd8abfca9c5",
+      "transition": "skipped_timeout",
       "tests": [
         "dateutil/test/test.py"
       ],
+      "selected_test_functions": [],
       "image": "veripr-bench-dateutil:py312",
-      "detail": "3 warnings, 1 error in 0.50s"
+      "command": "pytest -q --no-header -o addopts= -p no:cacheprovider dateutil/test/test.py",
+      "test_injection_method": "copied_fix_commit_test_files_onto_buggy_worktree",
+      "buggy_result": {
+        "status": "skipped_missing_deps",
+        "tests": [
+          "dateutil/test/test.py"
+        ],
+        "image": "veripr-bench-dateutil:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider dateutil/test/test.py",
+        "returncode": 2,
+        "detail": "3 warnings, 1 error in 1.17s"
+      },
+      "fixed_result": {
+        "status": "skipped_timeout",
+        "tests": [
+          "dateutil/test/test.py"
+        ],
+        "image": "veripr-bench-dateutil:py312",
+        "command": "pytest -q --no-header -o addopts= -p no:cacheprovider dateutil/test/test.py",
+        "returncode": null,
+        "detail": "timed out after 60s"
+      }
     }
   ]
 }

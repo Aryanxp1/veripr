@@ -64,10 +64,11 @@
       "pythonpath": ["src", "."],
       "pip_packages": [
         "pytest==8.3.5",
+        "aiohttp==3.11.16",
         "click==8.1.8",
         "mypy-extensions==1.1.0",
         "packaging==24.2",
-        "pathspec==0.12.1",
+        "pathspec==1.1.1",
         "platformdirs==4.3.7",
         "pytokens==0.1.10"
       ],

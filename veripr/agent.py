@@ -46,6 +46,7 @@ class ChatBackend(Protocol):
 
 _PUBLISHED_RATES_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-3.1-flash-lite": (0.10, 0.40),
     "gemini-2.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.0-flash": (0.10, 0.40),
@@ -316,9 +317,10 @@ _SYSTEM_PROMPT = """You are VeriPR, a grounded code-review agent.
 Rules:
 1. Review any pre-seeded `[[obs-xxxxxx]]` diff hunks directly. Call `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, or `inspect_python_symbols` only when needed to inspect unseeded files or verify callers/surrounding code.
 2. Every `submit_finding` call MUST cite real observation IDs from this run in `citations` (one ID per list item, e.g. `["obs-000001"]`) and copy `existing_code` verbatim from the diff or file.
-3. Prioritize concrete bugs, regressions, crashes, security flaws, concurrency races, and memory leaks over style comments.
-4. Respect repository memory and team rules.
-5. Finish promptly with `task_done`, citing `[[obs-xxxxxx]]` for factual claims."""
+3. Only wrap identifiers that literally appear in the observed code in backticks (`name`); mention suggested external libraries or replacements in plain text or inside `suggestion_code`.
+4. Prioritize concrete bugs, regressions, crashes, security flaws, concurrency races, and memory leaks over style comments.
+5. Respect repository memory and team rules.
+6. Finish promptly with `task_done`, citing `[[obs-xxxxxx]]` for factual claims."""
 
 _RELOCATE_PROMPT = """You are a precise code location assistant. Given the unified diff and a review finding whose snippet could not be anchored verbatim, output ONLY a fenced code block containing the exact verbatim code lines from the diff or file that the finding refers to."""
 
@@ -392,13 +394,18 @@ def _normalize_citation_ids(raw_cites: Any) -> list[str]:
     return result
 
 
-def _build_llm_messages_window(messages: list[dict[str, Any]], max_old_tool_chars: int = 900) -> list[dict[str, Any]]:
-    """Compact tool outputs from earlier rounds to cut prompt tokens without mutating the latest round or ledger."""
+def _build_llm_messages_window(
+    messages: list[dict[str, Any]],
+    max_old_tool_chars: int = 900,
+    max_old_preseed_chars: int = 1800,
+) -> list[dict[str, Any]]:
+    """Compact earlier tool outputs and round-1 pre-seeded diffs to cut prompt tokens without mutating the ledger."""
     last_assistant_idx = -1
     for idx in range(len(messages) - 1, -1, -1):
         if messages[idx].get("role") == "assistant":
             last_assistant_idx = idx
             break
+    marker = "\n\n### Pre-Seeded Diff Observations\n"
     window: list[dict[str, Any]] = []
     for idx, msg in enumerate(messages):
         if msg.get("role") == "tool" and idx < last_assistant_idx:
@@ -411,6 +418,35 @@ def _build_llm_messages_window(messages: list[dict[str, Any]], max_old_tool_char
                 )
                 window.append(copied)
                 continue
+        if (
+            msg.get("role") == "user"
+            and last_assistant_idx >= 1
+            and idx < last_assistant_idx
+        ):
+            content = str(msg.get("content") or "")
+            pos = content.find(marker)
+            if pos >= 0:
+                body_start = pos + len(marker)
+                # Preserve any trailing section headers (e.g. Unseeded Large Files / Review Focus Override / round hint)
+                next_sec = content.find("\n\n### ", body_start)
+                if next_sec < 0:
+                    next_sec = content.find("\n\nYou have ", body_start)
+                body_end = next_sec if next_sec >= 0 else len(content)
+                preseed_body = content[body_start:body_end]
+                if len(preseed_body) > max_old_preseed_chars:
+                    obs_tags = _OBS_ID_TOKEN_RE.findall(preseed_body)
+                    tag_note = (
+                        f" (obs: {', '.join(dict.fromkeys(obs_tags))})" if obs_tags else ""
+                    )
+                    copied = dict(msg)
+                    copied["content"] = (
+                        content[:body_start]
+                        + preseed_body[:max_old_preseed_chars]
+                        + f"\n...[pre-seeded diff compacted after round 1{tag_note}; full hunks retained in ledger and via inspect_diff_hunks]"
+                        + content[body_end:]
+                    )
+                    window.append(copied)
+                    continue
         window.append(msg)
     return window
 
@@ -441,6 +477,7 @@ class VeriPRAgent:
         min_faithfulness: float = 0.45,
         enable_fact_check: bool = True,
         preseed_diff_hunks: bool = True,
+        flush_traces: bool = True,
         traject_layer: "VeriPRTrajectLayer | None" = None,
     ) -> None:
         init_telemetry()
@@ -451,6 +488,7 @@ class VeriPRAgent:
         self.min_faithfulness = min_faithfulness
         self.enable_fact_check = enable_fact_check
         self.preseed_diff_hunks = preseed_diff_hunks
+        self.flush_traces = flush_traces
         self.traject_layer = traject_layer
 
     def review_repository(
@@ -754,7 +792,7 @@ class VeriPRAgent:
                 preseeded_blocks: list[str] = []
                 unseeded_paths: list[str] = []
                 if self.preseed_diff_hunks:
-                    inline_budget = 14000
+                    inline_budget = 8000
                     for df in diff_files:
                         if df.is_binary:
                             continue
@@ -1271,7 +1309,8 @@ class VeriPRAgent:
             root_span.set_attribute("veripr.total_tokens", metrics.total_tokens)
             root_span.set_attribute("veripr.estimated_cost_usd", metrics.estimated_cost_usd)
 
-        flush_telemetry()
+        if self.flush_traces:
+            flush_telemetry()
         spans = get_recorder().spans_for_trace(trace_id)
         eval_engine = (
             verified_list[0].eval_verdict.engine
