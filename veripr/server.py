@@ -103,6 +103,11 @@ class PostPRRequest(BaseModel):
     pr_ref: str = Field(..., min_length=3)
 
 
+class ApplyPatchRequest(BaseModel):
+    allow_unverified_override: bool = False
+    override_reason: str = Field(default="", max_length=1000)
+
+
 class TrajectQueryRequest(BaseModel):
     sql: str = Field(..., min_length=1)
 
@@ -925,22 +930,51 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return run
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/apply")
-    def apply_patch(run_id: str, finding_id: str, request: Request) -> dict[str, object]:
+    def apply_patch(
+        run_id: str,
+        finding_id: str,
+        request: Request,
+        req: ApplyPatchRequest | None = None,
+    ) -> dict[str, object]:
         if is_host_mutation_blocked():
             raise HTTPException(
                 status_code=403,
                 detail="Applying patches to host repositories is disabled on public deployments.",
             )
-        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
+        owner_id = _principal_owner_id(request)
+        run = memory.get_run(run_id, owner_id=owner_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         finding = next((f for f in run.findings if f.id == finding_id), None)
         if finding is None:
             raise HTTPException(status_code=404, detail="Finding not found")
-        ok, msg = apply_approved_patch(run.repo_path, finding)
+        allow_override = bool(req.allow_unverified_override) if req is not None else False
+        override_reason = (req.override_reason if req is not None else "").strip()
+        if allow_override and is_public_deployment():
+            raise HTTPException(
+                status_code=403,
+                detail="Unverified patch overrides are forbidden on public deployments.",
+            )
+        ok, msg = apply_approved_patch(
+            run.repo_path,
+            finding,
+            allow_unverified_override=allow_override,
+            override_reason=override_reason,
+            override_actor=owner_id,
+        )
         if not ok:
             raise HTTPException(status_code=409, detail=msg)
         finding.human_decision = "applied"
+        memory.record_feedback(
+            repo_path=run.repo_path,
+            path=finding.path,
+            title=finding.title,
+            existing_code=finding.existing_code,
+            decision="applied",
+            rule_matched=finding.rule_matched,
+            reason=msg,
+            owner_id=owner_id,
+        )
         memory.save_run(run)
         VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, "applied", msg)
         return {"ok": True, "message": msg, "run": run.model_dump()}

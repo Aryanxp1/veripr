@@ -22,6 +22,11 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
 
     f = repo / "mod.py"
     f.write_text("def x():\n    return 1\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_mod.py").write_text(
+        "from mod import x\n\ndef test_x_nonzero_div():\n    assert x() == 0\n",
+        encoding="utf-8",
+    )
     subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
     f.write_text("def x():\n    return 1 / 0\n", encoding="utf-8")

@@ -134,6 +134,13 @@ interface FindingItem {
   human_decision: string;
   filter_reason: string;
   sandbox_verification?: SandboxVerificationResult | null;
+  patch_override_audit?: {
+    used: boolean;
+    reason: string;
+    actor: string;
+    timestamp: string;
+    sandbox_status_at_override: string;
+  } | null;
 }
 
 interface ObservationItem {
@@ -773,6 +780,11 @@ export default function StudioPage() {
               {sb.checks_skipped && sb.checks_skipped.length > 0 && (
                 <div style={{ marginTop: 2, fontSize: 11.5, opacity: 0.9 }}>Checks skipped: <code>{sb.checks_skipped.join(', ')}</code></div>
               )}
+              {f.sandbox_verification && f.patch_override_audit?.used && (
+                <div style={{ marginTop: 6, fontSize: 11.5, color: '#fcd34d' }}>
+                  Applied via audited override by <code>{f.patch_override_audit.actor}</code>: {f.patch_override_audit.reason}
+                </div>
+              )}
               {sb.output && (
                 <pre style={{ marginTop: 6, marginBottom: 0, padding: 8, borderRadius: 4, background: '#000', color: '#c9d1d9', fontSize: 11.5, overflowX: 'auto' }}>
                   {sb.output}
@@ -878,8 +890,18 @@ export default function StudioPage() {
                           !(
                             f.human_decision === 'approved'
                             && f.patch_valid === true
-                            && f.sandbox_verification?.verification_status !== 'failed'
+                            && f.sandbox_verification?.sandbox_mode === 'docker'
+                            && f.sandbox_verification?.ran === true
+                            && f.sandbox_verification?.ok === true
+                            && f.sandbox_verification?.verification_status === 'verified'
                           )
+                        }
+                        title={
+                          f.human_decision !== 'approved'
+                            ? 'Approve finding first'
+                            : f.sandbox_verification?.verification_status !== 'verified'
+                              ? 'Requires verified Docker sandbox run (ran=true, ok=true, verified)'
+                              : 'Apply verified patch'
                         }
                         onClick={() => handleApplyPatch(f.id)}
                       >

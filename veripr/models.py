@@ -102,6 +102,14 @@ FindingStatus = Literal[
 HumanDecision = Literal["pending", "approved", "rejected", "applied"]
 
 
+class PatchOverrideAudit(BaseModel):
+    used: bool = False
+    reason: str = ""
+    actor: str = ""
+    timestamp: str = ""
+    sandbox_status_at_override: str = ""
+
+
 class Finding(BaseModel):
     id: str
     path: str
@@ -131,6 +139,7 @@ class Finding(BaseModel):
     human_decision: HumanDecision = "pending"
     filter_reason: str = ""
     sandbox_verification: SandboxVerificationResult | None = None
+    patch_override_audit: PatchOverrideAudit | None = None
 
 
 class TraceSpanSummary(BaseModel):

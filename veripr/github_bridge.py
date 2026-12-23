@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -12,7 +13,7 @@ import httpx
 
 from .anchor import validate_patch_targets
 from .diff_parser import is_sensitive_repo_path, parse_unified_diff
-from .models import DiffFile, Finding
+from .models import DiffFile, Finding, PatchOverrideAudit
 
 _SLUG_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 _PR_URL_RE = re.compile(r"^https?://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)(?:[/?#].*)?$")
@@ -316,8 +317,20 @@ def post_github_pr_comment(pr_ref: str, findings: list[Finding]) -> tuple[bool, 
     return False, stderr.strip() or "gh pr comment failed (set GITHUB_TOKEN or login with gh auth)"
 
 
-def apply_approved_patch(repo_path: str | Path, finding: Finding) -> tuple[bool, str]:
-    """Apply patch ONLY if finding is verified, human-approved, single-target-safe, sandbox-clean, and passes git apply --check."""
+def apply_approved_patch(
+    repo_path: str | Path,
+    finding: Finding,
+    *,
+    allow_unverified_override: bool = False,
+    override_reason: str = "",
+    override_actor: str = "local",
+) -> tuple[bool, str]:
+    """
+    Fail-closed patch application: requires verified finding, human approval, single-target safety,
+    a git repository passing `git apply --check`, AND a verified Docker sandbox run
+    (`sandbox_mode='docker'`, `ran=True`, `ok=True`, `verification_status='verified'`).
+    Explicit audited override is permitted ONLY when sandbox did NOT fail and reason >= 12 chars.
+    """
     if finding.status != "verified":
         return False, f"Refusing patch apply: finding status is {finding.status}, not verified."
     if finding.human_decision != "approved":
@@ -326,14 +339,6 @@ def apply_approved_patch(repo_path: str | Path, finding: Finding) -> tuple[bool,
         return False, "Finding has no generated patch diff."
     if finding.patch_valid is False:
         return False, "Refusing patch apply: patch failed git apply --check validation."
-    if finding.sandbox_verification is not None and (
-        finding.sandbox_verification.verification_status == "failed"
-        or (finding.sandbox_verification.ran and not finding.sandbox_verification.ok)
-    ):
-        return False, (
-            f"Refusing patch apply: isolated sandbox verification failed "
-            f"({finding.sandbox_verification.summary or finding.sandbox_verification.command})."
-        )
 
     allowed_target = finding.anchor.resolved_path or finding.path
     ok_target, target_msg = validate_patch_targets(finding.patch_diff, allowed_path=allowed_target)
@@ -343,6 +348,44 @@ def apply_approved_patch(repo_path: str | Path, finding: Finding) -> tuple[bool,
     repo_dir = Path(repo_path).resolve()
     if not (repo_dir / ".git").exists():
         return False, "Refusing patch apply: target path is not a git repository (cannot run git apply --check)."
+
+    sb = finding.sandbox_verification
+    if sb is not None and (sb.verification_status == "failed" or (sb.ran and not sb.ok)):
+        return False, (
+            f"Refusing patch apply: isolated sandbox verification failed "
+            f"({sb.summary or sb.command}). Failed checks cannot be overridden."
+        )
+
+    docker_verified = (
+        sb is not None
+        and sb.sandbox_mode == "docker"
+        and sb.ran is True
+        and sb.ok is True
+        and sb.verification_status == "verified"
+    )
+    override_note = ""
+    if not docker_verified:
+        sb_state = sb.verification_status if sb is not None else "none"
+        if not allow_unverified_override:
+            return False, (
+                f"Refusing patch apply: verified Docker sandbox execution is required "
+                f"(sandbox_mode='docker', ran=true, ok=true, verification_status='verified'; current={sb_state}). "
+                "Run Verify in Sandbox first, or pass an explicit audited override with reason >= 12 chars."
+            )
+        clean_reason = (override_reason or "").strip()
+        if len(clean_reason) < 12:
+            return False, (
+                "Refusing patch apply: explicit unverified override requires an audit reason of at least 12 characters."
+            )
+        finding.patch_override_audit = PatchOverrideAudit(
+            used=True,
+            reason=clean_reason,
+            actor=override_actor,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            sandbox_status_at_override=sb_state,
+        )
+        override_note = f" [AUDITED OVERRIDE by {override_actor} (sandbox={sb_state}): {clean_reason}]"
+
     check_proc = subprocess.run(
         ["git", "apply", "--check", "-"],
         cwd=str(repo_dir),
@@ -370,4 +413,7 @@ def apply_approved_patch(repo_path: str | Path, finding: Finding) -> tuple[bool,
     )
     if apply_proc.returncode != 0:
         return False, f"git apply failed: {apply_proc.stderr.strip()}"
-    return True, f"Applied verified patch to {finding.anchor.resolved_path}:{finding.anchor.start_line}-{finding.anchor.end_line}"
+    return (
+        True,
+        f"Applied verified patch to {finding.anchor.resolved_path}:{finding.anchor.start_line}-{finding.anchor.end_line}{override_note}",
+    )

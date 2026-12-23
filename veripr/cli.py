@@ -477,9 +477,25 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         return 1
     if args.approve:
         finding.human_decision = "approved"
-    ok, msg = apply_approved_patch(run.repo_path, finding)
+    ok, msg = apply_approved_patch(
+        run.repo_path,
+        finding,
+        allow_unverified_override=bool(getattr(args, "override_unverified", False)),
+        override_reason=str(getattr(args, "override_reason", "") or ""),
+        override_actor="cli",
+    )
     if ok:
         finding.human_decision = "applied"
+        memory.record_feedback(
+            repo_path=run.repo_path,
+            path=finding.path,
+            title=finding.title,
+            existing_code=finding.existing_code,
+            decision="applied",
+            rule_matched=finding.rule_matched,
+            reason=msg,
+            owner_id=run.owner_id or "local",
+        )
         memory.save_run(run)
         VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, "applied", msg)
         print(msg)
@@ -771,10 +787,20 @@ def main(argv: list[str] | None = None) -> int:
     p_dec.add_argument("--reason", default="")
     p_dec.set_defaults(func=_cmd_decide)
 
-    p_app = sub.add_parser("apply-patch", help="Apply an approved finding patch via git apply")
+    p_app = sub.add_parser("apply-patch", help="Apply an approved, Docker-verified finding patch via git apply")
     p_app.add_argument("run_id")
     p_app.add_argument("finding_id")
     p_app.add_argument("--approve", action="store_true", help="Explicitly mark human approval before applying")
+    p_app.add_argument(
+        "--override-unverified",
+        action="store_true",
+        help="Explicitly override missing Docker verification (audited; never overrides failed checks)",
+    )
+    p_app.add_argument(
+        "--override-reason",
+        default="",
+        help="Required audit reason (>=12 chars) when using --override-unverified",
+    )
     p_app.set_defaults(func=_cmd_apply)
 
     p_vp = sub.add_parser("verify-patch", help="Test finding patch inside an isolated git worktree sandbox")
