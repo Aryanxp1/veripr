@@ -30,7 +30,9 @@ jobs:
           chmod +x "$HOME/.veripr/bin/trajectdb"
           rm -f "$TDB_TGZ"
           "$HOME/.veripr/bin/trajectdb" --version || true
-      - name: Run full test suite (binary-backed TrajectDB required, zero skips allowed)
+      - name: Pull python:3.12-slim for live Docker --network=none sandbox isolation tests
+        run: docker pull python:3.12-slim
+      - name: Run full test suite (binary-backed TrajectDB + live Docker required, zero skips allowed)
         env:
           VERIPR_REQUIRE_LIVE_TRAJECTDB: "1"
         run: pytest tests -v -rs

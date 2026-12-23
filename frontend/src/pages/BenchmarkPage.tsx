@@ -304,6 +304,11 @@ interface PublicPRReport {
   executed_at?: string;
   model?: string;
   cases_evaluated?: number;
+  runs_completed?: number;
+  checkout_full_count?: number;
+  ground_truth_validated_count?: number;
+  original_tests_summary?: Record<string, number>;
+  cost_basis?: string;
   caveat?: string;
   veripr?: {
     bugs_found: number;
@@ -316,7 +321,10 @@ interface PublicPRReport {
     local_fallback_eval_count: number;
     unverified_eval_count: number;
     errors: number;
+    prompt_tokens?: number;
+    completion_tokens?: number;
     total_tokens: number;
+    estimated_cost_usd?: number;
   };
   plain_baseline?: {
     bugs_found: number;
@@ -325,7 +333,37 @@ interface PublicPRReport {
     recall_pct: number;
     precision_pct: number;
     errors: number;
+    prompt_tokens?: number;
+    completion_tokens?: number;
     total_tokens: number;
+    estimated_cost_usd?: number;
+  };
+  aggregate?: {
+    veripr: {
+      bugs_found: { mean: number; std: number };
+      false_alarms: { mean: number; std: number };
+      recall_pct: { mean: number; std: number };
+      errors: { mean: number; std: number };
+      pass_at_k: number;
+      pass_at_k_pct: number;
+      consistent_bugs_found: number;
+      total_prompt_tokens: number;
+      total_completion_tokens: number;
+      total_tokens: number;
+      total_estimated_cost_usd: number;
+    };
+    plain_baseline: {
+      bugs_found: { mean: number; std: number };
+      false_alarms: { mean: number; std: number };
+      recall_pct: { mean: number; std: number };
+      pass_at_k: number;
+      pass_at_k_pct: number;
+      consistent_bugs_found: number;
+      total_prompt_tokens: number;
+      total_completion_tokens: number;
+      total_tokens: number;
+      total_estimated_cost_usd: number;
+    };
   };
   message?: string;
 }
@@ -666,52 +704,85 @@ export default function BenchmarkPage() {
           )}
         </section>
 
-        {publicPrReport?.available && publicPrReport.veripr && publicPrReport.plain_baseline && (
-          <section style={{ marginTop: 28, padding: 20, borderRadius: 10, border: '1px solid rgba(56,189,248,0.35)', background: 'rgba(56,189,248,0.04)' }}>
-            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: '#fff' }}>
-              Real Public PR Benchmark ({publicPrReport.cases_evaluated ?? 24} Merged PRs vs. Plain Baseline)
-            </h2>
-            <p style={{ margin: '6px 0 14px', fontSize: 12.5, color: '#9ca3af' }}>
-              Same model (<code>{publicPrReport.model}</code>), linked later fix PRs as proof.
-              {publicPrReport.caveat ? ` ${publicPrReport.caveat}` : ''}
-            </p>
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.12)', textAlign: 'left', color: '#9ca3af' }}>
-                    <th style={{ padding: '8px 10px' }}>System</th>
-                    <th style={{ padding: '8px 10px' }}>Bugs Found</th>
-                    <th style={{ padding: '8px 10px' }}>Missed</th>
-                    <th style={{ padding: '8px 10px' }}>False Alarms</th>
-                    <th style={{ padding: '8px 10px' }}>Errors</th>
-                    <th style={{ padding: '8px 10px' }}>Tokens</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-                    <td style={{ padding: '8px 10px', color: '#2BDE5E', fontWeight: 600 }}>VeriPR Full Agent</td>
-                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.veripr.bugs_found} / {publicPrReport.cases_evaluated} ({publicPrReport.veripr.recall_pct}%)</td>
-                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.veripr.bugs_missed}</td>
-                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.veripr.false_alarms}</td>
-                    <td style={{ padding: '8px 10px', color: publicPrReport.veripr.errors === 0 ? '#2BDE5E' : '#f87171' }}>{publicPrReport.veripr.errors}</td>
-                    <td style={{ padding: '8px 10px', color: '#9ca3af' }}>{publicPrReport.veripr.total_tokens.toLocaleString()}</td>
-                  </tr>
-                  <tr>
-                    <td style={{ padding: '8px 10px', color: '#cbd5e1', fontWeight: 600 }}>Plain Single-Prompt Baseline</td>
-                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.plain_baseline.bugs_found} / {publicPrReport.cases_evaluated} ({publicPrReport.plain_baseline.recall_pct}%)</td>
-                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.plain_baseline.bugs_missed}</td>
-                    <td style={{ padding: '8px 10px', color: '#e6edf3' }}>{publicPrReport.plain_baseline.false_alarms}</td>
-                    <td style={{ padding: '8px 10px', color: publicPrReport.plain_baseline.errors === 0 ? '#2BDE5E' : '#f87171' }}>{publicPrReport.plain_baseline.errors}</td>
-                    <td style={{ padding: '8px 10px', color: '#9ca3af' }}>{publicPrReport.plain_baseline.total_tokens.toLocaleString()}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div style={{ marginTop: 10, fontSize: 11.5, color: '#9ca3af' }}>
-              Check labels — turing: <code>{publicPrReport.veripr.turing_eval_count}</code>, local fallback: <code>{publicPrReport.veripr.local_fallback_eval_count}</code>, unverified: <code>{publicPrReport.veripr.unverified_eval_count}</code> · Measured live on <code>{publicPrReport.executed_at}</code>.
-            </div>
-          </section>
-        )}
+        {publicPrReport?.available && publicPrReport.veripr && publicPrReport.plain_baseline && (() => {
+          const agg = publicPrReport.aggregate;
+          const origSummary = publicPrReport.original_tests_summary
+            ? Object.entries(publicPrReport.original_tests_summary).map(([k, v]) => `${k}: ${v}`).join(', ')
+            : 'not run';
+          return (
+            <section style={{ marginTop: 28, padding: 20, borderRadius: 10, border: '1px solid rgba(56,189,248,0.35)', background: 'rgba(56,189,248,0.04)' }}>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: '#fff' }}>
+                Real Public PR Benchmark ({publicPrReport.cases_evaluated ?? 24} Full-Checkout PRs · {publicPrReport.runs_completed ?? 1}× Repeated Runs)
+              </h2>
+              <p style={{ margin: '6px 0 14px', fontSize: 12.5, color: '#9ca3af' }}>
+                Same model (<code>{publicPrReport.model}</code>) · Checkouts: <code>{publicPrReport.checkout_full_count ?? 0}/{publicPrReport.cases_evaluated ?? 24}</code> full commit · Ground truth validated: <code>{publicPrReport.ground_truth_validated_count ?? 0}/{publicPrReport.cases_evaluated ?? 24}</code> fix-PR diffs.
+                {publicPrReport.caveat ? ` ${publicPrReport.caveat}` : ''}
+              </p>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.12)', textAlign: 'left', color: '#9ca3af' }}>
+                      <th style={{ padding: '8px 10px' }}>System</th>
+                      <th style={{ padding: '8px 10px' }}>Bugs Found (mean ± std)</th>
+                      <th style={{ padding: '8px 10px' }}>pass@{publicPrReport.runs_completed ?? 1}</th>
+                      <th style={{ padding: '8px 10px' }}>False Alarms / run</th>
+                      <th style={{ padding: '8px 10px' }}>Errors</th>
+                      <th style={{ padding: '8px 10px' }}>Tokens</th>
+                      <th style={{ padding: '8px 10px' }}>Est. Cost (USD)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+                      <td style={{ padding: '8px 10px', color: '#2BDE5E', fontWeight: 600 }}>VeriPR Full Agent</td>
+                      <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
+                        {agg ? `${agg.veripr.bugs_found.mean.toFixed(1)} ± ${agg.veripr.bugs_found.std.toFixed(1)} (${agg.veripr.recall_pct.mean.toFixed(1)}%)` : `${publicPrReport.veripr.bugs_found} / ${publicPrReport.cases_evaluated} (${publicPrReport.veripr.recall_pct}%)`}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
+                        {agg ? `${agg.veripr.pass_at_k}/${publicPrReport.cases_evaluated} (${agg.veripr.pass_at_k_pct}%)` : '-'}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
+                        {agg ? `${agg.veripr.false_alarms.mean.toFixed(1)} ± ${agg.veripr.false_alarms.std.toFixed(2)}` : `${publicPrReport.veripr.false_alarms}`}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: (agg ? agg.veripr.errors.mean : publicPrReport.veripr.errors) === 0 ? '#2BDE5E' : '#f87171' }}>
+                        {agg ? `${agg.veripr.errors.mean.toFixed(1)}` : publicPrReport.veripr.errors}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#9ca3af' }}>
+                        {(agg ? agg.veripr.total_tokens : publicPrReport.veripr.total_tokens).toLocaleString()}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#9ca3af' }}>
+                        {agg ? `$${agg.veripr.total_estimated_cost_usd.toFixed(4)}` : (publicPrReport.veripr.estimated_cost_usd !== undefined ? `$${publicPrReport.veripr.estimated_cost_usd.toFixed(4)}` : '-')}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style={{ padding: '8px 10px', color: '#cbd5e1', fontWeight: 600 }}>Plain Single-Prompt Baseline</td>
+                      <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
+                        {agg ? `${agg.plain_baseline.bugs_found.mean.toFixed(1)} ± ${agg.plain_baseline.bugs_found.std.toFixed(1)} (${agg.plain_baseline.recall_pct.mean.toFixed(1)}%)` : `${publicPrReport.plain_baseline.bugs_found} / ${publicPrReport.cases_evaluated} (${publicPrReport.plain_baseline.recall_pct}%)`}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
+                        {agg ? `${agg.plain_baseline.pass_at_k}/${publicPrReport.cases_evaluated} (${agg.plain_baseline.pass_at_k_pct}%)` : '-'}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
+                        {agg ? `${agg.plain_baseline.false_alarms.mean.toFixed(1)} ± ${agg.plain_baseline.false_alarms.std.toFixed(2)}` : `${publicPrReport.plain_baseline.false_alarms}`}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: publicPrReport.plain_baseline.errors === 0 ? '#2BDE5E' : '#f87171' }}>
+                        {publicPrReport.plain_baseline.errors}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#9ca3af' }}>
+                        {(agg ? agg.plain_baseline.total_tokens : publicPrReport.plain_baseline.total_tokens).toLocaleString()}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#9ca3af' }}>
+                        {agg ? `$${agg.plain_baseline.total_estimated_cost_usd.toFixed(4)}` : (publicPrReport.plain_baseline.estimated_cost_usd !== undefined ? `$${publicPrReport.plain_baseline.estimated_cost_usd.toFixed(4)}` : '-')}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div style={{ marginTop: 10, fontSize: 11.5, color: '#9ca3af' }}>
+                Original Docker tests: <code>{origSummary}</code> · Check labels (latest run) — turing: <code>{publicPrReport.veripr.turing_eval_count}</code>, local fallback: <code>{publicPrReport.veripr.local_fallback_eval_count}</code>, unverified: <code>{publicPrReport.veripr.unverified_eval_count}</code> · Measured live on <code>{publicPrReport.executed_at}</code>.
+              </div>
+            </section>
+          );
+        })()}
 
         {liveError && (
           <p style={{ marginTop: 16, color: '#f87171', fontSize: 13 }}>

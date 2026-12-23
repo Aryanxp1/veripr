@@ -2,7 +2,7 @@
 
 <img src="docs/assets/veripr-logo.svg" alt="VeriPR Logo" width="340" />
 
-### Grounded PR Review & Docker-Sandboxed Patch Agent
+### Grounded PR Review & Fail-Closed Docker-Sandboxed Patch Agent
 
 [![VeriPR CI](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml/badge.svg)](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
@@ -20,12 +20,13 @@
 
 AI PR reviewers frequently waste engineer time by hallucinating line numbers or nonexistent APIs, ignoring team rules, proposing untested patches, and silently claiming checks passed when evaluators or test runners were unavailable.
 
-**VeriPR** grounds every finding in immutable tool observations and verbatim diff quotes, labels every finding's check honestly as **`turing`**, **`local fallback`**, or **`unverified`**, runs candidate patch tests strictly inside a **secret-free, `--network=none` Docker container**, and requires explicit human approval before applying patches or posting to GitHub.
+**VeriPR** grounds every finding in immutable tool observations and verbatim diff quotes, labels every finding's check honestly as **`turing`**, **`local fallback`**, or **`unverified`**, runs candidate patch tests strictly inside a **secret-free, `--network=none` Docker container**, **blocks patch application unless Docker verification (`ran=true`, `ok=true`, `verified`) AND human approval both pass**, and locks down every API endpoint with authentication, user-scoped data, and rate limiting.
 
 ## Demo
 
-- **Local Studio:** run `veripr serve` and open `http://127.0.0.1:8787/studio` (benchmark view at `/benchmark`, TrajectDB Observatory at `/observatory`).
-- **One-click Cloud Blueprint:** deploy [`render.yaml`](render.yaml) on Render (public deploys automatically disable patch execution with HTTP `403`, `sandbox_mode: "disabled_public"`).
+- **2–3 minute judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
+- **Local Studio:** run `veripr serve` and open `http://127.0.0.1:8787/studio` (`/benchmark` for live evaluations, `/observatory` for TrajectDB).
+- **Cloud Blueprint:** deploy [`render.yaml`](render.yaml) on Render (`VERIPR_PUBLIC_DEPLOY=1`: auth required by default, `/api/docs` disabled, host mutations & sandbox execution disabled with HTTP `403`).
 
 ## Quick Start (3 Commands)
 
@@ -34,6 +35,14 @@ git clone https://github.com/Aryanxp1/veripr.git && cd veripr && python -m venv 
 veripr config set --preset gemini VERIPR_API_KEY=<your_key> FI_API_KEY=<fi_key> FI_SECRET_KEY=<fi_secret>
 veripr review --repo . --mode auto   # or: veripr serve
 ```
+
+---
+
+## Security & Fail-Closed Guarantees
+
+1. **Authenticated, User-Scoped API (`veripr/security.py`):** Supports multi-user `VERIPR_API_KEYS` (JSON or `user:tok,...`), `VERIPR_ACCESS_TOKEN`, signed HttpOnly `veripr_session` cookies (`/api/auth/login`, `/api/auth/logout`, `/api/auth/me`), SQLite `owner_id` isolation across runs/feedback/exports/compare (zero cross-user IDOR), and sliding-window `429` rate limits (`auth`, `expensive`, `mutation`, `read`). Public deploys fail closed by default.
+2. **Docker-Only Secret-Free Sandbox (`veripr/sandbox.py`):** Executes tests strictly inside `--rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=128 --memory=512m --cpus=1` against a secret-free staged copy (stripping `.git`, `.env`, `*.pem`, keys) with stripped client env. Marks patches **`unverified`** when Docker is unavailable — never executes on the host.
+3. **Fail-Closed Patch Application (`veripr/github_bridge.py`):** `apply_approved_patch` refuses any patch unless `status == "verified"`, `human_decision == "approved"`, single-target validation passes, AND `sandbox_verification` satisfies `sandbox_mode == "docker"`, `ran == True`, `ok == True`, `verification_status == "verified"`. Failed sandbox checks **cannot** be overridden. Non-failed unverified/partial patches allow an explicit audited override only locally (`--override-unverified --override-reason "<≥12 chars>"`, forbidden on public deploys).
 
 ---
 
@@ -46,69 +55,54 @@ veripr review --repo . --mode auto   # or: veripr serve
 ### 4-Layer Anti-Hallucination & Verification Pipeline
 
 1. **Observation Ledger (`[[obs-xxxxxx]]`):** Every `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, and `inspect_python_symbols` call mints an immutable observation ID. Findings or summaries missing valid citations are blocked (`quarantined_citation`).
-2. **Deterministic Quote Anchoring:** Models never guess line numbers. Quoted `existing_code` is matched verbatim across added diff lines, full files, deleted old-side hunks, and unique cross-file locations before quarantining unlocatable claims (`quarantined_ungrounded`).
-3. **Future AGI Evals with Explicit Check Labels:** Runs `groundedness` and `is_factually_consistent` on Future AGI `turing_flash` alongside backticked-symbol and omission-contradiction guards (`quarantined_eval`). Every finding carries an explicit label across CLI, HTML, SARIF, and Studio UI:
+2. **Deterministic Quote Anchoring:** Models never guess line numbers. Quoted `existing_code` is matched verbatim across added diff lines, full files, deleted old-side hunks, and unique cross-file locations (`quarantined_ungrounded`).
+3. **Future AGI Evals with Explicit Check Labels:** Runs `groundedness` and `is_factually_consistent` on Future AGI `turing_flash` alongside symbol and omission-contradiction guards (`quarantined_eval`). Every finding carries an explicit label across CLI, HTML, SARIF, OTel spans (`fi.eval.*`), and Studio UI:
    - **`turing`** — scored by live Future AGI Turing cloud evaluation.
-   - **`local fallback`** — scored by local heuristics (missing keys or Turing HTTP `429` rate limit).
+   - **`local fallback`** — scored by local heuristics (missing keys or Turing HTTP `429` with parsed `reset_at` & cooldown).
    - **`unverified`** — evaluator errored or unavailable (fails closed: `passed=False`).
-4. **Diff-Proof Fact-Checker & Docker-Only Sandbox:** Conservative diff-proof filtering (`quarantined_fact_check`), followed by patch testing strictly inside Docker (`--rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=128 --memory=512m --cpus=1`) against a secret-free staged copy (stripping `.git`, `.env`, `*.pem`, keys). If Docker is unavailable, VeriPR does **not** run tests on the host — it marks the patch **`unverified`**. Execution is disabled on public deploys (`RENDER` / `VERIPR_DISABLE_SANDBOX_EXEC=1`).
+4. **Diff-Proof Fact-Checker & Docker-Only Sandbox:** Conservative diff-proof filtering (`quarantined_fact_check`), followed by network-isolated Docker testing and fail-closed human-approved patch application.
 
-> Optional trajectory layer (**TrajectDB** OTLP, SQL/ATQL, Observatory, and counterfactual branching) lives in [`docs/trajectdb.md`](docs/trajectdb.md) without modifying SQLite persistence or removing any code.
-
----
-
-## Real 24 Public PR Benchmark (Head-to-Head vs. Plain Baseline)
-
-We evaluated the full **VeriPR agent** and a **plain single-prompt baseline** on the exact same model (`gemini-3.5-flash-lite`) across **24 real merged public GitHub PRs** with verified later fix PRs as proof ([`benchmarks/real_public_prs.json`](benchmarks/real_public_prs.json), [`benchmarks/public_pr_results.json`](benchmarks/public_pr_results.json)).
-
-Each PR has one labelled bug proven by its later fix PR. Extra findings not matching the labelled target file + fix keywords count as `false_alarms` identically for both systems.
-
-| System (`gemini-3.5-flash-lite`) | Bugs Found | Bugs Missed | False Alarms | Crash Errors | Check Labels | Tokens |
-|---|---:|---:|---:|---:|---|---:|
-| **VeriPR Full Agent (Before Fix · `e462f31`)** | 1 / 24 (`4.17%`) | 23 | 1 | **2** | `4 turing` | 270,657 |
-| **VeriPR Full Agent (After Fix · `3a5145a`)** | 1 / 24 (`4.17%`) | 23 | 0 | **0** | `1 local fallback`* | 290,056 |
-| **Plain Single-Prompt Baseline (Before)** | 2 / 24 (`8.33%`) | 22 | 1 | 0 | n/a | 61,470 |
-| **Plain Single-Prompt Baseline (After)** | 2 / 24 (`8.33%`) | 22 | 2 | 0 | n/a | 61,614 |
-
-\* *During the second consecutive full run, Future AGI Turing returned HTTP `429` (`window: day, limit: 1000`); VeriPR transparently labelled the recovered `DataDog/integrations-core #21294` finding as `local fallback` instead of claiming `turing`.*
-
-**Honest takeaway:** On isolated diffs of subtle multi-file OSS regressions (e.g., IPv6 zone IDs, Newton line search, DST beat rounding), **both** VeriPR (`4.17%`) and the plain baseline (`8.33%`) have low recall with `gemini-3.5-flash-lite`, and VeriPR uses ~`4.7x` more tokens. Where VeriPR added concrete value was eliminating crashes (`2 → 0`), suppressing unverified claims, and recovering the real `parse_version` crash bug on `DataDog/integrations-core #21294` (missed by the baseline in both runs).
+> Optional trajectory layer (**TrajectDB** OTLP, SQL/ATQL, Observatory, and counterfactual branching) is documented in [`docs/trajectdb.md`](docs/trajectdb.md) with zero core code removed.
 
 ---
 
-## Future AGI Trace-Driven Fix (Before / After)
+## Real 24 Public PR Benchmark (Strengthened: Full Checkouts · Validated Fix Diffs · 2× Repeated Runs)
 
-Full details with exact Future AGI trace IDs live in [`docs/future-agi-trace-study.md`](docs/future-agi-trace-study.md):
+Evaluated across **24 real merged public GitHub PRs** checked out at their **exact `bug_commit_sha`** (`24/24 full_commit`), scored identically for both systems against **independently extracted fix-PR diffs** (`24/24 ground_truth_validated` — source files, functions, hunk line ranges + keywords) on `gemini-3.5-flash-lite` ([`benchmarks/real_public_prs.json`](benchmarks/real_public_prs.json), [`benchmarks/public_pr_results.json`](benchmarks/public_pr_results.json)):
 
-1. **Failure found in trace (`e462f31`):** `DataDog/integrations-core #21294` crashed with an unhandled Pydantic `ValidationError` (`category='robustness'`); `Hardonian/Foundry #18` crashed with Gemini HTTP `400` missing `thought_signature` at position 4; `marshmallow #1309` emitted the real `lru_cache` finding twice (`f-001` & `f-002`).
-2. **General fix (`veripr/agent.py`, zero benchmark-specific checks):** Added `_normalize_category` / `_normalize_severity`, defensive `Finding(...)` error handling, per-run duplicate finding deduplication, and Gemini `thought_signature` preservation/sanitization (`tests/test_agent_reliability.py`).
-3. **Result:** Crash errors dropped **`2 → 0`**, Future AGI trace coverage rose **`22/24 → 24/24`**, duplicate emissions dropped **`1 → 0`**, and `DataDog/integrations-core #21294` recovered to find the real bug (`clickhouse/datadog_checks/clickhouse/utils.py:30`, proved by fix PR `#24807`).
+| System (`gemini-3.5-flash-lite`) | Checkouts | Bugs Found (mean ± std) | `pass@2` | False Alarms / run | Crash Errors | Total Tokens (2 runs) | Est. Cost (USD)* |
+|---|---|---|---:|---:|---:|---:|---:|
+| **VeriPR Full Agent (Strengthened · `afb03fe`)** | **24 / 24 full** | **`0.0 ± 0.0` (`0.0%`)** | `0 / 24` | **`0.5 ± 0.71`** | **`0.0`** | 591,406 (`574,652` in / `16,754` out) | **`$0.0642`** |
+| **Plain Single-Prompt Baseline (`afb03fe`)** | Raw diff | **`0.0 ± 0.0` (`0.0%`)** | `0 / 24` | **`3.5 ± 0.71`** | `0.0` | 123,096 (`121,970` in / `1,126` out) | **`$0.0126`** |
 
----
+\* *Published per-1M rates (`gemini-3.5-flash-lite`: `$0.10` input / `$0.40` output). Original repo tests in `--network=none` `python:3.12-slim` Docker: `skipped_missing_deps: 17`, `skipped_no_tests: 6`, `failed: 1`.*
 
-## Synthetic Gate & E2E Tests (Separate From Real Public PRs)
+**Honest takeaway & progression ([full study](docs/future-agi-trace-study.md)):**
+- Before our Future AGI trace-driven fixes (`e462f31`), VeriPR suffered **`2` crashes** (`DataDog #21294` `ValidationError`, `Hardonian/Foundry #18` Gemini `400 thought_signature`). After general fixes (`3a5145a`), crash errors dropped permanently to **`0`** across all 48 reviews in the 2×24 full-checkout run (`48/48` traces).
+- Under the strict un-tuned fix-diff scorer, **VeriPR emitted `7×` fewer false alarms per run** (`0.5` vs `3.5`) at **`4.8×` more tokens / `5.1×` estimated cost**.
+- Both systems scored `0/24` strictly (`marshmallow #1309` was actually detected by both on line `1033`, while the later fix PR drifted 23 lines to `1056-1062`; `Hardonian/Foundry #18` was caught & anchored by VeriPR then dropped by local `contradiction_detection` during Turing `429`; `dateutil #30` surfaced a real combined-citation parsing defect).
 
-These smaller synthetic suites verify internal gate mechanics and should **not** be confused with real-world OSS recall:
+### Studio & Trace Screenshots
 
-- **24-Candidate Gate Ablation** (`veripr eval`, [`benchmarks/pr_eval_dataset.json`](benchmarks/pr_eval_dataset.json)): Tests whether Layers 1–4 block 12 fabricated/contradicted traps while keeping 12 grounded bugs (`12/12` kept, `0/12` leaked).
-- **6-PR Synthetic E2E** (`veripr eval --e2e`, [`benchmarks/e2e_pr_cases.json`](benchmarks/e2e_pr_cases.json)): 4 small planted-bug repos + 2 clean controls (`100%` precision, `0/2` clean-PR FPs, `75%` strict atomic recall — `6/8` due to 2 merged finding pairs).
+| Grounded Review & Check Labels | TraceAI Span Waterfall |
+|---|---|
+| ![VeriPR Studio Live Review](docs/screenshots/studio-live-review.png) | ![VeriPR Trace Waterfall](docs/screenshots/studio-trace-waterfall.png) |
 
 ## Verification & Tests
 
 ```bash
-# Run full test suite (set VERIPR_REQUIRE_LIVE_TRAJECTDB=1 to require real trajectdb binary tests)
-pytest tests -v -rs
+# Full suite: API security, IDOR, rate limits, fail-closed patch apply, live Docker & live TrajectDB
+VERIPR_REQUIRE_LIVE_TRAJECTDB=1 pytest tests -v -rs
 
-# Reproduce the 24 real public PR head-to-head benchmark
-veripr eval --public-prs --save-report
+# Reproduce strengthened 24-PR full-checkout benchmark
+veripr eval --public-prs --checkout-repos --run-original-tests --runs 2 --save-report
 ```
 
 ## Documentation
 
-- **Future AGI trace study (before/after):** [`docs/future-agi-trace-study.md`](docs/future-agi-trace-study.md)
+- **2–3 min judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
+- **Future AGI trace study & full before/after progression:** [`docs/future-agi-trace-study.md`](docs/future-agi-trace-study.md)
 - **TrajectDB & Observatory guide:** [`docs/trajectdb.md`](docs/trajectdb.md)
 - **Full CLI, providers, Render deploy & screenshots:** [`docs/extras.md`](docs/extras.md)
-- **Engineering & handoff context:** [`CONTEXT.md`](CONTEXT.md)
-- **GitHub Actions SARIF example:** [`docs/examples/github-action-veripr-pr.yml`](docs/examples/github-action-veripr-pr.yml)
 
 Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Aryan Vishwakarma.
