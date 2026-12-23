@@ -59,7 +59,8 @@ veripr eval --public-prs --save-report     # 24 real merged public GitHub PRs vs
 
 # Web Portal & Live Studio (http://127.0.0.1:8787)
 # Routes: /, /studio, /observatory, /benchmark, /docs, /blog, /api/docs
-veripr serve
+python start.py               # Zero-friction launcher (auto-wires .venv & opens browser)
+veripr serve --open           # Direct CLI server launch with browser auto-open
 ```
 
 ## One-Click Render Deployment
@@ -95,31 +96,43 @@ veripr serve
 
 ```text
 veripr/
+├── start.py / start.bat / start.sh  # Zero-friction cross-platform Studio launchers (auto-venv & auto-open)
 ├── veripr/
-│   ├── agent.py              # Grounded tool-calling agent, enum normalization, dedup & Gemini thought_signature
-│   ├── anchor.py             # Deterministic quote anchoring, cross-file relocation & git patch checks
-│   ├── benchmark.py          # Gate suite, 6-PR synthetic E2E suite & 24 real public PR benchmark
-│   ├── cli.py                # Full CLI (doctor, config, review, scan, sessions, eval, trajectdb, serve)
-│   ├── diff_parser.py        # Unified diff parser & source-prioritized repo scanner
-│   ├── evaluation.py         # Future AGI turing + local fallback + explicit check_label + symbol/omission guards
-│   ├── github_bridge.py      # Safe local/PR resolution, gh CLI integration & human patch application
-│   ├── memory.py             # SQLite session store & dismissed false-positive feedback memory
-│   ├── models.py             # Pydantic models (ReviewRun, Finding, EvalVerdict.check_label, SandboxVerificationResult)
-│   ├── observatory_proxy.py  # Transparent TrajectDB gateway serving inverted VeriPR UI on :4318
-│   ├── reporting.py          # Cross-session compare, SARIF 2.1.0 & self-contained HTML export
-│   ├── rules.py              # Glob rule matcher + security content-sniffer (.veripr/rules.json)
-│   ├── sandbox.py            # Docker-only secret-free, network-isolated patch verification
-│   ├── server.py             # FastAPI REST/SSE portal + /api/benchmark/public-prs + /api/trajectdb
-│   ├── telemetry.py          # Future AGI traceAI + OpenTelemetry OTLP exporter
-│   ├── trajectory.py         # TrajectDB OTLP/SQL/ATQL/CoW branching & counterfactual demo
-│   └── web/                  # Pre-built React portal assets
-├── frontend/                 # Vite + React 18 + TypeScript + Tailwind SPA
-├── benchmarks/               # real_public_prs.json (+ diffs, before/after results), e2e_pr_cases.json, pr_eval_dataset.json
-├── docs/                     # future-agi-trace-study.md, trajectdb.md, extras.md, assets/, screenshots/, examples/
-├── scripts/                  # Render build & startup automation scripts
-├── tests/                    # Automated test suite (44 tests incl. live Docker & live TrajectDB binary)
-├── .github/workflows/ci.yml  # GitHub Actions CI
-├── render.yaml               # Render Blueprint
-├── CONTEXT.md                # Developer & IDE handoff guide
-└── LICENSE                   # MIT License
+│   ├── agent.py                     # Grounded tool-calling agent, checkpoints & mid-step counterfactual branching
+│   ├── anchor.py                    # Deterministic quote anchoring, cross-file relocation & git patch checks
+│   ├── benchmark.py                 # Gate suite, 6-PR synthetic E2E suite & 24 real public PR benchmark
+│   ├── cli.py                       # Full CLI (doctor, config, review, scan, sessions, eval, trajectdb, serve)
+│   ├── control_plane.py             # Cloud control plane: device pairing, job orchestration, WS hub & push notifications
+│   ├── control_plane_models.py      # Shared Pydantic v2 schemas (1:1 parity with TypeScript shared-contracts)
+│   ├── desktop_setup.py             # Dependency detector & first-run desktop setup wizard
+│   ├── device_bridge.py             # Outbound-only WSS bridge for private local repos (allowlist & fail-closed apply)
+│   ├── diff_parser.py               # Unified diff parser & source-prioritized repo scanner
+│   ├── evaluation.py                # Future AGI turing + local fallback + explicit check_label + symbol/omission guards
+│   ├── github_bridge.py             # Safe local/PR resolution, gh CLI integration & human-gated patch application
+│   ├── memory.py                    # SQLite WAL session store (with writable fallback) & feedback memory
+│   ├── models.py                    # Pydantic models (ReviewRun, Finding, EvalVerdict, SandboxVerificationResult)
+│   ├── observatory_proxy.py         # Transparent TrajectDB gateway serving inverted VeriPR Observatory on :4318
+│   ├── remote_worker.py             # Isolated ephemeral tempdir worker for GitHub PR reviews
+│   ├── reporting.py                 # Cross-session compare, SARIF 2.1.0 & self-contained HTML export
+│   ├── rules.py                     # Glob rule matcher + security content-sniffer (.veripr/rules.json)
+│   ├── sandbox.py                   # Docker-only secret-free, network-isolated patch verification
+│   ├── secret_store.py              # Windows DPAPI / Fernet encrypted secret storage
+│   ├── security.py                  # Auth, signed cookies, owner_id scoping & sliding-window rate limits
+│   ├── server.py                    # FastAPI REST/SSE/WS portal, multi-tenant TrajectDB guards & control-plane APIs
+│   ├── sidecar_main.py              # Loopback-only (127.0.0.1) PyInstaller sidecar entrypoint for Tauri desktop
+│   ├── telemetry.py                 # Future AGI traceAI + OpenTelemetry OTLP exporter
+│   ├── trajectory.py                # TrajectDB OTLP/SQL/ATQL/CoW branching & counterfactual demo
+│   └── web/                         # Pre-built React portal assets
+├── frontend/                        # Vite + React 18 + TypeScript + Tailwind SPA (Studio + Observatory)
+├── desktop/                         # Tauri 2 Windows shell bundling React portal + PyInstaller sidecar
+├── mobile/                          # Expo React Native companion app (Android-first, iOS-compatible)
+├── packages/shared-contracts/       # TypeScript interfaces matching veripr/control_plane_models.py
+├── benchmarks/                      # real_public_prs.json, adjudications.json, original_tests_results.json, archives
+├── docs/                            # demo-script.md, trajectdb.md, hybrid-architecture.md, future-agi-trace-study.md, extras.md
+├── scripts/                         # Desktop sidecar/icon builders, benchmark Docker scripts & Render hooks
+├── tests/                           # Automated pytest suite (security, live Docker, live TrajectDB, control plane, launchers)
+├── .github/workflows/               # ci.yml (full backend+Docker+TrajectDB+frontend) & release-desktop-mobile.yml
+├── render.yaml                      # Render Blueprint
+├── CONTEXT.md                       # Developer & IDE handoff guide
+└── LICENSE                          # MIT License
 ```

@@ -5,6 +5,7 @@
 ### Grounded PR Review & Fail-Closed Docker-Sandboxed Patch Agent
 
 [![VeriPR CI](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml/badge.svg)](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml)
+[![Release v0.1.0](https://img.shields.io/badge/Release-v0.1.0-0EA5E9)](https://github.com/Aryanxp1/veripr/releases/tag/v0.1.0)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Future AGI](https://img.shields.io/badge/Future%20AGI-TraceAI%20%2B%20Turing%20Evals-2BDE5E)](docs/future-agi-trace-study.md)
 [![TrajectDB](https://img.shields.io/badge/TrajectDB-OTLP%20%2B%20ATQL%20%2B%20Branching-E11D48)](#trajectdb-integration-problem-usage--implementation)
@@ -12,6 +13,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
 **Future AGI Hacks — Track 02 (Engineering at Enterprise Scale)** · Author: [Aryan Vishwakarma](https://github.com/Aryanxp1)
+
+[How to Start](#how-to-start) · [TrajectDB Integration](#trajectdb-integration-problem-usage--implementation) · [Studio Workspace](#studio-workspace) · [Security](#security--fail-closed-guarantees) · [24-PR Benchmark](#real-24-public-pr-benchmark-equivalent-inputs--2424-adjudicated--independent-fresh-run) · [Desktop & Mobile](#desktop--mobile-companion)
 
 </div>
 
@@ -27,24 +30,63 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ## Demo
 
+- **Latest Release (`v0.1.0`):** [GitHub Releases](https://github.com/Aryanxp1/veripr/releases/tag/v0.1.0) (Windows installer `VeriPR_0.1.0_x64-setup.exe`, Android bundle & `SHA256SUMS.txt`)
 - **2m15s walkthrough video:** [`docs/demo-video.mp4`](docs/demo-video.mp4) (1280×720 H.264, generated from live captures)
 - **2–3 minute judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
-- **Local Studio:** double-click `start.bat` (Windows), run `./start.sh` (macOS/Linux), or run `python start.py` to auto-open `http://127.0.0.1:8787/studio` (`/benchmark` for live evaluations, `/observatory` for TrajectDB).
+- **Local Web Routes:** `/studio` (PR Review Workbench), `/observatory` (TrajectDB Waterfall & SQL/ATQL), `/benchmark` (24-PR Eval & Docker Proofs)
 - **Cloud Blueprint:** deploy [`render.yaml`](render.yaml) on Render (`VERIPR_PUBLIC_DEPLOY=1`: auth required by default, `/api/docs` disabled, host mutations & sandbox execution disabled with HTTP `403`).
 
-## Quick Start
+---
 
-**Fastest way to open Studio (auto-opens browser, no `PYTHONPATH` needed):**
+## How to Start
 
-- **Windows:** double-click `start.bat` (or run `start.bat` in CMD / `.\start.bat` in PowerShell)
-- **macOS / Linux:** `./start.sh` (or `python3 start.py`)
+### Option 1 — Download the Windows Desktop App (Zero Setup)
 
-**CLI setup (3 commands):**
+Download `VeriPR_0.1.0_x64-setup.exe` from [**Releases → `v0.1.0`**](https://github.com/Aryanxp1/veripr/releases/tag/v0.1.0). It bundles the React Studio UI and a loopback-only (`127.0.0.1`) Python sidecar with a built-in first-run setup wizard.
+
+### Option 2 — One-Click Local Studio from Source (Recommended for Judges)
+
+**1. Clone the repository & configure keys** (Gemini, OpenRouter, Groq, or OpenAI + optional Future AGI keys):
 
 ```bash
-git clone https://github.com/Aryanxp1/veripr.git && cd veripr && python -m venv .venv && pip install -e ".[dev]"
-veripr config set --preset gemini VERIPR_API_KEY=<your_key> FI_API_KEY=<fi_key> FI_SECRET_KEY=<fi_secret>
-veripr review --repo . --mode auto   # or: python start.py / veripr serve --open
+git clone https://github.com/Aryanxp1/veripr.git
+cd veripr
+cp .env.example .env   # then add VERIPR_API_KEY (and optional FI_API_KEY / FI_SECRET_KEY)
+```
+
+*(Or configure via CLI after install: `veripr config set --preset gemini VERIPR_API_KEY=<key> FI_API_KEY=<fi_key> FI_SECRET_KEY=<fi_secret>`.)*
+
+**2. Launch VeriPR Studio (auto-wires `.venv`, installs missing deps, auto-opens browser):**
+
+| Platform | Command / Action |
+|---|---|
+| **Windows (Explorer)** | Double-click **`start.bat`** |
+| **Windows (CMD)** | `start.bat` |
+| **Windows (PowerShell)** | `.\start.bat` |
+| **macOS / Linux** | `./start.sh` |
+| **Any OS (Python 3.11+)** | `python start.py` |
+
+VeriPR automatically resolves `.venv` packages (no manual `PYTHONPATH` or venv activation required), falls back cleanly if `~/.veripr` isn't writable, reuses an already-running instance or picks a free port if `8787` is busy, and opens **`http://127.0.0.1:8787/studio`** once `/api/health` is ready.
+
+### Option 3 — CLI Workflow & TrajectDB Observatory
+
+```bash
+# Optional manual editable install with dev & TrajectDB SDK extras
+python -m venv .venv && pip install -e ".[dev,trajectdb]"
+
+# Verify LLM, Future AGI, Docker & TrajectDB health
+veripr doctor --probe
+
+# Run a grounded PR review on local changes or a GitHub PR
+veripr review --repo . --mode auto
+veripr review --pr owner/repo#123
+
+# Start TrajectDB (:4319) + Observatory UI (:4318) and run the counterfactual demo
+veripr trajectdb start
+veripr trajectdb demo
+
+# Start Studio directly from the CLI
+veripr serve --open
 ```
 
 ---
@@ -201,8 +243,9 @@ cd mobile && npm install && npm run typecheck && npm test && npx expo export --p
 ## Documentation
 
 - **2–3 min judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
-- **Future AGI trace study & full before/after progression:** [`docs/future-agi-trace-study.md`](docs/future-agi-trace-study.md)
 - **TrajectDB & Observatory guide:** [`docs/trajectdb.md`](docs/trajectdb.md)
+- **Hybrid Desktop, Cloud Control Plane & Mobile architecture:** [`docs/hybrid-architecture.md`](docs/hybrid-architecture.md)
+- **Future AGI trace study & full before/after progression:** [`docs/future-agi-trace-study.md`](docs/future-agi-trace-study.md)
 - **Full CLI, providers, Render deploy & screenshots:** [`docs/extras.md`](docs/extras.md)
 
 Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Aryan Vishwakarma.

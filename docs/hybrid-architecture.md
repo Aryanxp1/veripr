@@ -74,8 +74,9 @@ Backend Pydantic v2 models in [`veripr/control_plane_models.py`](../veripr/contr
 
 ### Web App (unchanged)
 ```bash
-veripr serve
-# or dev: cd frontend && npm run dev
+python start.py            # or double-click start.bat (Windows) / ./start.sh (macOS & Linux)
+# or direct CLI: veripr serve --open
+# or frontend dev: cd frontend && npm run dev
 ```
 
 ### Windows Desktop Sidecar & Tauri 2 Shell
@@ -95,7 +96,7 @@ npx expo export --platform android
 ```
 
 ### Release CI
-`.github/workflows/release-desktop-mobile.yml` builds the Windows MSVC Tauri 2 + PyInstaller NSIS installer on `windows-latest` and verifies the Android production bundle + Jest suite on `ubuntu-latest`.
+`.github/workflows/release-desktop-mobile.yml` builds the Windows MSVC Tauri 2 + PyInstaller NSIS installer on `windows-latest`, verifies the Android production bundle + Jest suite on `ubuntu-latest`, and on `v*` tags automatically packages and attaches `VeriPR_0.1.0_x64-setup.exe`, `veripr-desktop.exe`, `veripr-mobile-android-bundle.zip`, and `SHA256SUMS.txt` directly to the GitHub Release.
 
 ## 5. Honest Limitations
 - **Windows desktop code signing:** Local/CI installers are unsigned unless signing certificates (`TAURI_SIGNING_PRIVATE_KEY` / EV cert) are supplied.

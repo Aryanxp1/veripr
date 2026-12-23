@@ -7,9 +7,9 @@ A tight, verifiable walkthrough showing every security boundary, Future AGI trac
 ## Pre-flight (10 seconds before presenting)
 
 ```bash
-veripr doctor --probe     # Verifies Gemini LLM, Future AGI Turing / rate-limit fallback, & TrajectDB
+veripr doctor --probe     # Verifies Gemini LLM, Future AGI Turing / rate-limit fallback, Docker & TrajectDB
 veripr trajectdb start    # Starts local TrajectDB engine (:4319) + Observatory gateway (:4318)
-veripr serve              # Opens portal at http://127.0.0.1:8787
+python start.py           # Auto-opens http://127.0.0.1:8787/studio (or double-click start.bat on Windows / ./start.sh on macOS & Linux)
 ```
 
 ---
@@ -22,19 +22,21 @@ veripr serve              # Opens portal at http://127.0.0.1:8787
    - Every `/api/*` endpoint supports multi-user token / signed HttpOnly cookie auth (`VERIPR_API_KEYS`), user-scoped SQLite `owner_id` isolation, and sliding-window `429` rate limits.
    - Public deployments (`VERIPR_PUBLIC_DEPLOY=1` / Render) lock down automatically (`401` unauth, `/api/docs` disabled, host mutations & unverified patch overrides blocked with `403`).
 
-## 0:45–1:45 · Live Grounded Review, Explicit Check Labels & Fail-Closed Docker Apply
+## 0:45–1:45 · Live Grounded Review, Split Workbench & Fail-Closed Docker Apply
 
-1. Click **+ New Review** → **1-Click Vulnerable PR Demo**.
-2. Open a verified finding card:
-   - Click an `[[obs-xxxxxx]]` citation badge to jump directly to the immutable tool evidence.
-   - Point out the explicit per-finding check label badge: **`check: turing`** (emerald), **`check: local fallback`** (amber, with visible `fallback_reason` on HTTP `429`), or **`check: unverified`** (red, fail-closed).
+1. From the **Review Inbox**, click **New Review** (or expand the Quick Review Bar) → **1-Click Vulnerable PR Demo**.
+2. Walk through the redesigned session view:
+   - Point out the collapsible **PR Walkthrough** card (Merge Risk badge, Effort `N/5` dots, Resolution Progress Bar) and the **2-pane split file tree** (`M`/`A`/`D` indicators, inline diff, `F` Focus Mode, `J`/`K` stepping).
+   - Open a verified finding card, click an `[[obs-xxxxxx]]` citation badge to jump to the immutable tool evidence, and point out the explicit check label badge: **`check: turing`** (emerald), **`check: local fallback`** (amber, with visible `fallback_reason` on HTTP `429`), or **`check: unverified`** (red, fail-closed).
 3. Show the **fail-closed Apply Patch button**:
    - Disabled before approval **and** disabled until **Verify in Sandbox** succeeds inside a hardened **`--network=none` secret-free Docker container** (`sandbox_mode='docker'`, `ran=true`, `ok=true`, `verification_status='verified'`).
    - Click **Approve** → **Verify in Sandbox** (watch Docker strip `.git`/`.env`/keys and run tests offline) → **Apply Patch** unlocks (failed checks can **never** be overridden; unverified overrides require CLI/API audit reason ≥12 chars).
 
-## 1:45–2:45 · Future AGI Traces, Honest 24-PR Benchmark & TrajectDB
+## 1:45–2:45 · TrajectDB Observatory, Counterfactual Branching & Honest 24-PR Benchmark
 
-1. Switch to the **Evidence / Trace Waterfall** tab inside the run to show OpenTelemetry spans (`veripr.review`, `llm.agent_round`, `tool.*`, `eval.finding` with `fi.eval.*` attributes, token counts, and estimated USD cost).
+1. Open **`http://127.0.0.1:8787/observatory`** (or `:4318`):
+   - Select the latest run from the auto-loaded trace picker and toggle **Waterfall / Tree** to inspect OpenTelemetry spans (`veripr.run`, `llm.agent_round`, `tool.*`, `eval.finding`, `sandbox.verify.*`), **KV Prompt Cache** reuse, and one-click **`Replay from Step N`**.
+   - Run a live SQL/ATQL query (`SHOW TREE`, `ANALYZE CACHE`, or `DIFF TRAJECTORIES`) or trigger `veripr trajectdb demo` to watch real Copy-on-Write counterfactual branching (`default.md` vs `security_api.md` on `api/orders.py`).
 2. Open `http://127.0.0.1:8787/benchmark`:
-   - Scroll to **Real Public PR Benchmark (24 Full-Checkout PRs · 2× Repeated Runs)** — point out **`24/24` full-commit checkouts**, **`24/24` independently validated fix-PR diffs**, **`0` crash errors** (down from `2` before our Future AGI trace-driven fixes), **`7×` fewer false alarms per run** than the plain single-prompt baseline (`0.5` vs `3.5`), **honest `0%` strict recall caveat** (`marshmallow #1309` line-drift + `4.8×` token cost), and live cost comparison (`$0.0642` vs `$0.0126`).
-3. Optional 15-second bonus: show [`docs/future-agi-trace-study.md`](future-agi-trace-study.md) or run `veripr trajectdb demo` to watch live counterfactual rule branching (`default.md` vs `security_api.md`).
+   - Scroll to **Real Public PR Benchmark (24 Full-Checkout PRs · Equivalent Inputs)** — point out **`24/24` full-commit checkouts**, **`24/24` manually adjudicated ground truth**, **`0` crash errors**, **`25.0%` adjudicated recall (`6/24`) vs `50.0%` Plain Baseline (`12/24`)**, **`2×` fewer false alarms (`2` vs `4` adjudicated; `4` vs `10` auto-fix-diff; `0` FA on dev)**, **`3` real bugs caught that Baseline missed**, honest cost tradeoff (`$0.0416` vs `$0.0163`), and **`4/24` paired offline Docker `fail->pass` proofs** (`werkzeug #1540`, `click #3126`, `attrs #1401`, `sympy #30882`).
+3. Optional 15-second bonus: show [`docs/future-agi-trace-study.md`](future-agi-trace-study.md) for live `turing_flash` evals and trace-driven fixes.
