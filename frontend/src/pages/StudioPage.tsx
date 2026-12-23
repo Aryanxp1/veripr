@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import TrajectoryExplorer from '../components/TrajectoryExplorer';
 import SetupWizardModal from '../components/SetupWizardModal';
-import { apiFetch, isTauriDesktop } from '../lib/api';
+import { apiFetch, isTauriDesktop, pickLocalRepoFolder } from '../lib/api';
 import { loginWithToken, logoutSession } from '../lib/auth';
 import searchIcon from '../assets/icons/icon-search.svg';
 import '../styles/studio.css';
@@ -20,6 +20,7 @@ interface HealthInfo {
   auth_required?: boolean;
   authenticated?: boolean;
   user_id?: string | null;
+  sandbox_docker_available?: boolean;
   model: string;
   fallback_model?: string;
   trajectdb_reachable?: boolean;
@@ -121,7 +122,7 @@ interface FindingItem {
   eval_verdict: {
     faithfulness_score: number;
     groundedness_score: number;
-    contradiction_score: number;
+    contradiction_score?: number;
     citation_valid: boolean;
     engine: string;
     passed: boolean;
@@ -130,7 +131,7 @@ interface FindingItem {
     turing_used?: boolean;
     fallback_reason?: string;
     reasons: string[];
-    details?: Record<string, { score?: number; reason?: string } | unknown>;
+    details?: Record<string, unknown>;
   };
   status: string;
   human_decision: string;
@@ -156,9 +157,7 @@ interface ObservationItem {
 }
 
 interface SpanItem {
-  trace_id: string;
   span_id: string;
-  parent_span_id: string | null;
   name: string;
   duration_ms: number;
   status: string;
@@ -180,6 +179,7 @@ interface ReviewRun {
   created_at: string;
   model: string;
   eval_engine: string;
+  fact_check_status?: 'verified' | 'skipped' | 'unavailable';
   trace_id: string;
   parent_run_id?: string | null;
   branch_name?: string;
@@ -187,22 +187,18 @@ interface ReviewRun {
   branch_rule_override?: string | null;
   trajectdb_synced?: boolean;
   trajectdb_error?: string;
-  rules_matched: Record<string, string>;
-  diff_files: DiffFileItem[];
-  findings: FindingItem[];
-  observations: ObservationItem[];
-  spans: SpanItem[];
-  checkpoints?: Array<unknown>;
   summary_markdown: string;
   summary_citations_valid: boolean;
   warnings: string[];
   metrics: Record<string, number>;
+  findings: FindingItem[];
+  observations: ObservationItem[];
+  spans: SpanItem[];
+  checkpoints?: Array<Record<string, unknown>>;
+  diff_files: DiffFileItem[];
 }
 
 interface CompareResponse {
-  repo_id: string;
-  repo_name: string;
-  repo_path: string;
   before: { run_id: string; target_label: string; mode: string; created_at: string };
   after: { run_id: string; target_label: string; mode: string; created_at: string };
   warning: string;
@@ -217,10 +213,18 @@ interface PreviewResponse {
 }
 
 async function apiJson<T>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await apiFetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...opts });
+  const res = await apiFetch(url, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+  });
   const text = await res.text();
   let parsed: unknown = {};
-  try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { detail: text }; }
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    parsed = { detail: text };
+  }
   if (!res.ok) {
     throw new Error((parsed as { detail?: string })?.detail || `HTTP ${res.status}`);
   }
@@ -236,35 +240,61 @@ function fmtDate(iso?: string) {
 }
 
 function fmtDuration(ms?: number) {
-  const v = Number(ms || 0);
-  if (!v) return '-';
-  return v < 1000 ? `${Math.round(v)}ms` : `${(v / 1000).toFixed(2)}s`;
+  if (ms === undefined || ms === null || Number.isNaN(ms)) return '-';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function trunc(s: string, n = 14) {
-  return s.length > n ? s.slice(0, n) : s;
+function trunc(s: string, n: number) {
+  return s && s.length > n ? `${s.slice(0, n)}…` : s || '-';
+}
+
+function humanCheckLabel(ev: FindingItem['eval_verdict']): { text: string; tone: 'verified' | 'warn' | 'quarantined' } {
+  const raw = ev.check_label || (ev.turing_used ? 'turing' : ev.engine === 'turing' ? 'turing' : 'local fallback');
+  if (raw === 'turing') return { text: 'Turing Verified', tone: 'verified' };
+  if (raw === 'unverified') return { text: 'Unverified', tone: 'quarantined' };
+  return { text: 'Local Check', tone: 'warn' };
+}
+
+function isPatchEligible(f: FindingItem): boolean {
+  return (
+    f.status === 'verified' &&
+    f.human_decision === 'approved' &&
+    f.patch_valid === true &&
+    f.sandbox_verification?.sandbox_mode === 'docker' &&
+    f.sandbox_verification?.ran === true &&
+    f.sandbox_verification?.ok === true &&
+    f.sandbox_verification?.verification_status === 'verified'
+  );
 }
 
 const BackChevron = () => (
-  <svg width="16" height="16" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true">
+  <svg viewBox="0 0 1024 1024" width="14" height="14" fill="currentColor" aria-hidden="true">
     <path d="M724 218.3V141c0-6.7-7.7-10.4-12.9-6.3L260.3 486.8a31.86 31.86 0 0 0 0 50.3l450.8 352.1c5.3 4.1 12.9.4 12.9-6.3v-77.3c0-4.9-2.3-9.6-6.1-12.6l-360-281 360-281.1c3.8-3 6.1-7.7 6.1-12.6z" />
   </svg>
 );
+
+type SidebarSection = 'home' | 'repos' | 'rules' | 'trajectory';
 
 export default function StudioPage() {
   const { repoId, runId } = useParams<{ repoId?: string; runId?: string }>();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const composerInputRef = useRef<HTMLInputElement>(null);
 
   const isCompareRoute = Boolean(repoId && location.pathname.endsWith('/compare'));
 
+  const [section, setSection] = useState<SidebarSection>('home');
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [authTokenInput, setAuthTokenInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authErr, setAuthErr] = useState('');
-  const [launcherOpen, setLauncherOpen] = useState(false);
-  const [repoInput, setRepoInput] = useState('.');
+
+  // Guided Composer state
+  const [sourceTab, setSourceTab] = useState<'github' | 'local'>('github');
+  const [repoInput, setRepoInput] = useState('https://github.com/Aryanxp1/veripr');
+  const [localRepoInput, setLocalRepoInput] = useState('.');
   const [modeInput, setModeInput] = useState<'auto' | 'workspace' | 'staged' | 'range' | 'commit' | 'scan'>('auto');
   const [baseRef, setBaseRef] = useState('');
   const [headRef, setHeadRef] = useState('');
@@ -282,39 +312,42 @@ export default function StudioPage() {
   >({});
 
   const [repos, setRepos] = useState<RepoEntry[]>([]);
+  const [recentRuns, setRecentRuns] = useState<SessionSummary[]>([]);
   const [repoSearch, setRepoSearch] = useState('');
   const [currentRepo, setCurrentRepo] = useState<RepoEntry | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
 
   const [run, setRun] = useState<ReviewRun | null>(null);
-  const [gateFilter, setGateFilter] = useState<'all' | 'verified' | 'quarantined'>('all');
+  const [gateFilter, setGateFilter] = useState<'verified' | 'quarantined' | 'all'>('verified');
   const [sevFilter, setSevFilter] = useState('all');
   const [catFilter, setCatFilter] = useState('all');
-  const [hideMarked, setHideMarked] = useState(() => {
-    try { return localStorage.getItem('veripr-viewer-hide-marked') === '1'; } catch { return false; }
-  });
-  const [marks, setMarks] = useState<Record<string, string>>({});
   const [selectedObsId, setSelectedObsId] = useState('');
   const [compareData, setCompareData] = useState<CompareResponse | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [globalExplorerOpen, setGlobalExplorerOpen] = useState(false);
-  const [rulesDrawerOpen, setRulesDrawerOpen] = useState(false);
+  const [toastMsg, setToastMsg] = useState('');
   const [setupWizardOpen, setSetupWizardOpen] = useState(false);
   const [rulesData, setRulesData] = useState<RulesPayload | null>(null);
   const [feedbackItems, setFeedbackItems] = useState<FeedbackItem[]>([]);
   const [quickDemoBusy, setQuickDemoBusy] = useState(false);
 
   const tabParam = searchParams.get('tab');
-  const activeTab = tabParam === 'analysis' ? 'analysis' : tabParam === 'trajectory' ? 'trajectory' : 'review';
+  const sessionTab: 'findings' | 'files' | 'verification' | 'trajectory' =
+    tabParam === 'files'
+      ? 'files'
+      : tabParam === 'analysis' || tabParam === 'verification'
+        ? 'verification'
+        : tabParam === 'trajectory'
+          ? 'trajectory'
+          : 'findings';
 
   useEffect(() => {
     apiJson<HealthInfo>('/api/health')
       .then((h) => {
         setHealth(h);
         if (h.cloud_restricted) {
-          setRepoInput((prev) => (prev === '.' ? 'https://github.com/Aryanxp1/veripr' : prev));
+          setSourceTab('github');
         }
         if (isTauriDesktop() && !h.has_llm_key) {
           setSetupWizardOpen(true);
@@ -324,7 +357,7 @@ export default function StudioPage() {
   }, []);
 
   useEffect(() => {
-    if (!rulesDrawerOpen) return;
+    if (section !== 'rules') return;
     const qs = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : '';
     Promise.all([
       apiJson<RulesPayload>(`/api/rules${qs}`).catch(() => null),
@@ -333,37 +366,7 @@ export default function StudioPage() {
       if (rData) setRulesData(rData);
       setFeedbackItems(fData.items || []);
     });
-  }, [rulesDrawerOpen, repoId]);
-
-  async function handleRunQuickDemo() {
-    setQuickDemoBusy(true);
-    setErrorMsg('');
-    try {
-      const res = await apiJson<{
-        base_run?: { run_id?: string };
-        branch_run?: { run_id?: string };
-        diff?: { branch?: { run_id?: string } };
-      }>('/api/trajectories/counterfactual-demo', {
-        method: 'POST',
-        body: JSON.stringify({ rule_preset: 'security_api.md' }),
-      });
-      const targetRunId = res.branch_run?.run_id || res.diff?.branch?.run_id || res.base_run?.run_id;
-      const repoList = await apiJson<RepoEntry[]>('/api/repos');
-      setRepos(repoList);
-      if (targetRunId) {
-        const match = repoList.find((r) => r.latest_run_id === targetRunId) || repoList[0];
-        if (match) {
-          navigate(`/studio/r/${encodeURIComponent(match.repo_id)}/${encodeURIComponent(targetRunId)}?tab=trajectory`);
-          return;
-        }
-      }
-      await loadRouteData();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Counterfactual demo failed');
-    } finally {
-      setQuickDemoBusy(false);
-    }
-  }
+  }, [section, repoId]);
 
   const loadRouteData = useCallback(async () => {
     setLoading(true);
@@ -387,25 +390,20 @@ export default function StudioPage() {
         setCurrentRepo(sessRes.repo);
         setSessions(sessRes.sessions);
         setRun(runRes);
-        setRepoInput(runRes.repo_path);
         const hasVerified = runRes.findings.some((f) => f.status === 'verified');
         setGateFilter(hasVerified || runRes.findings.length === 0 ? 'verified' : 'all');
         setSelectedObsId(searchParams.get('evidence') || runRes.observations[0]?.obs_id || '');
-        try {
-          const raw = localStorage.getItem(`veripr-viewer-marks:${runRes.run_id}`);
-          setMarks(raw ? JSON.parse(raw) : {});
-        } catch {
-          setMarks({});
-        }
       } else if (repoId) {
         const sessRes = await apiJson<{ repo: RepoEntry; sessions: SessionSummary[] }>(`/api/repos/${encodeURIComponent(repoId)}/sessions`);
         setCurrentRepo(sessRes.repo);
         setSessions(sessRes.sessions);
-        setRepoInput(sessRes.repo.repo_path);
       } else {
-        const list = await apiJson<RepoEntry[]>('/api/repos');
+        const [list, runsList] = await Promise.all([
+          apiJson<RepoEntry[]>('/api/repos'),
+          apiJson<SessionSummary[]>('/api/runs').catch(() => [] as SessionSummary[]),
+        ]);
         setRepos(list);
-        if (list.length === 0) setLauncherOpen(true);
+        setRecentRuns(runsList.slice(0, 8));
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load Studio data');
@@ -418,9 +416,29 @@ export default function StudioPage() {
     loadRouteData();
   }, [loadRouteData]);
 
+  function notify(msg: string) {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((curr) => (curr === msg ? '' : curr));
+    }, 4000);
+  }
+
   function buildReviewBody() {
+    if (sourceTab === 'github') {
+      const target = repoInput.trim();
+      const isPrUrl = /\/pull\/\d+/i.test(target) || /^[^/\s]+\/[^/\s#]+#\d+$/.test(target);
+      return {
+        repo_path: target || 'https://github.com/Aryanxp1/veripr',
+        mode: isPrUrl ? 'auto' : modeInput === 'workspace' || modeInput === 'staged' ? 'scan' : modeInput,
+        base_ref: baseRef.trim() || null,
+        head_ref: headRef.trim() || null,
+        commit: commitRef.trim() || null,
+        pr_ref: isPrUrl ? target : prRef.trim() || null,
+        model: modelInput.trim() || null,
+      };
+    }
     return {
-      repo_path: repoInput.trim() || '.',
+      repo_path: localRepoInput.trim() || '.',
       mode: modeInput,
       base_ref: baseRef.trim() || null,
       head_ref: headRef.trim() || null,
@@ -430,30 +448,66 @@ export default function StudioPage() {
     };
   }
 
+  async function handleBrowseLocalRepo() {
+    const picked = await pickLocalRepoFolder();
+    if (picked) setLocalRepoInput(picked);
+  }
+
+  async function handleRunQuickDemo() {
+    setQuickDemoBusy(true);
+    setErrorMsg('');
+    setLauncherErr('');
+    try {
+      const res = await apiJson<{
+        base_run?: { run_id?: string };
+        branch_run?: { run_id?: string };
+        diff?: { branch?: { run_id?: string } };
+      }>('/api/trajectories/counterfactual-demo', {
+        method: 'POST',
+        body: JSON.stringify({ rule_preset: 'security_api.md' }),
+      });
+      const targetRunId = res.branch_run?.run_id || res.diff?.branch?.run_id || res.base_run?.run_id;
+      const repoList = await apiJson<RepoEntry[]>('/api/repos');
+      setRepos(repoList);
+      if (targetRunId) {
+        const match = repoList.find((r) => r.latest_run_id === targetRunId) || repoList[0];
+        if (match) {
+          navigate(`/studio/r/${encodeURIComponent(match.repo_id)}/${encodeURIComponent(targetRunId)}`);
+          return;
+        }
+      }
+      await loadRouteData();
+    } catch (err) {
+      setLauncherErr(err instanceof Error ? err.message : 'Demo run failed');
+    } finally {
+      setQuickDemoBusy(false);
+    }
+  }
+
   async function handleDryRun() {
     setLauncherErr('');
     setPreviewData(null);
-    setLauncherStatus('Inspecting target files (no LLM calls)…');
+    setLauncherStatus('Checking which files will be reviewed…');
     try {
       const data = await apiJson<PreviewResponse>('/api/review/preview', {
         method: 'POST',
         body: JSON.stringify(buildReviewBody()),
       });
       setPreviewData(data);
-      setLauncherStatus(`Preview: ${data.files_count} file(s) in ${data.target_label}.`);
+      setLauncherStatus(`Ready: ${data.files_count} file(s) found (${data.target_label}).`);
     } catch (err) {
-      setLauncherErr(err instanceof Error ? err.message : 'Preview failed');
+      setLauncherErr(err instanceof Error ? err.message : 'File preview failed');
       setLauncherStatus('');
     }
   }
 
   function formatStreamStep(ev: Record<string, unknown>): string {
     const stage = String(ev.stage || '');
-    if (stage === 'rules') return `rules.match -> ${ev.files ?? 0} file(s), ${ev.rules ?? 0} rule set(s)`;
-    if (stage === 'round') return `llm.agent_round #${ev.round}${ev.grace ? ' (final grace)' : ''}`;
-    if (stage === 'tool') return `tool.${ev.name}(${ev.target || ''})`;
-    if (stage === 'eval') return `eval ${ev.finding_id}: ${ev.status} (faith=${Number(ev.faithfulness || 0).toFixed(2)}, ${ev.engine})`;
-    if (stage === 'fact_check') return `fact_check -> checked ${ev.checked}, dropped ${ev.dropped}`;
+    if (stage === 'rules') return `Matched ${ev.rules ?? 0} rule set(s) across ${ev.files ?? 0} file(s)`;
+    if (stage === 'round') return `AI review pass #${ev.round}${ev.grace ? ' (wrapping up)' : ''}`;
+    if (stage === 'tool') return `Read ${ev.target || ev.name}`;
+    if (stage === 'eval') return `Checked finding ${ev.finding_id}: ${ev.status} (${ev.engine})`;
+    if (stage === 'fact_check') return `Double-checked ${ev.checked} finding(s), filtered ${ev.dropped} false alarm(s)`;
     return JSON.stringify(ev);
   }
 
@@ -462,7 +516,7 @@ export default function StudioPage() {
     setLauncherErr('');
     setPreviewData(null);
     setStreamLogs([]);
-    setLauncherStatus('Connecting to VeriPR verification stream…');
+    setLauncherStatus('Starting grounded review…');
     try {
       const res = await apiFetch('/api/review/stream', {
         method: 'POST',
@@ -472,7 +526,9 @@ export default function StudioPage() {
       if (!res.ok || !res.body) {
         const text = await res.text();
         let detail = `HTTP ${res.status}`;
-        try { detail = JSON.parse(text).detail || detail; } catch {}
+        try {
+          detail = JSON.parse(text).detail || detail;
+        } catch {}
         throw new Error(detail);
       }
 
@@ -508,9 +564,7 @@ export default function StudioPage() {
         }
       }
 
-      if (!created) throw new Error('Review stream ended without result payload.');
-      setLauncherStatus(`Done: ${created.metrics.verified_count ?? 0} verified findings.`);
-      setLauncherOpen(false);
+      if (!created) throw new Error('Review stream ended unexpectedly.');
       const repoList = await apiJson<RepoEntry[]>('/api/repos');
       const found = repoList.find((r) => r.latest_run_id === created.run_id) || repoList[0];
       if (found) {
@@ -526,46 +580,25 @@ export default function StudioPage() {
     }
   }
 
-  function updateMark(findingId: string, state: string) {
-    if (!run) return;
-    const next = { ...marks };
-    if (state) next[findingId] = state;
-    else delete next[findingId];
-    setMarks(next);
-    try {
-      if (Object.keys(next).length === 0) localStorage.removeItem(`veripr-viewer-marks:${run.run_id}`);
-      else localStorage.setItem(`veripr-viewer-marks:${run.run_id}`, JSON.stringify(next));
-    } catch {}
-  }
-
   async function handleHitlDecision(findingId: string, decision: 'approved' | 'rejected') {
     if (!run) return;
     setErrorMsg('');
-    const reason = decision === 'rejected'
-      ? (window.prompt('Optional note saved to repo memory:') ?? 'Dismissed by reviewer')
-      : 'Approved by reviewer';
+    const reason =
+      decision === 'rejected'
+        ? (window.prompt('Optional note (saved to repo memory so future reviews learn from this):') ?? 'Dismissed by reviewer')
+        : 'Approved by reviewer';
     try {
-      const updated = await apiJson<ReviewRun>(`/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/decision`, {
-        method: 'POST',
-        body: JSON.stringify({ decision, reason }),
-      });
+      const updated = await apiJson<ReviewRun>(
+        `/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/decision`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ decision, reason }),
+        },
+      );
       setRun(updated);
+      notify(decision === 'approved' ? 'Finding approved.' : 'Finding dismissed and saved to memory.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save reviewer decision');
-    }
-  }
-
-  async function handleApplyPatch(findingId: string) {
-    if (!run) return;
-    setErrorMsg('');
-    try {
-      const res = await apiJson<{ ok: boolean; message: string; run: ReviewRun }>(`/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/apply`, {
-        method: 'POST',
-      });
-      window.alert(res.message || 'Patch applied.');
-      setRun(res.run);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Patch apply failed');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save decision');
     }
   }
 
@@ -579,10 +612,26 @@ export default function StudioPage() {
         { method: 'POST' },
       );
       setRun(res.run);
+      notify(res.ok ? 'Docker sandbox test passed.' : `Sandbox status: ${res.result.verification_status}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Sandbox verification failed');
     } finally {
       setSandboxBusyId('');
+    }
+  }
+
+  async function handleApplyPatch(findingId: string) {
+    if (!run) return;
+    setErrorMsg('');
+    try {
+      const res = await apiJson<{ ok: boolean; message: string; run: ReviewRun }>(
+        `/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/apply`,
+        { method: 'POST' },
+      );
+      setRun(res.run);
+      notify(res.message || 'Patch applied.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Patch apply failed');
     }
   }
 
@@ -609,16 +658,16 @@ export default function StudioPage() {
   async function handlePostGithub() {
     if (!run) return;
     const inferred = run.target_label.startsWith('PR ') ? run.target_label.replace(/^PR /, '') : prRef.trim();
-    const target = window.prompt('Enter GitHub PR (owner/repo#123 or URL):', inferred);
+    const target = window.prompt('GitHub PR to post approved findings to (owner/repo#123 or URL):', inferred);
     if (!target) return;
     try {
-      const res = await apiJson<{ ok: boolean; message: string }>(`/api/runs/${encodeURIComponent(run.run_id)}/post-github`, {
-        method: 'POST',
-        body: JSON.stringify({ pr_ref: target.trim() }),
-      });
-      window.alert(res.message || 'Posted approved findings to GitHub PR.');
+      const res = await apiJson<{ ok: boolean; message: string }>(
+        `/api/runs/${encodeURIComponent(run.run_id)}/post-github`,
+        { method: 'POST', body: JSON.stringify({ pr_ref: target.trim() }) },
+      );
+      notify(res.message || 'Posted approved findings to GitHub PR.');
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : 'GitHub post failed');
+      setErrorMsg(err instanceof Error ? err.message : 'GitHub post failed');
     }
   }
 
@@ -628,12 +677,24 @@ export default function StudioPage() {
       const repoList = await apiJson<RepoEntry[]>('/api/repos');
       const matched = repoList.find((r) => r.repo_path === targetRun.repo_path) || repoList[0];
       if (matched) {
-        setGlobalExplorerOpen(false);
-        navigate(`/studio/r/${encodeURIComponent(matched.repo_id)}/${encodeURIComponent(targetRunId)}?tab=trajectory`);
+        navigate(`/studio/r/${encodeURIComponent(matched.repo_id)}/${encodeURIComponent(targetRunId)}`);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not open run');
     }
+  }
+
+  function jumpToEvidence(obsId: string) {
+    setSelectedObsId(obsId);
+    setSearchParams({ tab: 'verification', evidence: obsId });
+  }
+
+  function goToNewReview() {
+    setSection('home');
+    if (repoId) {
+      navigate('/studio');
+    }
+    setTimeout(() => composerInputRef.current?.focus(), 60);
   }
 
   const filteredRepos = useMemo(() => {
@@ -645,14 +706,13 @@ export default function StudioPage() {
   const findingsFiltered = useMemo(() => {
     if (!run) return [];
     return run.findings.filter((f) => {
-      if (hideMarked && marks[f.id]) return false;
       if (gateFilter === 'verified' && f.status !== 'verified') return false;
       if (gateFilter === 'quarantined' && f.status === 'verified') return false;
       if (sevFilter !== 'all' && f.severity !== sevFilter) return false;
       if (catFilter !== 'all' && f.category !== catFilter) return false;
       return true;
     });
-  }, [run, hideMarked, marks, gateFilter, sevFilter, catFilter]);
+  }, [run, gateFilter, sevFilter, catFilter]);
 
   const groupedByFile = useMemo(() => {
     const map = new Map<string, FindingItem[]>();
@@ -663,1021 +723,1145 @@ export default function StudioPage() {
     return Array.from(map.entries());
   }, [findingsFiltered]);
 
-  const obsMap = useMemo(() => new Map((run?.observations || []).map((o) => [o.obs_id, o])), [run]);
-  const selectedObs = obsMap.get(selectedObsId) || run?.observations[0] || null;
+  const selectedObs = useMemo(() => {
+    if (!run) return null;
+    return run.observations.find((o) => o.obs_id === selectedObsId) || run.observations[0] || null;
+  }, [run, selectedObsId]);
 
-  function renderFindingCard(f: FindingItem, interactiveHitl: boolean) {
-    const a = f.anchor || {};
-    const ev = f.eval_verdict || {};
-    const startLine = a.start_line > 0 ? a.start_line : 1;
-    const isVerified = f.status === 'verified';
-    const checkLabel = ev.check_label || (ev.turing_used ? 'turing' : ev.verification_status === 'unavailable' ? 'unverified' : 'local fallback');
-    const checkBadgeStyle: React.CSSProperties =
-      checkLabel === 'turing'
-        ? { background: 'rgba(43, 222, 94, 0.14)', border: '1px solid rgba(43, 222, 94, 0.45)', color: '#86efac' }
-        : checkLabel === 'local fallback'
-          ? { background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(245, 158, 11, 0.45)', color: '#fcd34d' }
-          : { background: 'rgba(248, 81, 73, 0.14)', border: '1px solid rgba(248, 81, 73, 0.45)', color: '#fca5a5' };
-    return (
-      <article key={f.id} className="ocr-comment-card">
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-          <span className={`ocr-badge ${isVerified ? 'verified' : 'quarantined'}`}>{f.status}</span>
-          <span className="ocr-badge" style={checkBadgeStyle}>check: {checkLabel}</span>
-          <span className="ocr-badge">{f.severity}</span>
-          <span className="ocr-badge">{f.category}</span>
-          <span className="ocr-mono">
-            {a.anchored ? `L${a.start_line}${a.end_line > a.start_line ? `–${a.end_line}` : ''} · ${a.anchor_side}` : `${f.path} (unanchored)`}
-          </span>
-          <span className="ocr-badge">rule: {f.rule_matched}</span>
-          <span className="ocr-badge">faithfulness {Number(ev.faithfulness_score || 0).toFixed(2)}</span>
-          {f.patch_valid !== null && <span className="ocr-badge">{f.patch_valid ? 'patch OK' : 'patch invalid'}</span>}
-          {isVerified && <span className="ocr-badge warn">HITL: {f.human_decision}</span>}
-          {marks[f.id] && <span className="ocr-badge verified">{marks[f.id]}</span>}
-        </div>
-
-        <div style={{ fontSize: 14.5, fontWeight: 600, color: '#f0f6fc', marginBottom: 6, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <span>{f.title}</span>
-          {(f.citations || []).map((c) => (
-            obsMap.has(c) && run ? (
-              <button key={c} type="button" className="ocr-cite-btn" onClick={() => { setSelectedObsId(c); setSearchParams({ tab: 'analysis', evidence: c }); }}>
-                [[{c}]]
-              </button>
+  function renderUnifiedDiff(f: FindingItem) {
+    const startLine = f.anchor?.start_line || 1;
+    const lcsRows = lineDiffMap[f.id];
+    if (lcsRows) {
+      return (
+        <div className="vp-diff-block">
+          <div className="vp-diff-head">
+            <span>Suggested change (line diff)</span>
+            <button type="button" className="ocr-btn" style={{ height: 24, fontSize: 11 }} onClick={() => handleToggleLineDiff(f.id)}>
+              Show side-by-side
+            </button>
+          </div>
+          <div className="vp-diff-lines">
+            {lcsRows.length === 0 ? (
+              <div className="vp-diff-line ctx">  (no textual line delta)</div>
             ) : (
-              <span key={c} className="ocr-mono">[[{c}]]</span>
-            )
+              lcsRows.map((row, idx) => {
+                const kind = row.type || row.kind || 'context';
+                const isDel = kind === 'deleted' || kind === 'del';
+                const isAdd = kind === 'added' || kind === 'add';
+                return (
+                  <div key={idx} className={`vp-diff-line ${isDel ? 'del' : isAdd ? 'add' : 'ctx'}`}>
+                    <span className="vp-diff-num">{startLine + idx}</span>
+                    <span>{isDel ? '- ' : isAdd ? '+ ' : '  '}{row.content ?? row.text ?? ''}</span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (!f.existing_code && !f.suggestion_code) return null;
+    const oldLines = f.existing_code ? f.existing_code.split('\n') : [];
+    const newLines = f.suggestion_code ? f.suggestion_code.split('\n') : [];
+
+    return (
+      <div className="vp-diff-block">
+        <div className="vp-diff-head">
+          <span>{f.suggestion_code ? 'Suggested fix' : 'Flagged code'}</span>
+          {f.patch_diff && (
+            <button type="button" className="ocr-btn" style={{ height: 24, fontSize: 11 }} onClick={() => handleToggleLineDiff(f.id)}>
+              LCS diff
+            </button>
+          )}
+        </div>
+        <div className="vp-diff-lines">
+          {oldLines.map((ln, idx) => (
+            <div key={`o-${idx}`} className="vp-diff-line del">
+              <span className="vp-diff-num">{startLine + idx}</span>
+              <span>- {ln}</span>
+            </div>
+          ))}
+          {newLines.map((ln, idx) => (
+            <div key={`n-${idx}`} className="vp-diff-line add">
+              <span className="vp-diff-num">{startLine + idx}</span>
+              <span>+ {ln}</span>
+            </div>
           ))}
         </div>
+      </div>
+    );
+  }
 
-        <p style={{ fontSize: 13.5, lineHeight: '22px', color: '#c9d1d9', whiteSpace: 'pre-wrap' }}>{f.content}</p>
+  function renderFindingCard(f: FindingItem, interactiveHitl: boolean) {
+    const isVerified = f.status === 'verified';
+    const check = humanCheckLabel(f.eval_verdict);
+    const startLine = f.anchor?.start_line || 0;
+    const endLine = f.anchor?.end_line || startLine;
+    const loc = startLine ? `${f.anchor?.resolved_path || f.path}:${startLine}${endLine > startLine ? `-${endLine}` : ''}` : f.path;
+    const canApply = isPatchEligible(f);
+    const sb = f.sandbox_verification;
+    const sbStatus = sb?.verification_status || (sb?.ok ? 'verified' : 'unverified');
 
-        {ev.details && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-            <span className="ocr-mono">
-              eval: {ev.engine}{ev.verification_status ? ` (${ev.verification_status})` : ''}
-            </span>
-            {ev.fallback_reason && (
-              <span className="ocr-mono" style={{ color: '#fcd34d' }}>
-                note: {ev.fallback_reason}
-              </span>
-            )}
-            {(ev.details as Record<string, { score?: number }>).fi_groundedness?.score !== undefined && (
-              <span className="ocr-mono">
-                grounded={Number((ev.details as Record<string, { score?: number }>).fi_groundedness.score).toFixed(2)}
-              </span>
-            )}
-            {(ev.details as Record<string, { score?: number }>).fi_turing_consistent?.score !== undefined && (
-              <span className="ocr-mono">
-                turing_consistent={Number((ev.details as Record<string, { score?: number }>).fi_turing_consistent.score).toFixed(2)}
-              </span>
-            )}
-            {(ev.details as Record<string, { score?: number }>).fi_contradiction?.score !== undefined && (
-              <span className="ocr-mono">
-                contradiction_ok={Number((ev.details as Record<string, { score?: number }>).fi_contradiction.score).toFixed(2)}
-              </span>
-            )}
-          </div>
-        )}
+    const lockHint = f.human_decision === 'applied'
+      ? 'Fix applied'
+      : f.human_decision !== 'approved'
+        ? 'Approve finding first'
+        : sbStatus !== 'verified'
+          ? 'Pass Docker check first'
+          : 'Ready to apply';
 
-        {!isVerified && f.filter_reason && (
-          <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 6, background: 'rgba(248, 81, 73, 0.14)', color: '#fca5a5', fontSize: 12.5 }}>
-            <strong>Blocked ({f.status}):</strong> {f.filter_reason}
-          </div>
-        )}
-
-        {f.sandbox_verification && (f.sandbox_verification.ran || f.sandbox_verification.verification_status === 'unavailable' || f.sandbox_verification.verification_status === 'unverified') && (() => {
-          const sb = f.sandbox_verification;
-          const st = sb.verification_status || (sb.ok ? 'verified' : 'failed');
-          const bg = st === 'verified'
-            ? 'rgba(43, 222, 94, 0.1)'
-            : st === 'partially_verified'
-              ? 'rgba(245, 158, 11, 0.12)'
-              : (st === 'unavailable' || st === 'unverified')
-                ? 'rgba(148, 163, 184, 0.12)'
-                : 'rgba(248, 81, 73, 0.14)';
-          const bd = st === 'verified'
-            ? 'rgba(43, 222, 94, 0.35)'
-            : st === 'partially_verified'
-              ? 'rgba(245, 158, 11, 0.4)'
-              : (st === 'unavailable' || st === 'unverified')
-                ? 'rgba(148, 163, 184, 0.35)'
-                : 'rgba(248, 81, 73, 0.4)';
-          const fg = st === 'verified'
-            ? '#86efac'
-            : st === 'partially_verified'
-              ? '#fcd34d'
-              : (st === 'unavailable' || st === 'unverified')
-                ? '#cbd5e1'
-                : '#fca5a5';
-          const heading = st === 'verified'
-            ? 'Sandbox Verified (Docker · No Net · No Secrets):'
-            : st === 'partially_verified'
-              ? 'Sandbox Partially Verified:'
-              : st === 'unverified'
-                ? (sb.sandbox_mode === 'disabled_public' ? 'Sandbox Unverified (Disabled on Public Deploy):' : 'Sandbox Unverified (Docker Unavailable):')
-                : st === 'unavailable'
-                  ? 'Sandbox Unavailable:'
-                  : 'Sandbox Failed:';
-          return (
-            <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 6, background: bg, border: `1px solid ${bd}`, color: fg, fontSize: 12.5 }}>
-              <strong>{heading}</strong> {sb.summary} {sb.duration_ms ? `(${fmtDuration(sb.duration_ms)})` : ''}
-              {sb.checks_run && sb.checks_run.length > 0 && (
-                <div style={{ marginTop: 4, fontSize: 11.5 }}>Checks run: <code>{sb.checks_run.join(', ')}</code></div>
-              )}
-              {sb.checks_skipped && sb.checks_skipped.length > 0 && (
-                <div style={{ marginTop: 2, fontSize: 11.5, opacity: 0.9 }}>Checks skipped: <code>{sb.checks_skipped.join(', ')}</code></div>
-              )}
-              {f.sandbox_verification && f.patch_override_audit?.used && (
-                <div style={{ marginTop: 6, fontSize: 11.5, color: '#fcd34d' }}>
-                  Applied via audited override by <code>{f.patch_override_audit.actor}</code>: {f.patch_override_audit.reason}
-                </div>
-              )}
-              {sb.output && (
-                <pre style={{ marginTop: 6, marginBottom: 0, padding: 8, borderRadius: 4, background: '#000', color: '#c9d1d9', fontSize: 11.5, overflowX: 'auto' }}>
-                  {sb.output}
-                </pre>
+    return (
+      <article
+        key={f.id}
+        className={`vp-finding sev-${f.severity} ${isVerified ? '' : 'is-quarantined'}`}
+      >
+        <div className="vp-finding-head">
+          <div style={{ minWidth: 0, flex: '1 1 300px' }}>
+            <h4 className="vp-finding-title">{f.title}</h4>
+            <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <span className="vp-finding-loc">{loc}</span>
+              <span className="ocr-badge">{f.severity}</span>
+              <span className="ocr-badge">{f.category}</span>
+              {f.human_decision !== 'pending' && (
+                <span className={`ocr-badge ${f.human_decision === 'rejected' ? 'quarantined' : 'verified'}`}>
+                  {f.human_decision}
+                </span>
               )}
             </div>
-          );
-        })()}
+          </div>
+          <div className="vp-finding-badges">
+            <span className={`ocr-badge ${check.tone}`}>{check.text}</span>
+            {!isVerified && <span className="ocr-badge quarantined">Filtered out</span>}
+          </div>
+        </div>
 
-        {lineDiffMap[f.id] && (
-          <div className="ocr-code-panel" style={{ marginTop: 10 }}>
-            <div className="ocr-code-panel-label">LCS Line-Level Diff</div>
-            <pre style={{ margin: 0, padding: 10, background: '#000', fontSize: 12, overflowX: 'auto' }}>
-              {lineDiffMap[f.id].length === 0 ? (
-                <div style={{ color: '#8b949e', padding: '1px 4px' }}>(no textual line delta)</div>
-              ) : (
-                lineDiffMap[f.id].map((row, idx) => {
-                  const rawType = row.type || row.kind || 'context';
-                  const isDel = rawType === 'deleted' || rawType === 'del';
-                  const isAdd = rawType === 'added' || rawType === 'add';
-                  const text = row.content ?? row.text ?? '';
-                  return (
-                    <div
-                      key={idx}
-                      style={{
-                        color: isDel ? '#fca5a5' : isAdd ? '#86efac' : '#8b949e',
-                        background: isDel ? 'rgba(248,81,73,0.12)' : isAdd ? 'rgba(43,222,94,0.12)' : 'transparent',
-                        padding: '1px 4px',
-                      }}
-                    >
-                      {isDel ? '- ' : isAdd ? '+ ' : '  '}{text}
-                    </div>
-                  );
-                })
-              )}
-            </pre>
+        <p className="vp-finding-body">{f.content}</p>
+
+        {!isVerified && f.filter_reason && (
+          <div className="vp-alert err" style={{ marginBottom: 10 }}>
+            <strong>Why VeriPR filtered this out ({f.status}):</strong> {f.filter_reason}
           </div>
         )}
 
-        {(f.existing_code || f.suggestion_code) && (
-          <div className="ocr-code-diff">
-            {f.existing_code && (
-              <div className="ocr-code-panel existing">
-                <div className="ocr-code-panel-label">Existing Code</div>
-                <pre>
-                  {f.existing_code.split('\n').map((line, idx) => (
-                    <div key={idx} className="ocr-code-line">
-                      <span className="ocr-line-no">{startLine + idx}</span>
-                      <span>{line}</span>
-                    </div>
-                  ))}
-                </pre>
-              </div>
-            )}
-            {f.suggestion_code && (
-              <div className="ocr-code-panel suggestion">
-                <div className="ocr-code-panel-label">Suggested Change</div>
-                <pre><code>{f.suggestion_code}</code></pre>
-              </div>
-            )}
+        {renderUnifiedDiff(f)}
+
+        {sb && (sb.ran || sb.verification_status === 'unavailable' || sb.verification_status === 'unverified') && (
+          <div className={`vp-alert ${sbStatus === 'verified' ? 'ok' : sbStatus === 'partially_verified' ? 'warn' : sbStatus === 'failed' ? 'err' : ''}`} style={{ marginTop: 10, marginBottom: 6 }}>
+            <strong>
+              {sbStatus === 'verified'
+                ? 'Docker sandbox passed'
+                : sbStatus === 'partially_verified'
+                  ? 'Partially verified in Docker'
+                  : sbStatus === 'failed'
+                    ? 'Docker sandbox failed'
+                    : sb.sandbox_mode === 'disabled_public'
+                      ? 'Sandbox disabled on public deploy'
+                      : 'Docker unavailable (unverified)'}
+            </strong>
+            {' — '}{sb.summary} {sb.duration_ms ? `(${fmtDuration(sb.duration_ms)})` : ''}
           </div>
         )}
 
-        {f.patch_diff && (
-          <details style={{ marginTop: 10 }}>
-            <summary style={{ fontSize: 12, color: '#3fb950', cursor: 'pointer' }}>
-              Unified Patch ({f.patch_valid ? 'git apply --check OK' : 'preview'})
-            </summary>
-            <pre style={{ marginTop: 6, padding: 10, borderRadius: 6, background: '#000', border: '1px solid #21262d', fontSize: 12, overflowX: 'auto' }}>
-              {f.patch_diff}
-            </pre>
-          </details>
-        )}
+        <details className="vp-proof-accordion">
+          <summary>
+            <span>Proof &amp; Verification Details</span>
+            <span style={{ fontSize: 11.5, color: '#6e7681' }}>
+              Faithfulness {Number(f.eval_verdict?.faithfulness_score ?? 0).toFixed(2)} · Groundedness {Number(f.eval_verdict?.groundedness_score ?? 0).toFixed(2)} · Rule: {f.rule_matched}
+            </span>
+          </summary>
+          <div className="vp-proof-body">
+            <div>
+              <strong>Verification engine:</strong> <code>{f.eval_verdict?.engine || 'local'}</code>
+              {f.eval_verdict?.fallback_reason ? ` — ${f.eval_verdict.fallback_reason}` : ''}
+            </div>
+            <div>
+              <strong>Quote anchor:</strong>{' '}
+              {f.anchor?.anchored
+                ? `Verbatim match at ${f.anchor.resolved_path}:${f.anchor.start_line}-${f.anchor.end_line} (${f.anchor.anchor_side})`
+                : f.anchor?.reason || 'Not anchored'}
+            </div>
+            {f.citations && f.citations.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                <strong>Evidence:</strong>
+                {f.citations.map((cid) => (
+                  <button key={cid} type="button" className="ocr-cite-btn" onClick={() => jumpToEvidence(cid)}>
+                    [[{cid}]]
+                  </button>
+                ))}
+              </div>
+            )}
+            {f.eval_verdict?.reasons && f.eval_verdict.reasons.length > 0 && (
+              <div><strong>Gate checks:</strong> {f.eval_verdict.reasons.join(' · ')}</div>
+            )}
+            {f.patch_override_audit?.used && (
+              <div style={{ color: '#fcd34d' }}>
+                <strong>Audited override:</strong> {f.patch_override_audit.actor} — {f.patch_override_audit.reason}
+              </div>
+            )}
+            {sb?.output && (
+              <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: '#07090b', fontSize: 11.5, overflowX: 'auto', color: '#c9d1d9' }}>
+                {sb.output}
+              </pre>
+            )}
+            {f.patch_diff && (
+              <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: '#07090b', fontSize: 11.5, overflowX: 'auto', color: '#c9d1d9' }}>
+                {f.patch_diff}
+              </pre>
+            )}
+          </div>
+        </details>
 
-        {interactiveHitl && (
-          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {isVerified && (
+        {interactiveHitl && isVerified && (
+          <div className="vp-action-bar">
+            <div className="vp-action-steps">
+              <span className="vp-step-tag">1.</span>
+              <button
+                type="button"
+                className={`ocr-btn ${f.human_decision === 'approved' ? 'ocr-btn-primary' : ''}`}
+                onClick={() => handleHitlDecision(f.id, 'approved')}
+              >
+                {f.human_decision === 'approved' ? 'Approved' : 'Approve'}
+              </button>
+              <button
+                type="button"
+                className="ocr-btn ocr-btn-danger"
+                onClick={() => handleHitlDecision(f.id, 'rejected')}
+              >
+                Dismiss
+              </button>
+
+              {f.patch_diff && (
                 <>
-                  <button type="button" className="ocr-btn" onClick={() => handleHitlDecision(f.id, 'approved')}>Approve</button>
-                  <button type="button" className="ocr-btn ocr-btn-danger" onClick={() => handleHitlDecision(f.id, 'rejected')}>Reject (Memory)</button>
-                  {f.patch_diff && (
-                    <>
-                      <button
-                        type="button"
-                        className="ocr-btn"
-                        disabled={sandboxBusyId === f.id}
-                        onClick={() => handleVerifySandbox(f.id)}
-                      >
-                        {sandboxBusyId === f.id ? 'Testing in Worktree…' : 'Verify in Sandbox'}
-                      </button>
-                      <button
-                        type="button"
-                        className="ocr-btn"
-                        onClick={() => handleToggleLineDiff(f.id)}
-                      >
-                        {lineDiffMap[f.id] ? 'Hide Line Diff' : 'Line Diff'}
-                      </button>
-                      <button
-                        type="button"
-                        className="ocr-btn ocr-btn-primary"
-                        disabled={
-                          !(
-                            f.human_decision === 'approved'
-                            && f.patch_valid === true
-                            && f.sandbox_verification?.sandbox_mode === 'docker'
-                            && f.sandbox_verification?.ran === true
-                            && f.sandbox_verification?.ok === true
-                            && f.sandbox_verification?.verification_status === 'verified'
-                          )
-                        }
-                        title={
-                          f.human_decision !== 'approved'
-                            ? 'Approve finding first'
-                            : f.sandbox_verification?.verification_status !== 'verified'
-                              ? 'Requires verified Docker sandbox run (ran=true, ok=true, verified)'
-                              : 'Apply verified patch'
-                        }
-                        onClick={() => handleApplyPatch(f.id)}
-                      >
-                        Apply Patch
-                      </button>
-                    </>
-                  )}
+                  <span className="vp-step-tag" style={{ marginLeft: 8 }}>2.</span>
+                  <button
+                    type="button"
+                    className="ocr-btn"
+                    disabled={sandboxBusyId === f.id}
+                    onClick={() => handleVerifySandbox(f.id)}
+                  >
+                    {sandboxBusyId === f.id
+                      ? 'Testing in Docker…'
+                      : sbStatus === 'verified'
+                        ? 'Re-test in Docker'
+                        : 'Test in Docker'}
+                  </button>
+
+                  <span className="vp-step-tag" style={{ marginLeft: 8 }}>3.</span>
+                  <button
+                    type="button"
+                    className={canApply ? 'vp-btn-emerald' : 'ocr-btn'}
+                    style={{ height: 32, padding: '0 12px', fontSize: 12.5 }}
+                    disabled={!canApply}
+                    title={lockHint}
+                    onClick={() => handleApplyPatch(f.id)}
+                  >
+                    {f.human_decision === 'applied' ? 'Applied' : 'Apply Fix'}
+                  </button>
                 </>
               )}
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button type="button" className="ocr-btn" onClick={() => updateMark(f.id, 'fixed')}>Mark fixed</button>
-              <button type="button" className="ocr-btn" onClick={() => updateMark(f.id, 'ignored')}>Ignore</button>
-              <button type="button" className="ocr-btn" onClick={() => updateMark(f.id, '')}>Clear</button>
-            </div>
+            {f.patch_diff && <span className="vp-lock-hint">{lockHint}</span>}
           </div>
         )}
       </article>
     );
   }
 
-  return (
-    <div className="ocr-shell">
-      <Navbar />
-      <main className="ocr-main">
-        {/* OpenCodeReview-style clean breadcrumb + action bar */}
-        <div className="ocr-subbar">
-          <div className="ocr-crumbs">
-            <Link to="/studio">VeriPR Viewer</Link>
-            {repoId && currentRepo && (
-              <>
-                <span className="sep">/</span>
-                <Link to={`/studio/r/${encodeURIComponent(repoId)}`}>{currentRepo.repo_name}</Link>
-              </>
-            )}
-            {runId && (
-              <>
-                <span className="sep">/</span>
-                <span className="cur">{trunc(runId, 16)}</span>
-              </>
-            )}
-            {isCompareRoute && (
-              <>
-                <span className="sep">/</span>
-                <span className="cur">Compare</span>
-              </>
-            )}
-          </div>
+  function renderComposer() {
+    const scopeOptions: Array<{ id: typeof modeInput; title: string; desc: string }> = [
+      { id: 'auto', title: 'Auto-detect', desc: 'Changes or PR diff' },
+      { id: 'workspace', title: 'Uncommitted', desc: 'Working tree vs HEAD' },
+      { id: 'staged', title: 'Staged changes', desc: 'Ready to commit' },
+      { id: 'scan', title: 'Full repo audit', desc: 'Scan whole codebase' },
+      { id: 'range', title: 'Branch compare', desc: 'base..head refs' },
+      { id: 'commit', title: 'Single commit', desc: 'Inspect one SHA' },
+    ];
 
-          <div className="ocr-subbar-right">
-            <span className="ocr-status-text">
-              <span className={`ocr-status-dot ${health?.has_llm_key ? 'ready' : ''}`} />
-              {health
-                ? `${health.model} · ${health.has_future_agi_keys ? 'TraceAI Cloud' : 'OTel Local'} · ${health.trajectdb_reachable ? 'TrajectDB Live' : 'TrajectDB Offline'}`
-                : 'Connecting…'}
-            </span>
-            {!health?.public_deploy && (
-              <button
-                type="button"
-                className="ocr-btn"
-                onClick={() => setSetupWizardOpen(true)}
-              >
-                Setup &amp; Pairing
-              </button>
-            )}
+    return (
+      <section className="vp-composer" aria-label="Start a New Code Review">
+        <div className="vp-composer-top">
+          <div>
+            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: '#f0f6fc' }}>Start a Review</h2>
+            <p style={{ margin: '3px 0 0', fontSize: 13, color: '#8b949e' }}>
+              Paste a GitHub PR/repo URL or pick a local folder. Every finding is grounded in verbatim code.
+            </p>
+          </div>
+          <div className="vp-seg-tabs" role="tablist">
             <button
               type="button"
-              className="ocr-btn"
-              onClick={() => setRulesDrawerOpen((v) => !v)}
+              role="tab"
+              aria-selected={sourceTab === 'github'}
+              className={`vp-seg-tab ${sourceTab === 'github' ? 'is-active' : ''}`}
+              onClick={() => setSourceTab('github')}
             >
-              {rulesDrawerOpen ? 'Hide Rules & Memory' : 'Rules & Memory'}
+              GitHub PR / Repo
             </button>
-            {!repoId && (
-              <button
-                type="button"
-                className="ocr-btn"
-                onClick={() => setGlobalExplorerOpen((v) => !v)}
-              >
-                {globalExplorerOpen ? 'Hide Trajectory Lab' : 'Trajectory Lab & Demo'}
-              </button>
-            )}
             <button
               type="button"
-              className={`ocr-btn ${launcherOpen ? '' : 'ocr-btn-primary'}`}
-              onClick={() => setLauncherOpen((v) => !v)}
+              role="tab"
+              aria-selected={sourceTab === 'local'}
+              className={`vp-seg-tab ${sourceTab === 'local' ? 'is-active' : ''}`}
+              onClick={() => setSourceTab('local')}
             >
-              {launcherOpen ? 'Close' : '+ New Review'}
+              Local Repository
             </button>
           </div>
         </div>
 
-        {health?.auth_required && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 14px', marginBottom: 14, borderRadius: 6, border: `1px solid ${health.authenticated ? 'rgba(43,222,94,0.35)' : 'rgba(245,158,11,0.45)'}`, background: health.authenticated ? 'rgba(43,222,94,0.06)' : 'rgba(245,158,11,0.08)', fontSize: 12.5 }}>
-            {health.authenticated ? (
-              <>
-                <span style={{ color: '#86efac' }}>Signed in as <code>{health.user_id}</code>{health.host_mutations_disabled ? ' · public deploy (host mutations disabled)' : ''}</span>
-                <button
-                  type="button"
-                  className="ocr-btn"
-                  onClick={async () => {
-                    await logoutSession();
-                    window.location.reload();
-                  }}
-                >
-                  Sign out
-                </button>
-              </>
-            ) : (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setAuthBusy(true);
-                  setAuthErr('');
-                  try {
-                    await loginWithToken(authTokenInput);
-                    window.location.reload();
-                  } catch (err) {
-                    setAuthErr(err instanceof Error ? err.message : 'Sign-in failed');
-                  } finally {
-                    setAuthBusy(false);
-                  }
-                }}
-                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, width: '100%' }}
+        {sourceTab === 'github' ? (
+          <div>
+            <label className="vp-field-label" htmlFor="vp-gh-input">GitHub PR or repository URL</label>
+            <input
+              ref={composerInputRef}
+              id="vp-gh-input"
+              className="vp-input"
+              value={repoInput}
+              onChange={(e) => setRepoInput(e.target.value)}
+              placeholder="https://github.com/owner/repo/pull/123  or  owner/repo"
+            />
+            <div className="vp-presets">
+              <span>Try an example:</span>
+              <button
+                type="button"
+                className="vp-preset-pill accent"
+                disabled={runningReview || quickDemoBusy}
+                onClick={handleRunQuickDemo}
               >
-                <span style={{ color: '#fcd34d' }}>Authentication required to access user-scoped sessions and mutations:</span>
-                <input
-                  type="password"
-                  value={authTokenInput}
-                  onChange={(e) => setAuthTokenInput(e.target.value)}
-                  placeholder="Enter API token"
-                  style={{ flex: '1 1 220px', maxWidth: 320, background: '#0d1117', border: '1px solid #30363d', borderRadius: 5, color: '#f0f6fc', padding: '4px 8px', fontSize: 12 }}
-                />
-                <button type="submit" className="ocr-btn ocr-btn-primary" disabled={authBusy || !authTokenInput.trim()}>
-                  {authBusy ? 'Signing in…' : 'Sign in'}
+                {quickDemoBusy ? 'Running demo…' : '1-Click Vulnerable PR Demo'}
+              </button>
+              <button
+                type="button"
+                className="vp-preset-pill"
+                onClick={() => {
+                  setRepoInput('https://github.com/Aryanxp1/veripr');
+                  setModeInput('scan');
+                  setPrRef('');
+                }}
+              >
+                Aryanxp1/veripr
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <label className="vp-field-label" htmlFor="vp-local-input">Local folder path</label>
+            <div className="vp-input-row">
+              <input
+                ref={composerInputRef}
+                id="vp-local-input"
+                className="vp-input"
+                style={{ flex: 1, minWidth: 220 }}
+                value={localRepoInput}
+                onChange={(e) => setLocalRepoInput(e.target.value)}
+                placeholder="C:\Users\you\Development\my-repo"
+              />
+              {isTauriDesktop() && (
+                <button type="button" className="ocr-btn" style={{ height: 38 }} onClick={handleBrowseLocalRepo}>
+                  Browse…
                 </button>
-                {authErr && <span style={{ color: '#fca5a5' }}>{authErr}</span>}
-              </form>
+              )}
+            </div>
+            <div className="vp-scope-grid">
+              {scopeOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`vp-scope-card ${modeInput === opt.id ? 'is-active' : ''}`}
+                  onClick={() => setModeInput(opt.id)}
+                >
+                  <span className="vp-scope-title">{opt.title}</span>
+                  <span className="vp-scope-desc">{opt.desc}</span>
+                </button>
+              ))}
+            </div>
+            {modeInput === 'range' && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 10 }}>
+                <div>
+                  <label className="vp-field-label">Base branch / ref</label>
+                  <input className="vp-input" value={baseRef} onChange={(e) => setBaseRef(e.target.value)} placeholder="main" />
+                </div>
+                <div>
+                  <label className="vp-field-label">Head branch / ref</label>
+                  <input className="vp-input" value={headRef} onChange={(e) => setHeadRef(e.target.value)} placeholder="HEAD" />
+                </div>
+              </div>
+            )}
+            {modeInput === 'commit' && (
+              <div style={{ marginTop: 10 }}>
+                <label className="vp-field-label">Commit SHA</label>
+                <input className="vp-input" value={commitRef} onChange={(e) => setCommitRef(e.target.value)} placeholder="HEAD" />
+              </div>
             )}
           </div>
         )}
 
-        {/* Review Launcher Drawer */}
-        {launcherOpen && (
-          <section className="ocr-launcher" aria-label="Launch Grounded Review">
-            <div className="ocr-launcher-grid">
-              <div className="ocr-field ocr-field-wide">
-                <label>Repository Path or GitHub URL / PR</label>
-                <input
-                  value={repoInput}
-                  onChange={(e) => setRepoInput(e.target.value)}
-                  placeholder="https://github.com/owner/repo, owner/repo#123, or C:\path\to\repo"
-                />
-              </div>
-              <div className="ocr-field">
-                <label>Mode</label>
-                <select value={modeInput} onChange={(e) => setModeInput(e.target.value as typeof modeInput)}>
-                  <option value="auto">auto (diff / PR / scan)</option>
-                  <option value="scan">scan (full repo audit)</option>
-                  <option value="workspace">workspace (vs HEAD)</option>
-                  <option value="staged">staged</option>
-                  <option value="range">range (base..head)</option>
-                  <option value="commit">commit</option>
+        <details className="vp-adv-details">
+          <summary>Advanced options</summary>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, marginTop: 10 }}>
+            <div>
+              <label className="vp-field-label">Model override</label>
+              <input className="vp-input" value={modelInput} onChange={(e) => setModelInput(e.target.value)} placeholder={health?.model || 'default from settings'} />
+            </div>
+            {sourceTab === 'github' && (
+              <div>
+                <label className="vp-field-label">Scan scope (for repo URLs)</label>
+                <select className="vp-input" value={modeInput} onChange={(e) => setModeInput(e.target.value as typeof modeInput)}>
+                  <option value="auto">Auto-detect</option>
+                  <option value="scan">Full repository audit</option>
+                  <option value="commit">Latest commit</option>
                 </select>
               </div>
-              {modeInput === 'range' && (
-                <>
-                  <div className="ocr-field"><label>Base Ref</label><input value={baseRef} onChange={(e) => setBaseRef(e.target.value)} placeholder="main" /></div>
-                  <div className="ocr-field"><label>Head Ref</label><input value={headRef} onChange={(e) => setHeadRef(e.target.value)} placeholder="HEAD" /></div>
-                </>
-              )}
-              {modeInput === 'commit' && (
-                <div className="ocr-field"><label>Commit SHA</label><input value={commitRef} onChange={(e) => setCommitRef(e.target.value)} placeholder="HEAD" /></div>
-              )}
-              <div className="ocr-field">
-                <label>GitHub PR (optional)</label>
-                <input value={prRef} onChange={(e) => setPrRef(e.target.value)} placeholder="owner/repo#123 or URL" />
-              </div>
-              <div className="ocr-field">
-                <label>Model Override</label>
-                <input value={modelInput} onChange={(e) => setModelInput(e.target.value)} placeholder={health?.model || 'from .env'} />
-              </div>
-            </div>
-
-            <div className="ocr-launcher-foot">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <button type="button" className="ocr-btn ocr-btn-primary" disabled={runningReview} onClick={handleStartReview}>
-                  {runningReview ? 'Running Verification Gate…' : 'Run Grounded Review'}
-                </button>
-                <button type="button" className="ocr-btn" disabled={runningReview} onClick={handleDryRun}>
-                  Preview Files (Dry-Run)
-                </button>
-                <button
-                  type="button"
-                  className="ocr-btn"
-                  disabled={runningReview || quickDemoBusy}
-                  onClick={() => {
-                    setRepoInput('https://github.com/Aryanxp1/veripr');
-                    setModeInput('scan');
-                    setPrRef('');
-                  }}
-                >
-                  Preset: GitHub VeriPR
-                </button>
-                <button
-                  type="button"
-                  className="ocr-btn"
-                  disabled={runningReview || quickDemoBusy}
-                  onClick={handleRunQuickDemo}
-                >
-                  {quickDemoBusy ? 'Running Demo…' : '1-Click Vulnerable PR Demo'}
-                </button>
-              </div>
-              <div style={{ fontSize: 12.5 }}>
-                {launcherStatus && <span style={{ color: '#3fb950' }}>{launcherStatus}</span>}
-                {launcherErr && <span style={{ color: '#fca5a5' }}>{launcherErr}</span>}
-              </div>
-            </div>
-
-            {streamLogs.length > 0 && (
-              <div className="ocr-stream-box">
-                {streamLogs.map((ln, idx) => (
-                  <div key={idx} className="ocr-stream-line">
-                    <span className="ocr-stream-idx">{idx + 1}.</span> {ln}
-                  </div>
-                ))}
-              </div>
             )}
+          </div>
+        </details>
 
-            {previewData && (
-              <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #21262d', fontSize: 12.5 }}>
-                <strong style={{ color: '#f0f6fc' }}>Target:</strong> <span className="ocr-mono">{previewData.repo_path}</span>{' '}
-                · <span>{previewData.target_label}</span>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                  {previewData.files.map((f, i) => (
-                    <span key={i} className="ocr-mono">{f.path} ({f.status})</span>
-                  ))}
-                  {previewData.files.length === 0 && <span style={{ color: '#8b949e' }}>No changed files in this mode. Switch mode to <code>scan</code> or <code>auto</code>.</span>}
-                </div>
-              </div>
+        <div className="vp-composer-foot">
+          <div style={{ fontSize: 12.5 }}>
+            {launcherStatus && <span style={{ color: '#4ade80' }}>{launcherStatus}</span>}
+            {launcherErr && <span style={{ color: '#fca5a5' }}>{launcherErr}</span>}
+            {!launcherStatus && !launcherErr && (
+              <span style={{ color: '#8b949e' }}>
+                Using <code>{modelInput || health?.model || 'configured model'}</code>
+              </span>
             )}
-          </section>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="ocr-btn" style={{ height: 36 }} disabled={runningReview} onClick={handleDryRun}>
+              Preview files
+            </button>
+            <button type="button" className="vp-btn-emerald" disabled={runningReview} onClick={handleStartReview}>
+              {runningReview ? 'Reviewing…' : 'Start Review'}
+            </button>
+          </div>
+        </div>
+
+        {streamLogs.length > 0 && (
+          <div className="vp-progress-box">
+            {streamLogs.map((ln, idx) => (
+              <div key={idx} className="ocr-stream-line">
+                <span className="ocr-stream-idx">{idx + 1}.</span> {ln}
+              </div>
+            ))}
+          </div>
         )}
 
-        {rulesDrawerOpen && (
-          <section className="ocr-summary-block" style={{ marginBottom: 20 }} aria-label="Team Rules and Repo Feedback Memory">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-              <h3 style={{ margin: 0 }}>
-                Active Team Rules ({rulesData?.is_repo_custom ? 'Repo Custom .veripr/' : 'Built-In Presets'}) &amp; Learned Memory
-              </h3>
-              <span className="ocr-mono" style={{ fontSize: 11.5 }}>
-                CLI scaffold: veripr init --repo .
-              </span>
+        {previewData && (
+          <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #21262d', fontSize: 12.5, color: '#9da7b3' }}>
+            <strong style={{ color: '#f0f6fc' }}>Files to inspect ({previewData.files_count}):</strong>{' '}
+            <span className="ocr-mono">{previewData.target_label}</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+              {previewData.files.map((f, i) => (
+                <span key={i} className="ocr-mono">{f.path} ({f.status})</span>
+              ))}
+              {previewData.files.length === 0 && (
+                <span>No changed files found. Try switching to Full repo audit.</span>
+              )}
             </div>
+          </div>
+        )}
+      </section>
+    );
+  }
 
-            {rulesData && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, marginBottom: 14 }}>
-                <div style={{ padding: 12, borderRadius: 6, background: '#090d11', border: '1px solid #21262d' }}>
-                  <div className="ocr-stat-label" style={{ marginBottom: 6 }}>Path Glob Routing ({rulesData.path_rule_map.length})</div>
-                  {rulesData.path_rule_map.map((m, idx) => (
-                    <div key={idx} style={{ fontSize: 12, marginBottom: 4, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                      <code style={{ color: '#c9d1d9' }}>{m.pattern}</code>
-                      <span className="ocr-badge verified">{m.rule}</span>
+  const inSessionView = Boolean(repoId && runId && run);
+  const inRepoView = Boolean(repoId && !runId && !isCompareRoute);
+
+  return (
+    <div className="vp-shell">
+      <Navbar />
+      <div className="vp-layout">
+        <aside className="vp-sidebar" aria-label="Studio Navigation">
+          <button type="button" className="vp-sidebar-cta" onClick={goToNewReview}>
+            + New Review
+          </button>
+
+          <nav className="vp-sidebar-nav">
+            <button
+              type="button"
+              className={`vp-nav-item ${!repoId && section === 'home' ? 'is-active' : ''}`}
+              onClick={() => {
+                setSection('home');
+                if (repoId) navigate('/studio');
+              }}
+            >
+              <span>Home</span>
+            </button>
+            <button
+              type="button"
+              className={`vp-nav-item ${inRepoView || (!repoId && section === 'repos') ? 'is-active' : ''}`}
+              onClick={() => {
+                setSection('repos');
+                if (repoId) navigate('/studio');
+              }}
+            >
+              <span>Repositories</span>
+              {repos.length > 0 && <span className="vp-nav-count">{repos.length}</span>}
+            </button>
+            <button
+              type="button"
+              className={`vp-nav-item ${!repoId && section === 'rules' ? 'is-active' : ''}`}
+              onClick={() => {
+                setSection('rules');
+                if (repoId) navigate('/studio');
+              }}
+            >
+              <span>Rules &amp; Memory</span>
+            </button>
+            <button
+              type="button"
+              className={`vp-nav-item ${!repoId && section === 'trajectory' ? 'is-active' : ''}`}
+              onClick={() => {
+                setSection('trajectory');
+                if (repoId) navigate('/studio');
+              }}
+            >
+              <span>Trajectory Lab</span>
+            </button>
+            {!health?.public_deploy && (
+              <button
+                type="button"
+                className="vp-nav-item"
+                onClick={() => setSetupWizardOpen(true)}
+              >
+                <span>Settings &amp; Pairing</span>
+              </button>
+            )}
+          </nav>
+
+          <div className="vp-health-foot">
+            <div className="vp-health-row">
+              <span>
+                <span className={`vp-health-dot ${health?.has_llm_key ? 'ok' : 'warn'}`} />
+                Model
+              </span>
+              <code style={{ fontSize: 11, color: '#e6edf3' }}>{trunc(health?.model || '—', 16)}</code>
+            </div>
+            <div className="vp-health-row">
+              <span>
+                <span className={`vp-health-dot ${health?.sandbox_docker_available ? 'ok' : 'warn'}`} />
+                Docker Sandbox
+              </span>
+              <span>{health?.sandbox_docker_available ? 'Ready' : 'Offline'}</span>
+            </div>
+            <div className="vp-health-row">
+              <span>
+                <span className={`vp-health-dot ${health?.has_future_agi_keys ? 'ok' : 'warn'}`} />
+                Evals
+              </span>
+              <span>{health?.has_future_agi_keys ? 'Turing' : 'Local'}</span>
+            </div>
+          </div>
+        </aside>
+
+        <main className="vp-main">
+          {health?.auth_required && (
+            <div className={`vp-auth-banner ${health.authenticated ? 'signed-in' : ''}`}>
+              {health.authenticated ? (
+                <>
+                  <span style={{ color: '#86efac' }}>
+                    Signed in as <code>{health.user_id}</code>
+                    {health.host_mutations_disabled ? ' · public deploy (host mutations disabled)' : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="ocr-btn"
+                    onClick={async () => {
+                      await logoutSession();
+                      window.location.reload();
+                    }}
+                  >
+                    Sign out
+                  </button>
+                </>
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setAuthBusy(true);
+                    setAuthErr('');
+                    try {
+                      await loginWithToken(authTokenInput);
+                      window.location.reload();
+                    } catch (err) {
+                      setAuthErr(err instanceof Error ? err.message : 'Sign-in failed');
+                    } finally {
+                      setAuthBusy(false);
+                    }
+                  }}
+                  style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, width: '100%' }}
+                >
+                  <span style={{ color: '#fcd34d' }}>Sign in with your API token to run reviews and view history:</span>
+                  <input
+                    type="password"
+                    className="vp-input"
+                    style={{ flex: '1 1 200px', maxWidth: 280, height: 32 }}
+                    value={authTokenInput}
+                    onChange={(e) => setAuthTokenInput(e.target.value)}
+                    placeholder="Enter API token"
+                  />
+                  <button type="submit" className="vp-btn-emerald" style={{ height: 32 }} disabled={authBusy || !authTokenInput.trim()}>
+                    {authBusy ? 'Signing in…' : 'Sign in'}
+                  </button>
+                  {authErr && <span style={{ color: '#fca5a5' }}>{authErr}</span>}
+                </form>
+              )}
+            </div>
+          )}
+
+          {toastMsg && <div className="vp-alert ok">{toastMsg}</div>}
+          {errorMsg && <div className="vp-alert err">{errorMsg}</div>}
+          {loading && <div style={{ padding: '48px 0', textAlign: 'center', color: '#8b949e' }}>Loading…</div>}
+
+          {/* HOME: Review Composer + Recent Reviews */}
+          {!loading && !repoId && section === 'home' && (
+            <>
+              {renderComposer()}
+
+              <div className="vp-section-head">
+                <div>
+                  <h1 style={{ fontSize: 18 }}>Recent Reviews</h1>
+                </div>
+                {repos.length > 0 && (
+                  <button type="button" className="ocr-btn" onClick={() => setSection('repos')}>
+                    View all repositories
+                  </button>
+                )}
+              </div>
+
+              <div className="ocr-table-scroll">
+                <table className="ocr-table">
+                  <thead>
+                    <tr>
+                      <th>Repository</th>
+                      <th>Target</th>
+                      <th>Findings</th>
+                      <th>Model</th>
+                      <th>When</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentRuns.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>
+                          No reviews yet. Start one above or click <strong>1-Click Vulnerable PR Demo</strong> to see VeriPR in action.
+                        </td>
+                      </tr>
+                    ) : (
+                      recentRuns.map((s) => {
+                        const m = s.metrics || {};
+                        const ver = Number(m.verified_count || 0);
+                        const caught = Math.max(0, Number(m.total_candidates || 0) - ver);
+                        return (
+                          <tr key={s.run_id}>
+                            <td>
+                              <Link className="row-link" to={`/studio/r/${encodeURIComponent(s.repo_id)}/${encodeURIComponent(s.run_id)}`}>
+                                {s.repo_name}
+                              </Link>
+                            </td>
+                            <td><span className="ocr-mono">{s.target_label}</span></td>
+                            <td>
+                              <span className="ocr-badge verified">{ver} verified</span>{' '}
+                              {caught > 0 && <span className="ocr-badge quarantined">{caught} filtered</span>}
+                            </td>
+                            <td><span style={{ fontSize: 12 }}>{s.model}</span></td>
+                            <td>{fmtDate(s.created_at)}</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {/* REPOSITORIES LIST */}
+          {!loading && !repoId && section === 'repos' && (
+            <>
+              <div className="vp-section-head">
+                <div>
+                  <h1>Repositories</h1>
+                  <p className="vp-section-sub">All repositories reviewed in this workspace.</p>
+                </div>
+                <div className="ocr-search-field">
+                  <input
+                    type="search"
+                    placeholder="Filter repositories…"
+                    value={repoSearch}
+                    onChange={(e) => setRepoSearch(e.target.value)}
+                  />
+                  <img src={searchIcon} alt="" className="ocr-search-icon" />
+                </div>
+              </div>
+              <div className="ocr-table-scroll">
+                <table className="ocr-table">
+                  <thead>
+                    <tr>
+                      <th>Repository</th>
+                      <th>Sessions</th>
+                      <th>Findings</th>
+                      <th>Last Review</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRepos.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>
+                          No matching repositories yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredRepos.map((r) => (
+                        <tr key={r.repo_id}>
+                          <td>
+                            <Link className="row-link" to={`/studio/r/${encodeURIComponent(r.repo_id)}`}>{r.repo_name}</Link>
+                            <div style={{ fontSize: 11.5, color: '#6e7681', fontFamily: 'ui-monospace, Menlo, monospace', marginTop: 2 }}>
+                              {r.repo_path}
+                            </div>
+                          </td>
+                          <td>{r.session_count}</td>
+                          <td>
+                            <span className="ocr-badge verified">{r.verified_total} verified</span>{' '}
+                            {r.quarantined_total > 0 && <span className="ocr-badge quarantined">{r.quarantined_total} filtered</span>}
+                          </td>
+                          <td>{fmtDate(r.last_modified)}</td>
+                          <td>
+                            <Link className="check-link" to={`/studio/r/${encodeURIComponent(r.repo_id)}/${encodeURIComponent(r.latest_run_id)}`}>
+                              Open latest →
+                            </Link>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {/* RULES & MEMORY */}
+          {!loading && !repoId && section === 'rules' && (
+            <>
+              <div className="vp-section-head">
+                <div>
+                  <h1>Rules &amp; Memory</h1>
+                  <p className="vp-section-sub">
+                    {rulesData?.is_repo_custom ? 'Custom repository rules from .veripr/' : 'Built-in review rule presets'} and decisions remembered from past reviews.
+                  </p>
+                </div>
+                <span className="ocr-mono">veripr init --repo .</span>
+              </div>
+
+              {rulesData && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16, marginBottom: 16 }}>
+                  <div className="vp-card" style={{ marginBottom: 0 }}>
+                    <div className="vp-field-label">Path Routing ({rulesData.path_rule_map.length})</div>
+                    {rulesData.path_rule_map.map((m, idx) => (
+                      <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderTop: idx ? '1px solid #21262d' : 'none', fontSize: 12.5 }}>
+                        <code style={{ color: '#c9d1d9' }}>{m.pattern}</code>
+                        <span className="ocr-badge verified">{m.rule}</span>
+                      </div>
+                    ))}
+                    <div className="vp-field-hint" style={{ marginTop: 10 }}>
+                      Auto-escalates to <code>security_api.md</code> when diffs mention: {rulesData.content_sniffer_triggers.join(', ')}
                     </div>
-                  ))}
-                  <div style={{ fontSize: 11.5, color: '#8b949e', marginTop: 8 }}>
-                    Content sniffer auto-elevates to <code>security_api.md</code> on: {rulesData.content_sniffer_triggers.join(', ')}
+                  </div>
+                  <div className="vp-card" style={{ marginBottom: 0 }}>
+                    <div className="vp-field-label">Rule Files ({rulesData.rules.length})</div>
+                    {rulesData.rules.map((rd) => (
+                      <details key={rd.name} className="vp-proof-accordion" style={{ marginTop: 8 }}>
+                        <summary>
+                          <code>{rd.name}</code>
+                          <span style={{ fontSize: 11.5 }}>{rd.line_count} lines</span>
+                        </summary>
+                        <div className="vp-proof-body">
+                          <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 11.5, maxHeight: 200, overflowY: 'auto' }}>{rd.content}</pre>
+                        </div>
+                      </details>
+                    ))}
                   </div>
                 </div>
+              )}
 
-                <div style={{ padding: 12, borderRadius: 6, background: '#090d11', border: '1px solid #21262d' }}>
-                  <div className="ocr-stat-label" style={{ marginBottom: 6 }}>Rule Documents ({rulesData.rules.length})</div>
-                  {rulesData.rules.map((rd) => (
-                    <details key={rd.name} style={{ marginBottom: 6 }}>
-                      <summary style={{ cursor: 'pointer', fontSize: 12.5, color: '#f0f6fc' }}>
-                        <code>{rd.name}</code> {rd.is_default ? <span className="ocr-badge">default</span> : null} · {rd.line_count} lines
-                      </summary>
-                      <pre style={{ marginTop: 6, padding: 8, background: '#000', borderRadius: 4, fontSize: 11.5, whiteSpace: 'pre-wrap', color: '#c9d1d9', maxHeight: 180, overflowY: 'auto' }}>
-                        {rd.content}
-                      </pre>
-                    </details>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div style={{ padding: 12, borderRadius: 6, background: '#090d11', border: '1px solid #21262d' }}>
-              <div className="ocr-stat-label" style={{ marginBottom: 6 }}>
-                Human-in-the-Loop Feedback Memory ({feedbackItems.length} recorded decision{feedbackItems.length === 1 ? '' : 's'})
-              </div>
-              {feedbackItems.length === 0 ? (
-                <div style={{ fontSize: 12.5, color: '#8b949e' }}>
-                  No reviewer decisions recorded yet. Approving or rejecting any verified finding feeds repo-scoped memory and logs a HUMAN score in TrajectDB.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {feedbackItems.slice(0, 8).map((fb) => (
-                    <div key={fb.id} style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, borderBottom: '1px solid #161b22', paddingBottom: 4 }}>
+              <div className="vp-card">
+                <div className="vp-field-label">Remembered Reviewer Decisions ({feedbackItems.length})</div>
+                {feedbackItems.length === 0 ? (
+                  <p className="vp-field-hint" style={{ margin: 0 }}>
+                    Approve or dismiss any finding during a review and VeriPR will remember it here.
+                  </p>
+                ) : (
+                  feedbackItems.slice(0, 12).map((fb) => (
+                    <div key={fb.id} style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '8px 0', borderTop: '1px solid #21262d', fontSize: 12.5 }}>
                       <span>
                         <span className={`ocr-badge ${fb.decision === 'rejected' ? 'quarantined' : 'verified'}`}>{fb.decision}</span>{' '}
                         <strong style={{ color: '#f0f6fc' }}>{fb.title}</strong>{' '}
-                        <span style={{ color: '#8b949e' }}>({fb.repo_name} · {fb.rule_matched})</span>
+                        <span style={{ color: '#8b949e' }}>({fb.repo_name})</span>
                       </span>
-                      <span style={{ color: '#8b949e' }}>{fb.reason || 'no note'}</span>
+                      <span style={{ color: '#8b949e' }}>{fb.reason || '—'}</span>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </section>
-        )}
+                  ))
+                )}
+              </div>
+            </>
+          )}
 
-        {errorMsg && (
-          <div style={{ padding: '10px 14px', borderRadius: 6, border: '1px solid rgba(248,81,73,0.45)', background: 'rgba(248,81,73,0.12)', color: '#fca5a5', marginBottom: 16, fontSize: 13 }}>
-            {errorMsg}
-          </div>
-        )}
-
-        {loading && <div style={{ padding: '48px 0', textAlign: 'center', color: '#8b949e' }}>Loading…</div>}
-
-        {/* VIEW 1: REPOSITORIES */}
-        {!loading && !repoId && (
-          <section>
-            <div className="ocr-summary-block" style={{ marginBottom: 22 }}>
-              <div className="ocr-stat-grid">
+          {/* TRAJECTORY LAB */}
+          {!loading && !repoId && section === 'trajectory' && (
+            <>
+              <div className="vp-section-head">
                 <div>
-                  <div className="ocr-stat-label">Tracked Repositories</div>
-                  <div className="ocr-stat-value">{repos.length}</div>
-                </div>
-                <div>
-                  <div className="ocr-stat-label">Review Sessions</div>
-                  <div className="ocr-stat-value">{repos.reduce((acc, r) => acc + r.session_count, 0)}</div>
-                </div>
-                <div>
-                  <div className="ocr-stat-label">Verified Findings</div>
-                  <div className="ocr-stat-value accent">{repos.reduce((acc, r) => acc + r.verified_total, 0)}</div>
-                </div>
-                <div>
-                  <div className="ocr-stat-label">Hallucinations Quarantined</div>
-                  <div className="ocr-stat-value danger">{repos.reduce((acc, r) => acc + r.quarantined_total, 0)}</div>
-                </div>
-                <div>
-                  <div className="ocr-stat-label">TrajectDB Layer</div>
-                  <div className="ocr-stat-value" style={{ fontSize: 16, marginTop: 4 }}>
-                    <span className={`ocr-badge ${health?.trajectdb_reachable ? 'verified' : 'warn'}`}>
-                      {health?.trajectdb_reachable ? 'OTLP + SQL Live' : 'SQLite Fallback'}
-                    </span>
-                  </div>
+                  <h1>Trajectory Lab</h1>
+                  <p className="vp-section-sub">Inspect past agent runs, query history in SQL, and fork counterfactual branches.</p>
                 </div>
               </div>
-            </div>
-
-            {globalExplorerOpen && (
-              <div style={{ marginBottom: 24 }}>
-                <TrajectoryExplorer
-                  defaultModel={health?.model}
-                  fallbackModel={health?.fallback_model}
-                  onBranchCreated={loadRouteData}
-                  onOpenRun={openRunById}
-                />
-              </div>
-            )}
-            <div className="ocr-page-heading">
-              <h1>Repositories</h1>
-              <div className="ocr-search-field">
-                <input
-                  type="search"
-                  placeholder="Search repositories…"
-                  value={repoSearch}
-                  onChange={(e) => setRepoSearch(e.target.value)}
-                />
-                <img src={searchIcon} alt="" className="ocr-search-icon" />
-              </div>
-            </div>
-            <div className="ocr-table-scroll">
-              <table className="ocr-table">
-                <thead>
-                  <tr>
-                    <th>Repository</th>
-                    <th>Sessions</th>
-                    <th>Anti-Hallucination</th>
-                    <th>Last Modified</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredRepos.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} style={{ textAlign: 'center', padding: 36, color: '#8b949e' }}>
-                        <div style={{ marginBottom: 14, fontSize: 14, color: '#e6edf3', fontWeight: 500 }}>
-                          Ready for a live zero-hallucination review demo?
-                        </div>
-                        <div style={{ marginBottom: 18, fontSize: 12.5, color: '#8b949e' }}>
-                          Run the built-in counterfactual vulnerable PR demo (populates Studio + TrajectDB Observatory in seconds) or inspect any public GitHub repo/PR.
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
-                          <button
-                            type="button"
-                            className="ocr-btn ocr-btn-primary"
-                            disabled={quickDemoBusy}
-                            onClick={handleRunQuickDemo}
-                          >
-                            {quickDemoBusy ? 'Running Counterfactual Demo…' : 'Run Live Vulnerable PR Demo ▶'}
-                          </button>
-                          <button
-                            type="button"
-                            className="ocr-btn"
-                            onClick={() => {
-                              setRepoInput('https://github.com/Aryanxp1/veripr');
-                              setModeInput('scan');
-                              setLauncherOpen(true);
-                            }}
-                          >
-                            Review Public GitHub Repo / PR
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ) : filteredRepos.map((r) => (
-                    <tr key={r.repo_id}>
-                      <td>
-                        <Link className="row-link" to={`/studio/r/${encodeURIComponent(r.repo_id)}`}>{r.repo_name}</Link>
-                        <div style={{ fontSize: 12, color: '#6e7681', fontFamily: 'ui-monospace, Menlo, monospace', marginTop: 2 }}>{r.repo_path}</div>
-                      </td>
-                      <td>{r.session_count}</td>
-                      <td>
-                        <span className="ocr-badge verified">{r.verified_total} verified</span>{' '}
-                        <span className="ocr-badge quarantined">{r.quarantined_total} caught</span>
-                      </td>
-                      <td>{fmtDate(r.last_modified)}</td>
-                      <td><Link className="check-link" to={`/studio/r/${encodeURIComponent(r.repo_id)}/${encodeURIComponent(r.latest_run_id)}`}>Check</Link></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {/* VIEW 2: SESSIONS FOR A REPO */}
-        {!loading && repoId && !runId && !isCompareRoute && (
-          <section>
-            <div className="ocr-page-heading">
-              <Link className="ocr-back-link" to="/studio" aria-label="Back to repositories"><BackChevron /></Link>
-              <h1>{currentRepo?.repo_name || 'Sessions'}</h1>
-              <button type="button" className="ocr-btn ocr-btn-primary" onClick={() => setLauncherOpen(true)}>
-                New Review
-              </button>
-            </div>
-            <div className="ocr-table-scroll">
-              <table className="ocr-table">
-                <thead>
-                  <tr>
-                    <th>Session ID</th>
-                    <th>Target</th>
-                    <th>Mode</th>
-                    <th>Model</th>
-                    <th>Files</th>
-                    <th>Comments</th>
-                    <th>Faithfulness</th>
-                    <th>Duration</th>
-                    <th>Started At</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sessions.map((s) => {
-                    const m = s.metrics || {};
-                    const ver = Number(m.verified_count || 0);
-                    const caught = Math.max(0, Number(m.total_candidates || 0) - ver);
-                    return (
-                      <tr key={s.run_id}>
-                        <td>
-                          <Link className="row-link" to={`/studio/r/${encodeURIComponent(repoId)}/${encodeURIComponent(s.run_id)}`}><span className="ocr-mono">{trunc(s.run_id, 14)}</span></Link>
-                          {s.branch_name && s.branch_name !== 'main' && (
-                            <span className="ocr-badge warn" style={{ marginLeft: 6 }}>{s.branch_name}</span>
-                          )}
-                        </td>
-                        <td><span className="ocr-mono">{s.target_label}</span></td>
-                        <td>{s.mode}</td>
-                        <td>{s.model}</td>
-                        <td>{m.files_changed ?? 0}</td>
-                        <td>
-                          <span className="ocr-badge verified">{ver} verified</span>{' '}
-                          {caught > 0 && <span className="ocr-badge quarantined">{caught} caught</span>}
-                        </td>
-                        <td>{Number(m.avg_faithfulness || 0).toFixed(2)}</td>
-                        <td>{fmtDuration(m.duration_ms)}</td>
-                        <td>{fmtDate(s.created_at)}</td>
-                        <td>
-                          {s.previous_run_id ? (
-                            <Link className="check-link" to={`/studio/r/${encodeURIComponent(repoId)}/compare?before=${encodeURIComponent(s.previous_run_id)}&after=${encodeURIComponent(s.run_id)}`}>
-                              Compare
-                            </Link>
-                          ) : '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {/* VIEW 3: SESSION DETAIL */}
-        {!loading && repoId && runId && run && (
-          <section>
-            <div className="ocr-page-heading">
-              <Link className="ocr-back-link" to={`/studio/r/${encodeURIComponent(repoId)}`} aria-label="Back to sessions"><BackChevron /></Link>
-              <h1>Session {trunc(run.run_id, 16)}</h1>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <a className="ocr-btn" href={`/api/runs/${encodeURIComponent(run.run_id)}/export`} download>Export HTML</a>
-                <a className="ocr-btn" href={`/api/runs/${encodeURIComponent(run.run_id)}/export.sarif`} download>Export SARIF 2.1</a>
-                <button type="button" className="ocr-btn ocr-btn-primary" onClick={handlePostGithub}>Post to GitHub PR</button>
-              </div>
-            </div>
-
-            <div className="ocr-meta">
-              <span><strong>CWD</strong> <span className="ocr-mono">{run.repo_path}</span></span>
-              <span><strong>Target</strong> <span className="ocr-mono">{run.target_label}</span></span>
-              <span><strong>Model</strong> <span className="ocr-mono">{run.model}</span></span>
-              <span><strong>Branch</strong> <span className="ocr-mono">{run.branch_name || 'main'}</span></span>
-              <span><strong>Eval</strong> <span className="ocr-mono">{run.eval_engine}</span></span>
-              <span><strong>Trace</strong> <span className="ocr-mono">{run.trace_id || '-'}</span></span>
-              <span>
-                <strong>TrajectDB</strong>{' '}
-                <span className={`ocr-badge ${run.trajectdb_synced ? 'verified' : 'warn'}`}>
-                  {run.trajectdb_synced ? 'synced' : 'local-only'}
-                </span>
-              </span>
-            </div>
-
-            <div className="ocr-tabs">
-              <button type="button" className="ocr-tab" aria-current={activeTab === 'review' ? 'page' : undefined} onClick={() => setSearchParams({})}>
-                Review
-              </button>
-              <button type="button" className="ocr-tab" aria-current={activeTab === 'analysis' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'analysis' })}>
-                Analysis &amp; Traces ({run.observations.length} obs · {run.spans.length} spans)
-              </button>
-              <button type="button" className="ocr-tab" aria-current={activeTab === 'trajectory' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'trajectory' })}>
-                Trajectory Explorer ({run.checkpoints?.length || run.observations.length} steps)
-              </button>
-            </div>
-
-            {activeTab === 'trajectory' ? (
               <TrajectoryExplorer
-                runId={run.run_id}
-                repoId={repoId}
-                repoPath={run.repo_path}
-                defaultModel={health?.model || run.model}
+                defaultModel={health?.model}
                 fallbackModel={health?.fallback_model}
                 onBranchCreated={loadRouteData}
                 onOpenRun={openRunById}
               />
-            ) : activeTab === 'review' ? (
-              <>
-                <div className="ocr-outcome-bar">
-                  <span><strong>Status:</strong> <span style={{ color: '#3fb950', fontWeight: 600 }}>complete</span></span>
-                  <span><strong>Files:</strong> {run.metrics.files_changed ?? 0}</span>
-                  <span><strong>Verified:</strong> {run.metrics.verified_count ?? 0}</span>
-                  <span><strong>Quarantined:</strong> {Math.max(0, (run.metrics.total_candidates ?? 0) - (run.metrics.verified_count ?? 0))}</span>
-                  <span><strong>Duration:</strong> {fmtDuration(run.metrics.duration_ms)}</span>
+            </>
+          )}
+
+          {/* REPO SESSIONS VIEW */}
+          {!loading && inRepoView && (
+            <section>
+              <div className="vp-pr-header">
+                <div className="vp-pr-title-row">
+                  <Link className="ocr-back-link" to="/studio" aria-label="Back to home"><BackChevron /></Link>
+                  <div>
+                    <h1>{currentRepo?.repo_name || 'Sessions'}</h1>
+                    <div className="vp-field-hint" style={{ margin: 0 }}>{currentRepo?.repo_path}</div>
+                  </div>
+                </div>
+                <button type="button" className="vp-btn-emerald" onClick={goToNewReview}>
+                  + New Review
+                </button>
+              </div>
+              <div className="ocr-table-scroll">
+                <table className="ocr-table">
+                  <thead>
+                    <tr>
+                      <th>Target</th>
+                      <th>Mode</th>
+                      <th>Findings</th>
+                      <th>Model</th>
+                      <th>Duration</th>
+                      <th>Date</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sessions.map((s) => {
+                      const m = s.metrics || {};
+                      const ver = Number(m.verified_count || 0);
+                      const caught = Math.max(0, Number(m.total_candidates || 0) - ver);
+                      return (
+                        <tr key={s.run_id}>
+                          <td>
+                            <Link className="row-link" to={`/studio/r/${encodeURIComponent(repoId!)}/${encodeURIComponent(s.run_id)}`}>
+                              <span className="ocr-mono">{s.target_label}</span>
+                            </Link>
+                            {s.branch_name && s.branch_name !== 'main' && (
+                              <span className="ocr-badge warn" style={{ marginLeft: 6 }}>{s.branch_name}</span>
+                            )}
+                          </td>
+                          <td>{s.mode}</td>
+                          <td>
+                            <span className="ocr-badge verified">{ver} verified</span>{' '}
+                            {caught > 0 && <span className="ocr-badge quarantined">{caught} filtered</span>}
+                          </td>
+                          <td>{s.model}</td>
+                          <td>{fmtDuration(m.duration_ms)}</td>
+                          <td>{fmtDate(s.created_at)}</td>
+                          <td>
+                            {s.previous_run_id ? (
+                              <Link className="check-link" to={`/studio/r/${encodeURIComponent(repoId!)}/compare?before=${encodeURIComponent(s.previous_run_id)}&after=${encodeURIComponent(s.run_id)}`}>
+                                Compare
+                              </Link>
+                            ) : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* REVIEW SESSION DETAIL (CodeRabbit-style PR Review View) */}
+          {!loading && inSessionView && run && (() => {
+            const verifiedCount = run.metrics.verified_count ?? 0;
+            const filteredCount = Math.max(0, (run.metrics.total_candidates ?? 0) - verifiedCount);
+            return (
+              <section>
+                <div className="vp-pr-header">
+                  <div className="vp-pr-title-row">
+                    <Link className="ocr-back-link" to={`/studio/r/${encodeURIComponent(repoId!)}`} aria-label="Back to sessions"><BackChevron /></Link>
+                    <div>
+                      <h1>{currentRepo?.repo_name || 'Review'} · <span className="ocr-mono" style={{ fontSize: 14 }}>{run.target_label}</span></h1>
+                      <div className="vp-field-hint" style={{ margin: 0 }}>
+                        Run <code>{trunc(run.run_id, 14)}</code> · {fmtDate(run.created_at)}
+                        {run.branch_name && run.branch_name !== 'main' ? ` · branch: ${run.branch_name}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <a className="ocr-btn" href={`/api/runs/${encodeURIComponent(run.run_id)}/export`} download>HTML</a>
+                    <a className="ocr-btn" href={`/api/runs/${encodeURIComponent(run.run_id)}/export.sarif`} download>SARIF</a>
+                    <button type="button" className="vp-btn-emerald" style={{ height: 32, padding: '0 12px', fontSize: 12.5 }} onClick={handlePostGithub}>
+                      Post to GitHub PR
+                    </button>
+                  </div>
+                </div>
+
+                {/* 1-Line Verdict Strip — Findings sit right above the fold */}
+                <div className="vp-verdict-strip">
+                  <span className="vp-verdict-main">
+                    <span className={`vp-verdict-pill ${verifiedCount > 0 ? 'issues' : 'clean'}`}>
+                      {verifiedCount > 0 ? `${verifiedCount} issue${verifiedCount === 1 ? '' : 's'} to review` : 'No verified issues'}
+                    </span>
+                  </span>
+                  <span><strong>{run.metrics.files_changed ?? 0}</strong> file(s) reviewed</span>
+                  <span><strong>{filteredCount}</strong> false alarm(s) filtered</span>
+                  <span>Model: <code>{run.model}</code></span>
+                  <span>{fmtDuration(run.metrics.duration_ms)}</span>
                 </div>
 
                 {run.warnings.length > 0 && (
-                  <div style={{ padding: '10px 14px', borderRadius: 6, background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.3)', color: '#fcd34d', marginBottom: 16, fontSize: 13 }}>
-                    {run.warnings.join(' · ')}
+                  <div className="vp-alert warn">{run.warnings.join(' · ')}</div>
+                )}
+
+                <div className="ocr-tabs" style={{ marginTop: 0 }}>
+                  <button type="button" className="ocr-tab" aria-current={sessionTab === 'findings' ? 'page' : undefined} onClick={() => setSearchParams({})}>
+                    Review Findings ({verifiedCount})
+                  </button>
+                  <button type="button" className="ocr-tab" aria-current={sessionTab === 'files' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'files' })}>
+                    Changed Files ({run.diff_files.length})
+                  </button>
+                  <button type="button" className="ocr-tab" aria-current={sessionTab === 'verification' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'verification' })}>
+                    Verification &amp; Traces
+                  </button>
+                  <button type="button" className="ocr-tab" aria-current={sessionTab === 'trajectory' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'trajectory' })}>
+                    Branch / Replay
+                  </button>
+                </div>
+
+                {sessionTab === 'findings' && (
+                  <>
+                    <div className="vp-filter-bar">
+                      <div className="vp-seg-tabs">
+                        <button type="button" className={`vp-seg-tab ${gateFilter === 'verified' ? 'is-active' : ''}`} onClick={() => setGateFilter('verified')}>
+                          Verified ({verifiedCount})
+                        </button>
+                        <button type="button" className={`vp-seg-tab ${gateFilter === 'quarantined' ? 'is-active' : ''}`} onClick={() => setGateFilter('quarantined')}>
+                          Filtered out ({filteredCount})
+                        </button>
+                        <button type="button" className={`vp-seg-tab ${gateFilter === 'all' ? 'is-active' : ''}`} onClick={() => setGateFilter('all')}>
+                          All ({run.findings.length})
+                        </button>
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <select className="vp-filter-select" value={sevFilter} onChange={(e) => setSevFilter(e.target.value)}>
+                          <option value="all">All severities</option>
+                          <option value="critical">Critical</option>
+                          <option value="high">High</option>
+                          <option value="medium">Medium</option>
+                          <option value="low">Low</option>
+                        </select>
+                        <select className="vp-filter-select" value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
+                          <option value="all">All categories</option>
+                          {Array.from(new Set(run.findings.map((f) => f.category))).map((c) => (
+                            <option key={c} value={c}>{c}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {groupedByFile.length === 0 ? (
+                      <div className="vp-card" style={{ textAlign: 'center', padding: 36, color: '#8b949e' }}>
+                        No findings match this filter.
+                        {gateFilter === 'verified' && filteredCount > 0 && (
+                          <div style={{ marginTop: 10 }}>
+                            <button type="button" className="ocr-btn" onClick={() => setGateFilter('quarantined')}>
+                              Inspect {filteredCount} filtered-out candidate(s)
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      groupedByFile.map(([path, items]) => (
+                        <details key={path} open className="ocr-file-group" style={{ marginBottom: 14 }}>
+                          <summary>
+                            <span>{path}</span>
+                            <span className="ocr-badge">{items.length} comment{items.length === 1 ? '' : 's'}</span>
+                          </summary>
+                          <div className="ocr-file-group-body">
+                            {items.map((f) => renderFindingCard(f, true))}
+                          </div>
+                        </details>
+                      ))
+                    )}
+                  </>
+                )}
+
+                {sessionTab === 'files' && (
+                  <div>
+                    {run.diff_files.map((df, i) => {
+                      const p = df.new_path && df.new_path !== '/dev/null' ? df.new_path : df.old_path;
+                      return (
+                        <details key={i} open={i < 3} className="vp-diff-block" style={{ marginBottom: 12 }}>
+                          <summary className="vp-diff-head" style={{ cursor: 'pointer', listStyle: 'none' }}>
+                            <span style={{ color: '#f0f6fc', fontWeight: 600 }}>{p}</span>
+                            <span>{df.status} · {df.hunks.length} hunk{df.hunks.length === 1 ? '' : 's'}</span>
+                          </summary>
+                          <div className="vp-diff-lines">
+                            {df.raw_diff.split('\n').map((ln, idx) => {
+                              const cls = ln.startsWith('+') && !ln.startsWith('+++')
+                                ? 'add'
+                                : ln.startsWith('-') && !ln.startsWith('---')
+                                  ? 'del'
+                                  : 'ctx';
+                              return (
+                                <div key={idx} className={`vp-diff-line ${cls}`}>
+                                  <span>{ln}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </details>
+                      );
+                    })}
                   </div>
                 )}
 
-                <div className="ocr-summary-block">
-                  <h3>Coverage &amp; Anti-Hallucination Gate</h3>
-                  <div className="ocr-stat-grid">
-                    <div><div className="ocr-stat-label">Verified Findings</div><div className="ocr-stat-value accent">{run.metrics.verified_count ?? 0}</div></div>
-                    <div><div className="ocr-stat-label">Hallucinations Caught</div><div className="ocr-stat-value danger">{Math.max(0, (run.metrics.total_candidates ?? 0) - (run.metrics.verified_count ?? 0))}</div></div>
-                    <div><div className="ocr-stat-label">Ungrounded</div><div className="ocr-stat-value">{run.metrics.quarantined_ungrounded ?? 0}</div></div>
-                    <div><div className="ocr-stat-label">Citation Drops</div><div className="ocr-stat-value">{run.metrics.quarantined_citation ?? 0}</div></div>
-                    <div><div className="ocr-stat-label">Eval / Fact Drops</div><div className="ocr-stat-value">{(run.metrics.quarantined_eval ?? 0) + (run.metrics.quarantined_fact_check ?? 0)}</div></div>
-                    <div><div className="ocr-stat-label">Memory Suppressed</div><div className="ocr-stat-value">{run.metrics.suppressed_memory ?? 0}</div></div>
-                  </div>
-                </div>
-
-                <div className="ocr-summary-block">
-                  <h3>Token Usage &amp; Evals</h3>
-                  <div className="ocr-stat-grid">
-                    <div><div className="ocr-stat-label">Total Tokens</div><div className="ocr-stat-value">{Number(run.metrics.total_tokens || 0).toLocaleString()}</div></div>
-                    <div><div className="ocr-stat-label">LLM Calls</div><div className="ocr-stat-value">{Number(run.metrics.llm_calls || 0)}</div></div>
-                    <div><div className="ocr-stat-label">Avg Faithfulness</div><div className="ocr-stat-value">{Number(run.metrics.avg_faithfulness || 0).toFixed(2)}</div></div>
-                    <div><div className="ocr-stat-label">Avg Groundedness</div><div className="ocr-stat-value">{Number(run.metrics.avg_groundedness || 0).toFixed(2)}</div></div>
-                    <div><div className="ocr-stat-label">Observations</div><div className="ocr-stat-value">{run.observations.length}</div></div>
-                    <div><div className="ocr-stat-label">OTel Spans</div><div className="ocr-stat-value">{run.spans.length}</div></div>
-                  </div>
-                </div>
-
-                <div className="ocr-comments-section">
-                  <h3>Review Comments ({run.metrics.verified_count ?? 0} verified · {Math.max(0, (run.metrics.total_candidates ?? 0) - (run.metrics.verified_count ?? 0))} quarantined)</h3>
-
-                  <div className="ocr-filter-row">
-                    <span className="ocr-filter-label">Gate</span>
-                    {(['all', 'verified', 'quarantined'] as const).map((g) => (
-                      <button key={g} type="button" className={`ocr-filter-chip ${gateFilter === g ? 'is-active' : ''}`} onClick={() => setGateFilter(g)}>
-                        {g === 'all' ? `All (${run.findings.length})` : g === 'verified' ? `Verified (${run.metrics.verified_count ?? 0})` : 'Quarantined'}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="ocr-filter-row">
-                    <span className="ocr-filter-label">Severity</span>
-                    {['all', 'critical', 'high', 'medium', 'low'].map((s) => (
-                      <button key={s} type="button" className={`ocr-filter-chip ${sevFilter === s ? 'is-active' : ''}`} onClick={() => setSevFilter(s)}>
-                        {s}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="ocr-filter-row">
-                    <span className="ocr-filter-label">Category</span>
-                    {['all', ...Array.from(new Set(run.findings.map((f) => f.category)))].map((c) => (
-                      <button key={c} type="button" className={`ocr-filter-chip ${catFilter === c ? 'is-active' : ''}`} onClick={() => setCatFilter(c)}>
-                        {c}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="ocr-marks-row">
-                    <span>{Object.keys(marks).length} marked</span>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={hideMarked}
-                        onChange={(e) => {
-                          setHideMarked(e.target.checked);
-                          try { localStorage.setItem('veripr-viewer-hide-marked', e.target.checked ? '1' : '0'); } catch {}
-                        }}
-                      />
-                      Hide marked
-                    </label>
-                  </div>
-
-                  {groupedByFile.length === 0 ? (
-                    <p style={{ color: '#8b949e', textAlign: 'center', padding: 20 }}>No findings match the current filter.</p>
-                  ) : groupedByFile.map(([path, items]) => (
-                    <details key={path} open className="ocr-file-group">
-                      <summary>
-                        <span>{path}</span>
-                        <span className="ocr-badge">{items.length} comment{items.length === 1 ? '' : 's'}</span>
-                      </summary>
-                      <div className="ocr-file-group-body">
-                        {items.map((f) => renderFindingCard(f, true))}
+                {sessionTab === 'verification' && (
+                  <>
+                    <div className="ocr-summary-block">
+                      <h3>Anti-Hallucination Metrics &amp; Eval Usage</h3>
+                      <div className="ocr-stat-grid">
+                        <div><div className="ocr-stat-label">Verified</div><div className="ocr-stat-value accent">{verifiedCount}</div></div>
+                        <div><div className="ocr-stat-label">Filtered Out</div><div className="ocr-stat-value danger">{filteredCount}</div></div>
+                        <div><div className="ocr-stat-label">Avg Faithfulness</div><div className="ocr-stat-value">{Number(run.metrics.avg_faithfulness || 0).toFixed(2)}</div></div>
+                        <div><div className="ocr-stat-label">Avg Groundedness</div><div className="ocr-stat-value">{Number(run.metrics.avg_groundedness || 0).toFixed(2)}</div></div>
+                        <div><div className="ocr-stat-label">Total Tokens</div><div className="ocr-stat-value">{Number(run.metrics.total_tokens || 0).toLocaleString()}</div></div>
+                        <div><div className="ocr-stat-label">LLM Calls</div><div className="ocr-stat-value">{Number(run.metrics.llm_calls || 0)}</div></div>
                       </div>
-                    </details>
-                  ))}
-                </div>
+                    </div>
 
-                <div className="ocr-comments-section">
-                  <h3>Files Reviewed ({run.diff_files.length})</h3>
-                  {run.diff_files.map((df, i) => {
-                    const p = df.new_path && df.new_path !== '/dev/null' ? df.new_path : df.old_path;
-                    return (
-                      <details key={i} className="ocr-file-group">
-                        <summary>
-                          <span>{p}</span>
-                          <span className="ocr-badge">{df.status} · {df.hunks.length} hunk{df.hunks.length === 1 ? '' : 's'}</span>
-                        </summary>
-                        <div className="ocr-file-group-body">
-                          <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: '#000', fontSize: 12, overflowX: 'auto' }}>{df.raw_diff}</pre>
-                        </div>
-                      </details>
-                    );
-                  })}
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="ocr-comments-section">
-                  <h3>Summary &amp; Citation Validation</h3>
-                  <p style={{ fontSize: 13, color: '#9da7b3', marginBottom: 10 }}>
-                    Summary Citations Valid: <strong>{run.summary_citations_valid ? 'Yes' : 'Flagged'}</strong> · Trace ID: <span className="ocr-mono">{run.trace_id || '-'}</span>
-                  </p>
-                  <pre style={{ margin: 0, padding: 14, borderRadius: 6, background: '#000', border: '1px solid #21262d', whiteSpace: 'pre-wrap', fontSize: 13 }}>
-                    {run.summary_markdown || 'No summary markdown recorded.'}
-                  </pre>
-                </div>
-
-                <div className="ocr-comments-section">
-                  <h3>Evidence &amp; Observation Ledger</h3>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
-                    {run.observations.map((o) => (
-                      <button
-                        key={o.obs_id}
-                        type="button"
-                        className={`ocr-filter-chip ${selectedObs?.obs_id === o.obs_id ? 'is-active' : ''}`}
-                        onClick={() => setSelectedObsId(o.obs_id)}
-                      >
-                        {o.obs_id} · {o.tool_name}
-                      </button>
-                    ))}
-                  </div>
-                  {selectedObs ? (
-                    <div style={{ padding: 14, borderRadius: 6, border: '1px solid #30363d', background: '#000' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-                        <strong>[[{selectedObs.obs_id}]] · {selectedObs.tool_name}</strong>
-                        <span className={`ocr-badge ${selectedObs.ok ? 'verified' : 'quarantined'}`}>{selectedObs.ok ? 'OK' : selectedObs.error_class || 'Error'}</span>
-                      </div>
-                      <p style={{ fontSize: 12.5, color: '#9da7b3', marginBottom: 8 }}>
-                        Target: <span className="ocr-mono">{selectedObs.target}</span> — {selectedObs.summary}
-                      </p>
-                      <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: '#0d1117', fontSize: 12, maxHeight: 320, overflow: 'auto' }}>
-                        {selectedObs.excerpt || selectedObs.summary}
+                    <div className="vp-card">
+                      <div className="vp-field-label">Executive Summary (Citations Valid: {run.summary_citations_valid ? 'Yes' : 'Flagged'})</div>
+                      <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 13, color: '#c9d1d9', lineHeight: 1.55 }}>
+                        {run.summary_markdown || 'No summary recorded.'}
                       </pre>
                     </div>
-                  ) : <p style={{ color: '#8b949e' }}>No observations recorded.</p>}
-                </div>
 
-                <div className="ocr-comments-section">
-                  <h3>OpenTelemetry &amp; Future AGI Trace Waterfall</h3>
-                  <div className="ocr-table-scroll">
-                    <table className="ocr-table">
-                      <thead><tr><th>Span</th><th>Duration</th><th>Status</th><th>Attributes</th></tr></thead>
-                      <tbody>
-                        {run.spans.map((sp) => (
-                          <tr key={sp.span_id}>
-                            <td style={{ color: '#f0f6fc', fontWeight: 500 }}>{sp.name}</td>
-                            <td><span className="ocr-mono">{Number(sp.duration_ms || 0).toFixed(2)} ms</span></td>
-                            <td><span className={`ocr-badge ${sp.status === 'OK' ? 'verified' : 'quarantined'}`}>{sp.status}</span></td>
-                            <td><span className="ocr-mono">{JSON.stringify(sp.attributes)}</span></td>
-                          </tr>
+                    <div className="vp-card">
+                      <div className="vp-field-label">Observation Ledger ({run.observations.length} verbatim evidence excerpts)</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+                        {run.observations.map((o) => (
+                          <button
+                            key={o.obs_id}
+                            type="button"
+                            className={`ocr-filter-chip ${selectedObs?.obs_id === o.obs_id ? 'is-active' : ''}`}
+                            onClick={() => setSelectedObsId(o.obs_id)}
+                          >
+                            {o.obs_id} · {o.tool_name}
+                          </button>
                         ))}
-                      </tbody>
-                    </table>
+                      </div>
+                      {selectedObs ? (
+                        <div style={{ padding: 12, borderRadius: 8, border: '1px solid #262c36', background: '#07090b' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                            <strong>[[{selectedObs.obs_id}]] · {selectedObs.tool_name}</strong>
+                            <span className={`ocr-badge ${selectedObs.ok ? 'verified' : 'quarantined'}`}>{selectedObs.ok ? 'OK' : 'Error'}</span>
+                          </div>
+                          <div className="vp-field-hint" style={{ marginTop: 0, marginBottom: 8 }}>{selectedObs.target} — {selectedObs.summary}</div>
+                          <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: '#0d1117', fontSize: 12, maxHeight: 280, overflow: 'auto' }}>
+                            {selectedObs.excerpt || selectedObs.summary}
+                          </pre>
+                        </div>
+                      ) : (
+                        <p className="vp-field-hint">No observations recorded.</p>
+                      )}
+                    </div>
+
+                    <div className="vp-card">
+                      <div className="vp-field-label">OpenTelemetry &amp; Future AGI Trace Waterfall ({run.spans.length} spans)</div>
+                      <div className="ocr-table-scroll">
+                        <table className="ocr-table">
+                          <thead><tr><th>Span</th><th>Duration</th><th>Status</th><th>Attributes</th></tr></thead>
+                          <tbody>
+                            {run.spans.map((sp) => (
+                              <tr key={sp.span_id}>
+                                <td style={{ color: '#f0f6fc', fontWeight: 500 }}>{sp.name}</td>
+                                <td><span className="ocr-mono">{Number(sp.duration_ms || 0).toFixed(2)} ms</span></td>
+                                <td><span className={`ocr-badge ${sp.status === 'OK' ? 'verified' : 'quarantined'}`}>{sp.status}</span></td>
+                                <td><span className="ocr-mono" style={{ fontSize: 11 }}>{JSON.stringify(sp.attributes)}</span></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {sessionTab === 'trajectory' && (
+                  <TrajectoryExplorer
+                    runId={run.run_id}
+                    repoId={repoId}
+                    repoPath={run.repo_path}
+                    defaultModel={health?.model || run.model}
+                    fallbackModel={health?.fallback_model}
+                    onBranchCreated={loadRouteData}
+                    onOpenRun={openRunById}
+                  />
+                )}
+              </section>
+            );
+          })()}
+
+          {/* COMPARE VIEW */}
+          {!loading && isCompareRoute && compareData && (
+            <section>
+              <div className="vp-pr-header">
+                <div className="vp-pr-title-row">
+                  <Link className="ocr-back-link" to={`/studio/r/${encodeURIComponent(repoId || '')}`} aria-label="Back to sessions"><BackChevron /></Link>
+                  <div>
+                    <h1>Compare Sessions</h1>
+                    <div className="vp-field-hint" style={{ margin: 0 }}>
+                      <code>{trunc(compareData.before.run_id, 14)}</code> → <code>{trunc(compareData.after.run_id, 14)}</code>
+                    </div>
                   </div>
                 </div>
-              </>
-            )}
-          </section>
-        )}
+              </div>
+              {compareData.warning && <div className="vp-alert warn">{compareData.warning}</div>}
+              {compareData.buckets.map((b) => (
+                <div key={b.key} className={`ocr-compare-bucket ${b.key}`}>
+                  <h3 style={{ margin: '0 0 12px', fontSize: 15, color: '#f0f6fc' }}>{b.title} ({b.findings.length})</h3>
+                  {b.findings.length === 0 ? (
+                    <p style={{ color: '#8b949e', fontSize: 13 }}>No {b.title.toLowerCase()} findings.</p>
+                  ) : (
+                    b.findings.map((f) => renderFindingCard(f, false))
+                  )}
+                </div>
+              ))}
+            </section>
+          )}
+        </main>
+      </div>
 
-        {/* VIEW 4: SESSION COMPARE */}
-        {!loading && isCompareRoute && compareData && (
-          <section>
-            <div className="ocr-page-heading">
-              <Link className="ocr-back-link" to={`/studio/r/${encodeURIComponent(repoId || '')}`} aria-label="Back to sessions"><BackChevron /></Link>
-              <h1>Compare Sessions</h1>
-            </div>
-            <div className="ocr-meta" style={{ marginBottom: 18 }}>
-              <span><strong>Before</strong> <span className="ocr-mono">{trunc(compareData.before.run_id, 14)}</span> ({compareData.before.target_label})</span>
-              <span><strong>After</strong> <span className="ocr-mono">{trunc(compareData.after.run_id, 14)}</span> ({compareData.after.target_label})</span>
-              <span><strong>Mode</strong> <span className="ocr-mono">{compareData.after.mode}</span></span>
-            </div>
-            {compareData.warning && (
-              <div style={{ padding: '10px 14px', borderRadius: 6, background: 'rgba(245,158,11,0.14)', color: '#fcd34d', marginBottom: 16, fontSize: 13 }}>
-                {compareData.warning}
-              </div>
-            )}
-            {compareData.buckets.map((b) => (
-              <div key={b.key} className={`ocr-compare-bucket ${b.key}`}>
-                <h3 style={{ margin: '0 0 12px', fontSize: 15, color: '#f0f6fc' }}>{b.title} ({b.findings.length})</h3>
-                {b.findings.length === 0 ? (
-                  <p style={{ color: '#8b949e', fontSize: 13 }}>No {b.title.toLowerCase()} findings.</p>
-                ) : b.findings.map((f) => renderFindingCard(f, false))}
-              </div>
-            ))}
-          </section>
-        )}
-        <SetupWizardModal
-          open={setupWizardOpen}
-          onClose={() => setSetupWizardOpen(false)}
-          onSaved={() => {
-            apiJson<HealthInfo>('/api/health').then(setHealth).catch(() => {});
-          }}
-        />
-      </main>
+      <SetupWizardModal
+        open={setupWizardOpen}
+        onClose={() => setSetupWizardOpen(false)}
+        onSaved={() => {
+          apiJson<HealthInfo>('/api/health').then(setHealth).catch(() => {});
+        }}
+      />
       <Footer />
     </div>
   );
