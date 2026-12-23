@@ -839,10 +839,10 @@ class VeriPRTrajectLayer:
                     }
                 )
 
-        # Gather local lineage (parent & child branches in SQLite)
+        # Gather local lineage (parent & child branches in SQLite, scoped to run owner)
         lineage: list[dict[str, Any]] = []
         if memory is not None:
-            all_runs = memory.list_runs(limit=200)
+            all_runs = memory.list_runs(limit=200, owner_id=run.owner_id or "local")
             for cand in all_runs:
                 cid = str(cand["run_id"])
                 c_parent = cand.get("parent_run_id")
@@ -1294,6 +1294,7 @@ def run_counterfactual_demo(
     run_id: str | None = None,
     alt_model: str | None = None,
     rule_preset: str = "security_api.md",
+    owner_id: str = "local",
     traject_layer: VeriPRTrajectLayer | None = None,
     backend: Any = None,
 ) -> dict[str, Any]:
@@ -1305,7 +1306,7 @@ def run_counterfactual_demo(
     primary_model = (os.getenv("VERIPR_MODEL") or "gemini-3.5-flash-lite").strip()
 
     if run_id:
-        base_run = memory.get_run(run_id)
+        base_run = memory.get_run(run_id, owner_id=owner_id)
         if base_run is None:
             raise KeyError(f"Run {run_id} not found")
         chosen_model = (alt_model or base_run.model).strip()
@@ -1318,6 +1319,7 @@ def run_counterfactual_demo(
             branch_name=f"cf/demo-{chosen_rule.replace('.md', '')}-{uuid.uuid4().hex[:5]}",
             model=chosen_model,
             rule_preset=chosen_rule,
+            owner_id=owner_id,
             prompt_override=(
                 "Counterfactual Demo Audit: apply this team rule set strictly. Only submit findings grounded verbatim with [[obs-xxxxxx]] evidence."
             ),
@@ -1338,6 +1340,7 @@ def run_counterfactual_demo(
         demo_repo,
         base_diffs,
         target_label=f"{target_label} [demo-baseline:default]",
+        owner_id=owner_id,
         rule_preset="default.md",
         prompt_override=(
             "Strict minimal surface lint pass ONLY: focus solely on Python syntax errors or undefined variable typos; ignore application logic/security unless a syntax crash occurs."
@@ -1357,6 +1360,7 @@ def run_counterfactual_demo(
         branch_name=f"cf/demo-security-{uuid.uuid4().hex[:5]}",
         model=cf_model,
         rule_preset=rule_preset or "security_api.md",
+        owner_id=owner_id,
         prompt_override=(
             "Full enterprise OWASP & Security Audit (`security_api.md`): check SQL injection, hardcoded auth bypasses, sensitive data exposure, and path traversal, citing exact [[obs-xxxxxx]] observations."
         ),

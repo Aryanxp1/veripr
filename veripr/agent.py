@@ -378,12 +378,13 @@ class VeriPRAgent:
         include_paths: list[str] | None = None,
         exclude_globs: list[str] | None = None,
         max_files: int = 12,
+        owner_id: str = "local",
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> ReviewRun:
         resolved_dir, resolved_pr, is_remote = resolve_target_input(str(repo_path), pr_ref=pr_ref)
         if resolved_pr:
             diff_files, label = fetch_github_pr_diff(resolved_pr)
-            return self.review_diff_files(resolved_dir, diff_files, target_label=label, on_event=on_event)
+            return self.review_diff_files(resolved_dir, diff_files, target_label=label, owner_id=owner_id, on_event=on_event)
 
         effective_mode = mode
         if is_remote and mode in ("workspace", "staged"):
@@ -400,7 +401,7 @@ class VeriPRAgent:
             exclude_globs=exclude_globs,
             max_files=max_files,
         )
-        return self.review_diff_files(resolved_dir, diff_files, target_label=target_label, on_event=on_event)
+        return self.review_diff_files(resolved_dir, diff_files, target_label=target_label, owner_id=owner_id, on_event=on_event)
 
     def review_diff_files(
         self,
@@ -408,6 +409,7 @@ class VeriPRAgent:
         diff_files: list[DiffFile],
         *,
         target_label: str = "diff",
+        owner_id: str = "local",
         on_event: Callable[[dict[str, Any]], None] | None = None,
         rule_preset: str | None = None,
         rule_override_text: str | None = None,
@@ -418,6 +420,7 @@ class VeriPRAgent:
             Path(repo_path).resolve(),
             diff_files,
             target_label=target_label,
+            owner_id=owner_id,
             on_event=on_event,
             rule_preset=rule_preset,
             rule_override_text=rule_override_text,
@@ -437,6 +440,7 @@ class VeriPRAgent:
         prompt_override: str | None = None,
         min_faithfulness: float | None = None,
         enable_fact_check: bool | None = None,
+        owner_id: str | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> ReviewRun:
         """Fork an existing ReviewRun at `from_step` and genuinely re-run VeriPR live."""
@@ -524,6 +528,7 @@ class VeriPRAgent:
                 Path(parent_run.repo_path).resolve(),
                 [df.model_copy(deep=True) for df in parent_run.diff_files],
                 target_label=f"{parent_run.target_label} [branch:{effective_branch}]",
+                owner_id=owner_id or parent_run.owner_id or "local",
                 on_event=on_event,
                 rule_preset=rule_preset,
                 rule_override_text=rule_override_text,
@@ -551,6 +556,7 @@ class VeriPRAgent:
         diff_files: list[DiffFile],
         *,
         target_label: str = "diff",
+        owner_id: str = "local",
         on_event: Callable[[dict[str, Any]], None] | None = None,
         rule_preset: str | None = None,
         rule_override_text: str | None = None,
@@ -588,6 +594,7 @@ class VeriPRAgent:
 
         span_attrs: dict[str, Any] = {
             "veripr.run_id": run_id,
+            "veripr.owner_id": owner_id,
             "veripr.repo": str(repo_dir),
             "veripr.files": len(diff_files),
             "veripr.branch": branch_name,
@@ -604,6 +611,7 @@ class VeriPRAgent:
             if not diff_files:
                 run = ReviewRun(
                     run_id=run_id,
+                    owner_id=owner_id,
                     repo_path=str(repo_dir),
                     target_label=target_label,
                     created_at=created_at,
@@ -619,7 +627,7 @@ class VeriPRAgent:
                 return run
 
             # Stage 1: Deterministic rule matching (or seed restore when mid-trajectory branching)
-            dismissed_fps = self.memory.dismissed_fingerprints(str(repo_dir))
+            dismissed_fps = self.memory.dismissed_fingerprints(str(repo_dir), owner_id=owner_id)
             if seed_messages is not None:
                 messages = seed_messages
                 rules_matched = dict(seed_rules_matched or {})
@@ -647,7 +655,7 @@ class VeriPRAgent:
                         rule_prompt_blocks.append(f"### Counterfactual Rule Override\n{rule_override_text.strip()}")
                     _emit({"stage": "rules", "files": len(diff_files), "rules": len(seen_rules)})
 
-                feedback_notes = self.memory.recent_feedback_notes(str(repo_dir))
+                feedback_notes = self.memory.recent_feedback_notes(str(repo_dir), owner_id=owner_id)
                 memory_block = "\n".join(feedback_notes) if feedback_notes else "(no prior feedback in this repository)"
                 file_overview = "\n".join(
                     f"- `{df.display_path}` ({df.status}, {len(df.hunks)} hunk(s), rule=`{rules_matched.get(df.display_path, 'default.md')}`)"
@@ -1130,6 +1138,7 @@ class VeriPRAgent:
         override_desc = rule_preset or ("custom-rules" if rule_override_text else "")
         run = ReviewRun(
             run_id=run_id,
+            owner_id=owner_id,
             repo_path=str(repo_dir),
             target_label=target_label,
             created_at=created_at,

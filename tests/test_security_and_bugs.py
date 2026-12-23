@@ -247,13 +247,13 @@ def test_sql_comment_smuggling_branch_names_and_proxy_guards(
     assert ui_res.status_code == 200
     assert ui_res.headers.get("x-frame-options") == "DENY"
 
-    # 5. Cloud local-path restriction when RENDER is set blocks host filesystem scans
+    # 5. Public deploy (RENDER) fails closed: unauthenticated -> 401; authenticated host path/admin -> 403
     monkeypatch.setenv("RENDER", "true")
-    blocked_local = client.post("/api/review/preview", json={"repo_path": str(tmp_path), "mode": "scan"})
-    assert blocked_local.status_code == 403
-    assert client.post("/api/v1/admin/compact", json={}).status_code == 403
+    blocked_unauth = client.post("/api/review/preview", json={"repo_path": str(tmp_path), "mode": "scan"})
+    assert blocked_unauth.status_code == 401
+    assert client.post("/api/v1/admin/compact", json={}).status_code == 401
 
-    # 6. Optional VERIPR_ACCESS_TOKEN gates mutating API calls cleanly
+    # 6. VERIPR_ACCESS_TOKEN gates API calls cleanly; valid bearer still hits 403 local path & admin policies
     monkeypatch.setenv("VERIPR_ACCESS_TOKEN", "top-secret-token-123")
     unauth = client.post("/api/review/preview", json={"repo_path": str(tmp_path)})
     assert unauth.status_code == 401
@@ -264,3 +264,8 @@ def test_sql_comment_smuggling_branch_names_and_proxy_guards(
         json={"repo_path": str(tmp_path)},
     )
     assert authed.status_code == 403
+    assert client.post(
+        "/api/v1/admin/compact",
+        headers={"Authorization": "Bearer top-secret-token-123"},
+        json={},
+    ).status_code == 403

@@ -121,11 +121,13 @@ def build_compare_payload(
     before_id: str,
     after_id: str,
     scope: Literal["verified", "all"] = "verified",
+    *,
+    owner_id: str | None = None,
 ) -> dict[str, object]:
-    before_run = memory.get_run(before_id)
+    before_run = memory.get_run(before_id, owner_id=owner_id)
     if before_run is None:
         raise KeyError(f"Before run not found: {before_id}")
-    after_run = memory.get_run(after_id)
+    after_run = memory.get_run(after_id, owner_id=owner_id)
     if after_run is None:
         raise KeyError(f"After run not found: {after_id}")
 

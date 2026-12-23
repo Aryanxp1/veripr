@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import queue
@@ -34,6 +33,19 @@ from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_sa
 from .reporting import build_compare_payload, render_export_html, render_export_sarif
 from .rules import TeamRuleEngine
 from .sandbox import docker_daemon_available, is_sandbox_disabled_on_public_deploy, verify_patch_in_sandbox
+from .security import (
+    AuthPrincipal,
+    InMemoryRateLimiter,
+    SESSION_COOKIE_NAME,
+    auth_is_required,
+    classify_rate_limit_bucket,
+    create_session_token,
+    is_host_mutation_blocked,
+    is_public_deployment,
+    rate_limit_config,
+    resolve_request_principal,
+    verify_token,
+)
 from .tools import ObservationLedger
 from .trajectory import (
     VeriPRTrajectLayer,
@@ -53,6 +65,20 @@ _OBS_GET_TRACE_RE = re.compile(r"^traces/[A-Za-z0-9._-]+/(tree|cache|timeline)$"
 _OBS_POST_EXACT = {"branches/diff", "experiments/diff", "search/hybrid", "failures/cluster"}
 _OBS_POST_REPLAY_RE = re.compile(r"^replay/[A-Za-z0-9._-]+/[0-9]+$")
 _LOCAL_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+
+
+_PUBLIC_API_ALLOWLIST = {
+    ("GET", "/api/health"),
+    ("POST", "/api/auth/login"),
+    ("POST", "/api/auth/logout"),
+    ("GET", "/api/auth/me"),
+    ("GET", "/api/benchmark/e2e"),
+    ("GET", "/api/benchmark/public-prs"),
+}
+
+
+class LoginRequest(BaseModel):
+    token: str = Field(..., min_length=1, max_length=512)
 
 
 class ReviewRequest(BaseModel):
@@ -111,11 +137,7 @@ class GateProbeRequest(BaseModel):
 
 
 def _is_cloud_restricted() -> bool:
-    if os.getenv("VERIPR_DISALLOW_LOCAL_PATHS") == "1":
-        return True
-    if (os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_HOSTNAME")) and os.getenv("VERIPR_ALLOW_LOCAL_PATHS") != "1":
-        return True
-    return False
+    return is_public_deployment()
 
 
 def _enforce_local_path_policy(resolved_dir: Path, is_remote: bool) -> None:
@@ -143,29 +165,6 @@ def _enforce_local_path_policy(resolved_dir: Path, is_remote: bool) -> None:
     )
 
 
-def _check_optional_access_token(request: Request) -> JSONResponse | None:
-    """When VERIPR_ACCESS_TOKEN is configured, require matching Bearer or X-VeriPR-Token on mutating API routes."""
-    expected = (os.getenv("VERIPR_ACCESS_TOKEN") or "").strip()
-    if not expected:
-        return None
-    if request.method in {"GET", "HEAD", "OPTIONS"}:
-        return None
-    path = request.url.path
-    if not path.startswith("/api/"):
-        return None
-    if path in {"/api/trajectdb/query", "/api/v1/query", "/api/gate/probe"}:
-        return None
-    auth_header = (request.headers.get("authorization") or "").strip()
-    supplied = ""
-    if auth_header.lower().startswith("bearer "):
-        supplied = auth_header[7:].strip()
-    else:
-        supplied = (request.headers.get("x-veripr-token") or "").strip()
-    if not supplied or not hmac.compare_digest(supplied, expected):
-        return JSONResponse({"detail": "Unauthorized: valid VERIPR_ACCESS_TOKEN required."}, status_code=401)
-    return None
-
-
 class _SSESafeGZipMiddleware(GZipMiddleware):
     """Compress static assets & JSON while keeping SSE streams completely unbuffered."""
 
@@ -176,10 +175,31 @@ class _SSESafeGZipMiddleware(GZipMiddleware):
         await super().__call__(scope, receive, send)
 
 
+def _principal_owner_id(request: Request) -> str:
+    principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+    if principal is not None:
+        return principal.user_id
+    return "local"
+
+
+def _rate_limit_key(request: Request, principal: AuthPrincipal | None) -> str:
+    if principal is not None:
+        return f"user:{principal.user_id}"
+    client_host = request.client.host if request.client else "unknown"
+    return f"ip:{client_host}"
+
+
 def create_app(db_path: str | Path | None = None) -> FastAPI:
-    app = FastAPI(title="VeriPR Studio", version="0.1.0", docs_url="/api/docs", redoc_url="/api/redoc")
+    public_deploy = is_public_deployment()
+    app = FastAPI(
+        title="VeriPR Studio",
+        version="0.1.0",
+        docs_url=None if public_deploy else "/api/docs",
+        redoc_url=None if public_deploy else "/api/redoc",
+    )
     app.add_middleware(_SSESafeGZipMiddleware, minimum_size=500)
     memory = VeriPRMemoryStore(db_path)
+    limiter = InMemoryRateLimiter()
     tdb_cache_lock = threading.Lock()
     tdb_status_cache: dict[str, Any] = {"url": "", "ts": 0.0, "data": None}
 
@@ -212,9 +232,33 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             return JSONResponse({"detail": f"Forbidden Host header: {host_header}"}, status_code=403)
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not is_same_origin_request(request):
             return JSONResponse({"detail": "Cross-origin state-changing requests are forbidden."}, status_code=403)
-        auth_err = _check_optional_access_token(request)
-        if auth_err is not None:
-            return auth_err
+
+        path = request.url.path
+        method = request.method.upper()
+        principal: AuthPrincipal | None = None
+        if path.startswith("/api/"):
+            principal, auth_msg = resolve_request_principal(request)
+            request.state.principal = principal
+            is_public_route = (method, path) in _PUBLIC_API_ALLOWLIST or method == "OPTIONS"
+            if not is_public_route and principal is None:
+                return JSONResponse({"detail": auth_msg or "Unauthorized"}, status_code=401)
+            bucket = classify_rate_limit_bucket(method, path)
+            if bucket is not None:
+                lim, win = rate_limit_config(bucket)
+                allowed, remaining, retry_after = limiter.check(_rate_limit_key(request, principal), bucket, lim, win)
+                if not allowed:
+                    return JSONResponse(
+                        {"detail": f"Rate limit exceeded for '{bucket}' endpoint. Retry after {retry_after}s."},
+                        status_code=429,
+                        headers={
+                            "Retry-After": str(retry_after),
+                            "X-RateLimit-Limit": str(lim),
+                            "X-RateLimit-Remaining": "0",
+                        },
+                    )
+        else:
+            request.state.principal = None
+
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -247,8 +291,47 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Notice not found")
         return FileResponse(path, media_type="text/plain")
 
+    @app.post("/api/auth/login")
+    def auth_login(req: LoginRequest, request: Request) -> JSONResponse:
+        principal = verify_token(req.token, auth_method="bearer")
+        if principal is None:
+            return JSONResponse({"detail": "Invalid access token."}, status_code=401)
+        tok = create_session_token(principal.user_id)
+        resp = JSONResponse(
+            {"ok": True, "user_id": principal.user_id, "is_admin": principal.is_admin, "auth_method": "session"}
+        )
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=tok,
+            httponly=True,
+            samesite="lax",
+            secure=(request.url.scheme == "https" or is_public_deployment()),
+            max_age=43200,
+            path="/",
+        )
+        return resp
+
+    @app.post("/api/auth/logout")
+    def auth_logout() -> JSONResponse:
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        return resp
+
+    @app.get("/api/auth/me")
+    def auth_me(request: Request) -> dict[str, object]:
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        return {
+            "authenticated": principal is not None,
+            "user_id": principal.user_id if principal is not None else None,
+            "auth_method": principal.auth_method if principal is not None else None,
+            "is_admin": bool(principal.is_admin) if principal is not None else False,
+            "auth_required": auth_is_required(),
+            "public_deploy": is_public_deployment(),
+        }
+
     @app.get("/api/health")
-    def health() -> dict[str, object]:
+    def health(request: Request) -> dict[str, object]:
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
         tdb_status = _cached_tdb_status()
         sb_disabled = is_sandbox_disabled_on_public_deploy()
         sb_docker_ok = False if sb_disabled else docker_daemon_available(timeout=0.5)[0]
@@ -258,6 +341,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "has_future_agi_keys": bool(os.getenv("FI_API_KEY") and os.getenv("FI_SECRET_KEY")),
             "has_github_token": bool(os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")),
             "cloud_restricted": _is_cloud_restricted(),
+            "public_deploy": is_public_deployment(),
+            "host_mutations_disabled": is_host_mutation_blocked(),
+            "auth_required": auth_is_required(),
+            "authenticated": principal is not None,
+            "user_id": principal.user_id if principal is not None else None,
             "sandbox_disabled_public": sb_disabled,
             "sandbox_docker_available": sb_docker_ok,
             "model": os.getenv("VERIPR_MODEL") or "gpt-4o-mini",
@@ -268,10 +356,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         }
 
     @app.get("/api/rules")
-    def list_rules(repo_id: str | None = Query(default=None)) -> dict[str, object]:
+    def list_rules(request: Request, repo_id: str | None = Query(default=None)) -> dict[str, object]:
+        owner_id = _principal_owner_id(request)
         target_repo: str | None = None
         if repo_id:
-            repo_meta, _ = memory.list_repo_sessions(repo_id, limit=1)
+            repo_meta, _ = memory.list_repo_sessions(repo_id, limit=1, owner_id=owner_id)
             if repo_meta is not None:
                 cand = Path(str(repo_meta["repo_path"]))
                 if cand.is_dir():
@@ -280,16 +369,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/memory/feedback")
     def list_memory_feedback(
+        request: Request,
         repo_id: str | None = Query(default=None),
         decision: Literal["approved", "rejected", "applied"] | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> dict[str, object]:
+        owner_id = _principal_owner_id(request)
         target_repo: str | None = None
         if repo_id:
-            repo_meta, _ = memory.list_repo_sessions(repo_id, limit=1)
+            repo_meta, _ = memory.list_repo_sessions(repo_id, limit=1, owner_id=owner_id)
             if repo_meta is not None:
                 target_repo = str(repo_meta["repo_path"])
-        items = memory.list_feedback(target_repo, decision=decision, limit=limit)
+        items = memory.list_feedback(target_repo, decision=decision, limit=limit, owner_id=owner_id)
         return {"count": len(items), "items": items}
 
     @app.get("/api/trajectdb/status")
@@ -300,6 +391,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/trajectdb/start")
     def trajectdb_start() -> dict[str, object]:
+        if is_host_mutation_blocked():
+            raise HTTPException(
+                status_code=403,
+                detail="Starting local TrajectDB processes is disabled on public deployments.",
+            )
         res = VeriPRTrajectLayer(timeout=1.5).start_server()
         _invalidate_tdb_cache()
         if not res.get("ok"):
@@ -331,25 +427,28 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/trajectories/diff")
     def diff_trajectories(
+        request: Request,
         base: str = Query(..., min_length=1),
         branch: str = Query(..., min_length=1),
     ) -> dict[str, object]:
-        base_run = memory.get_run(base)
-        branch_run = memory.get_run(branch)
+        owner_id = _principal_owner_id(request)
+        base_run = memory.get_run(base, owner_id=owner_id)
+        branch_run = memory.get_run(branch, owner_id=owner_id)
         if base_run is None or branch_run is None:
             raise HTTPException(status_code=404, detail="One or both runs not found")
         return VeriPRTrajectLayer(timeout=2.0).diff_trajectories(base_run, branch_run)
 
     @app.get("/api/trajectories/{run_id}/timeline")
-    def trajectory_timeline(run_id: str) -> dict[str, object]:
-        run = memory.get_run(run_id)
+    def trajectory_timeline(run_id: str, request: Request) -> dict[str, object]:
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         return VeriPRTrajectLayer(timeout=2.0).get_timeline(run, memory)
 
     @app.post("/api/trajectories/{run_id}/branch")
-    def branch_trajectory(run_id: str, req: BranchReviewRequest) -> dict[str, object]:
-        parent_run = memory.get_run(run_id)
+    def branch_trajectory(run_id: str, req: BranchReviewRequest, request: Request) -> dict[str, object]:
+        owner_id = _principal_owner_id(request)
+        parent_run = memory.get_run(run_id, owner_id=owner_id)
         if parent_run is None:
             raise HTTPException(status_code=404, detail="Parent run not found")
         try:
@@ -366,6 +465,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 prompt_override=req.prompt_override,
                 min_faithfulness=req.min_faithfulness,
                 enable_fact_check=req.enable_fact_check,
+                owner_id=owner_id,
             )
             diff = layer.diff_trajectories(parent_run, branched)
             return {"run": branched.model_dump(), "diff": diff}
@@ -375,8 +475,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.post("/api/trajectories/{run_id}/branch/stream")
-    def branch_trajectory_stream(run_id: str, req: BranchReviewRequest) -> StreamingResponse:
-        parent_run = memory.get_run(run_id)
+    def branch_trajectory_stream(run_id: str, req: BranchReviewRequest, request: Request) -> StreamingResponse:
+        owner_id = _principal_owner_id(request)
+        parent_run = memory.get_run(run_id, owner_id=owner_id)
         if parent_run is None:
             raise HTTPException(status_code=404, detail="Parent run not found")
         try:
@@ -399,6 +500,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     prompt_override=req.prompt_override,
                     min_faithfulness=req.min_faithfulness,
                     enable_fact_check=req.enable_fact_check,
+                    owner_id=owner_id,
                     on_event=lambda ev: q.put(("step", ev)),
                 )
                 diff = layer.diff_trajectories(parent_run, branched)
@@ -420,13 +522,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return StreamingResponse(_iter_sse(), media_type="text/event-stream")
 
     @app.post("/api/trajectories/counterfactual-demo")
-    def counterfactual_demo(req: CounterfactualDemoRequest) -> dict[str, object]:
+    def counterfactual_demo(req: CounterfactualDemoRequest, request: Request) -> dict[str, object]:
+        owner_id = _principal_owner_id(request)
         try:
             return run_counterfactual_demo(
                 memory,
                 run_id=req.run_id,
                 alt_model=req.alt_model,
                 rule_preset=req.rule_preset,
+                owner_id=owner_id,
                 traject_layer=VeriPRTrajectLayer(timeout=3.0),
             )
         except KeyError as exc:
@@ -448,6 +552,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/benchmark/e2e/run")
     def benchmark_e2e_run(model: str | None = Query(default=None)) -> dict[str, object]:
+        if is_host_mutation_blocked():
+            raise HTTPException(
+                status_code=403,
+                detail="Triggering live E2E benchmark runs is disabled on public deployments.",
+            )
         try:
             res = run_e2e_benchmark(model=model, save_path=_DEFAULT_E2E_REPORT)
             res["available"] = True
@@ -596,36 +705,37 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         }
 
     @app.get("/api/runs")
-    def list_runs() -> list[dict[str, object]]:
-        return memory.list_runs(limit=100)
+    def list_runs(request: Request) -> list[dict[str, object]]:
+        return memory.list_runs(limit=100, owner_id=_principal_owner_id(request))
 
     @app.get("/api/repos")
-    def list_repos() -> list[dict[str, object]]:
-        return memory.list_repos(limit=500)
+    def list_repos(request: Request) -> list[dict[str, object]]:
+        return memory.list_repos(limit=500, owner_id=_principal_owner_id(request))
 
     @app.get("/api/repos/{repo_id}/sessions")
-    def list_repo_sessions(repo_id: str) -> dict[str, object]:
-        repo_meta, sessions = memory.list_repo_sessions(repo_id)
+    def list_repo_sessions(repo_id: str, request: Request) -> dict[str, object]:
+        repo_meta, sessions = memory.list_repo_sessions(repo_id, owner_id=_principal_owner_id(request))
         if repo_meta is None:
             raise HTTPException(status_code=404, detail="Repository not found")
         return {"repo": repo_meta, "sessions": sessions}
 
     @app.get("/api/compare")
     def compare_runs(
+        request: Request,
         before: str = Query(..., min_length=1),
         after: str = Query(..., min_length=1),
         scope: Literal["verified", "all"] = "verified",
     ) -> dict[str, object]:
         try:
-            return build_compare_payload(memory, before, after, scope=scope)
+            return build_compare_payload(memory, before, after, scope=scope, owner_id=_principal_owner_id(request))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/runs/{run_id}/export", response_class=HTMLResponse)
-    def export_run(run_id: str) -> HTMLResponse:
-        run = memory.get_run(run_id)
+    def export_run(run_id: str, request: Request) -> HTMLResponse:
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", run_id)
@@ -635,8 +745,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         )
 
     @app.get("/api/runs/{run_id}/export.sarif")
-    def export_run_sarif(run_id: str) -> JSONResponse:
-        run = memory.get_run(run_id)
+    def export_run_sarif(run_id: str, request: Request) -> JSONResponse:
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", run_id)
@@ -647,15 +757,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         )
 
     @app.get("/api/runs/{run_id}")
-    def get_run(run_id: str) -> ReviewRun:
-        run = memory.get_run(run_id)
+    def get_run(run_id: str, request: Request) -> ReviewRun:
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         return run
 
     @app.get("/api/runs/{run_id}/findings/{finding_id}/line-diff")
-    def finding_line_diff(run_id: str, finding_id: str) -> list[dict[str, str]]:
-        run = memory.get_run(run_id)
+    def finding_line_diff(run_id: str, finding_id: str, request: Request) -> list[dict[str, str]]:
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         finding = next((f for f in run.findings if f.id == finding_id), None)
@@ -701,7 +811,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/review")
-    def start_review(req: ReviewRequest) -> ReviewRun:
+    def start_review(req: ReviewRequest, request: Request) -> ReviewRun:
+        owner_id = _principal_owner_id(request)
         try:
             resolved_dir, resolved_pr, is_remote = resolve_target_input(req.repo_path, pr_ref=req.pr_ref)
             _enforce_local_path_policy(resolved_dir, is_remote)
@@ -717,6 +828,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 include_paths=req.include_paths,
                 exclude_globs=req.exclude_globs,
                 max_files=req.max_files,
+                owner_id=owner_id,
             )
         except HTTPException:
             raise
@@ -724,7 +836,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/review/stream")
-    def stream_review(req: ReviewRequest) -> StreamingResponse:
+    def stream_review(req: ReviewRequest, request: Request) -> StreamingResponse:
+        owner_id = _principal_owner_id(request)
         try:
             resolved_dir, resolved_pr, is_remote = resolve_target_input(req.repo_path, pr_ref=req.pr_ref)
             _enforce_local_path_policy(resolved_dir, is_remote)
@@ -748,6 +861,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     include_paths=req.include_paths,
                     exclude_globs=req.exclude_globs,
                     max_files=req.max_files,
+                    owner_id=owner_id,
                     on_event=lambda ev: q.put(("step", ev)),
                 )
                 q.put(("complete", json.loads(run.model_dump_json())))
@@ -768,13 +882,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return StreamingResponse(_iter_sse(), media_type="text/event-stream")
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/verify-sandbox")
-    def verify_sandbox(run_id: str, finding_id: str) -> dict[str, object]:
+    def verify_sandbox(run_id: str, finding_id: str, request: Request) -> dict[str, object]:
         if is_sandbox_disabled_on_public_deploy():
             raise HTTPException(
                 status_code=403,
                 detail="Sandbox patch execution is disabled on public deployments; patch remains unverified.",
             )
-        run = memory.get_run(run_id)
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         finding = next((f for f in run.findings if f.id == finding_id), None)
@@ -787,8 +901,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return {"ok": result.ok, "result": result.model_dump(), "run": run.model_dump()}
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/decision")
-    def decide_finding(run_id: str, finding_id: str, req: DecisionRequest) -> ReviewRun:
-        run = memory.get_run(run_id)
+    def decide_finding(run_id: str, finding_id: str, req: DecisionRequest, request: Request) -> ReviewRun:
+        owner_id = _principal_owner_id(request)
+        run = memory.get_run(run_id, owner_id=owner_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         finding = next((f for f in run.findings if f.id == finding_id), None)
@@ -803,14 +918,20 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             decision=req.decision,
             rule_matched=finding.rule_matched,
             reason=req.reason,
+            owner_id=owner_id,
         )
         memory.save_run(run)
         VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, req.decision, req.reason)
         return run
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/apply")
-    def apply_patch(run_id: str, finding_id: str) -> dict[str, object]:
-        run = memory.get_run(run_id)
+    def apply_patch(run_id: str, finding_id: str, request: Request) -> dict[str, object]:
+        if is_host_mutation_blocked():
+            raise HTTPException(
+                status_code=403,
+                detail="Applying patches to host repositories is disabled on public deployments.",
+            )
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         finding = next((f for f in run.findings if f.id == finding_id), None)
@@ -825,8 +946,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return {"ok": True, "message": msg, "run": run.model_dump()}
 
     @app.post("/api/runs/{run_id}/post-github")
-    def post_pr(run_id: str, req: PostPRRequest) -> dict[str, object]:
-        run = memory.get_run(run_id)
+    def post_pr(run_id: str, req: PostPRRequest, request: Request) -> dict[str, object]:
+        if is_host_mutation_blocked():
+            raise HTTPException(
+                status_code=403,
+                detail="Posting GitHub PR comments is disabled on public deployments.",
+            )
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         ok, msg = post_github_pr_comment(req.pr_ref, run.findings)

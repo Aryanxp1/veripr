@@ -181,6 +181,7 @@ class TrajectoryStepCheckpoint(BaseModel):
 
 class ReviewRun(BaseModel):
     run_id: str
+    owner_id: str = "local"
     repo_path: str
     target_label: str
     created_at: str

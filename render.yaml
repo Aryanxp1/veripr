@@ -11,6 +11,12 @@ services:
         value: 3.12.10
       - key: NODE_VERSION
         value: 20.18.1
+      - key: VERIPR_PUBLIC_DEPLOY
+        value: "1"
+      - key: VERIPR_API_KEYS
+        sync: false
+      - key: VERIPR_SESSION_SECRET
+        generateValue: true
       - key: VERIPR_BASE_URL
         value: https://generativelanguage.googleapis.com/v1beta/openai/
       - key: VERIPR_MODEL

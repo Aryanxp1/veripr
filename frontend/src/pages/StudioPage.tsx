@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import TrajectoryExplorer from '../components/TrajectoryExplorer';
+import { loginWithToken, logoutSession } from '../lib/auth';
 import searchIcon from '../assets/icons/icon-search.svg';
 import '../styles/studio.css';
 
@@ -12,6 +13,11 @@ interface HealthInfo {
   has_future_agi_keys: boolean;
   has_github_token?: boolean;
   cloud_restricted?: boolean;
+  public_deploy?: boolean;
+  host_mutations_disabled?: boolean;
+  auth_required?: boolean;
+  authenticated?: boolean;
+  user_id?: string | null;
   model: string;
   fallback_model?: string;
   trajectdb_reachable?: boolean;
@@ -202,7 +208,7 @@ interface PreviewResponse {
 }
 
 async function apiJson<T>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const res = await fetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...opts });
   const text = await res.text();
   let parsed: unknown = {};
   try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { detail: text }; }
@@ -245,6 +251,9 @@ export default function StudioPage() {
   const isCompareRoute = Boolean(repoId && location.pathname.endsWith('/compare'));
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [authTokenInput, setAuthTokenInput] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authErr, setAuthErr] = useState('');
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [repoInput, setRepoInput] = useState('.');
   const [modeInput, setModeInput] = useState<'auto' | 'workspace' | 'staged' | 'range' | 'commit' | 'scan'>('auto');
@@ -952,6 +961,56 @@ export default function StudioPage() {
             </button>
           </div>
         </div>
+
+        {health?.auth_required && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 14px', marginBottom: 14, borderRadius: 6, border: `1px solid ${health.authenticated ? 'rgba(43,222,94,0.35)' : 'rgba(245,158,11,0.45)'}`, background: health.authenticated ? 'rgba(43,222,94,0.06)' : 'rgba(245,158,11,0.08)', fontSize: 12.5 }}>
+            {health.authenticated ? (
+              <>
+                <span style={{ color: '#86efac' }}>Signed in as <code>{health.user_id}</code>{health.host_mutations_disabled ? ' · public deploy (host mutations disabled)' : ''}</span>
+                <button
+                  type="button"
+                  className="ocr-btn"
+                  onClick={async () => {
+                    await logoutSession();
+                    window.location.reload();
+                  }}
+                >
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setAuthBusy(true);
+                  setAuthErr('');
+                  try {
+                    await loginWithToken(authTokenInput);
+                    window.location.reload();
+                  } catch (err) {
+                    setAuthErr(err instanceof Error ? err.message : 'Sign-in failed');
+                  } finally {
+                    setAuthBusy(false);
+                  }
+                }}
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, width: '100%' }}
+              >
+                <span style={{ color: '#fcd34d' }}>Authentication required to access user-scoped sessions and mutations:</span>
+                <input
+                  type="password"
+                  value={authTokenInput}
+                  onChange={(e) => setAuthTokenInput(e.target.value)}
+                  placeholder="Enter API token"
+                  style={{ flex: '1 1 220px', maxWidth: 320, background: '#0d1117', border: '1px solid #30363d', borderRadius: 5, color: '#f0f6fc', padding: '4px 8px', fontSize: 12 }}
+                />
+                <button type="submit" className="ocr-btn ocr-btn-primary" disabled={authBusy || !authTokenInput.trim()}>
+                  {authBusy ? 'Signing in…' : 'Sign in'}
+                </button>
+                {authErr && <span style={{ color: '#fca5a5' }}>{authErr}</span>}
+              </form>
+            )}
+          </div>
+        )}
 
         {/* Review Launcher Drawer */}
         {launcherOpen && (

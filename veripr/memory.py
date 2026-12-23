@@ -54,6 +54,7 @@ class VeriPRMemoryStore:
                 """
                 CREATE TABLE IF NOT EXISTS review_runs (
                     run_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL DEFAULT 'local',
                     repo_path TEXT NOT NULL,
                     target_label TEXT NOT NULL,
                     created_at TEXT NOT NULL,
@@ -63,6 +64,7 @@ class VeriPRMemoryStore:
                 CREATE INDEX IF NOT EXISTS idx_runs_created ON review_runs(created_at DESC);
                 CREATE TABLE IF NOT EXISTS repo_feedback (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_id TEXT NOT NULL DEFAULT 'local',
                     repo_path TEXT NOT NULL,
                     fingerprint TEXT NOT NULL,
                     decision TEXT NOT NULL,
@@ -74,6 +76,14 @@ class VeriPRMemoryStore:
                 CREATE INDEX IF NOT EXISTS idx_feedback_repo ON repo_feedback(repo_path);
                 """
             )
+            run_cols = {row["name"] for row in conn.execute("PRAGMA table_info(review_runs)").fetchall()}
+            if "owner_id" not in run_cols:
+                conn.execute("ALTER TABLE review_runs ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
+            fb_cols = {row["name"] for row in conn.execute("PRAGMA table_info(repo_feedback)").fetchall()}
+            if "owner_id" not in fb_cols:
+                conn.execute("ALTER TABLE repo_feedback ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_owner ON review_runs(owner_id, created_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_owner ON repo_feedback(owner_id, repo_path)")
 
     @staticmethod
     def fingerprint(path: str, title: str, existing_code: str) -> str:
@@ -105,34 +115,54 @@ class VeriPRMemoryStore:
         return "workspace"
 
     def save_run(self, run: ReviewRun) -> None:
+        owner = (run.owner_id or "local").strip() or "local"
         with self._session() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO review_runs (run_id, repo_path, target_label, created_at, model, payload_json)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO review_runs (run_id, owner_id, repo_path, target_label, created_at, model, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (run.run_id, run.repo_path, run.target_label, run.created_at, run.model, run.model_dump_json()),
+                (run.run_id, owner, run.repo_path, run.target_label, run.created_at, run.model, run.model_dump_json()),
             )
 
-    def get_run(self, run_id: str) -> ReviewRun | None:
+    def get_run(self, run_id: str, *, owner_id: str | None = None) -> ReviewRun | None:
         with self._session() as conn:
-            row = conn.execute("SELECT payload_json FROM review_runs WHERE run_id = ?", (run_id,)).fetchone()
+            if owner_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json, owner_id FROM review_runs WHERE run_id = ? AND owner_id = ?",
+                    (run_id, owner_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT payload_json, owner_id FROM review_runs WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
         if not row:
             return None
-        return ReviewRun.model_validate_json(row["payload_json"])
+        run = ReviewRun.model_validate_json(row["payload_json"])
+        if not run.owner_id:
+            run.owner_id = row["owner_id"] or "local"
+        return run
 
-    def list_runs(self, limit: int = 25) -> list[dict[str, object]]:
+    def list_runs(self, limit: int = 25, *, owner_id: str | None = None) -> list[dict[str, object]]:
         with self._session() as conn:
-            rows = conn.execute(
-                "SELECT run_id, repo_path, target_label, created_at, model, payload_json FROM review_runs ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if owner_id is not None:
+                rows = conn.execute(
+                    "SELECT run_id, owner_id, repo_path, target_label, created_at, model, payload_json FROM review_runs WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (owner_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT run_id, owner_id, repo_path, target_label, created_at, model, payload_json FROM review_runs ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
         out: list[dict[str, object]] = []
         for row in rows:
             data = json.loads(row["payload_json"])
             out.append(
                 {
                     "run_id": row["run_id"],
+                    "owner_id": row["owner_id"] or data.get("owner_id") or "local",
                     "repo_path": row["repo_path"],
                     "target_label": row["target_label"],
                     "created_at": row["created_at"],
@@ -152,8 +182,8 @@ class VeriPRMemoryStore:
             )
         return out
 
-    def list_repos(self, limit: int = 500) -> list[dict[str, object]]:
-        runs = self.list_runs(limit=limit)
+    def list_repos(self, limit: int = 500, *, owner_id: str | None = None) -> list[dict[str, object]]:
+        runs = self.list_runs(limit=limit, owner_id=owner_id)
         grouped: dict[str, dict[str, object]] = {}
         for r in runs:
             repo_id = str(r["repo_id"])
@@ -183,14 +213,16 @@ class VeriPRMemoryStore:
                 entry["latest_model"] = r["model"]
         return sorted(grouped.values(), key=lambda x: str(x["last_modified"]), reverse=True)
 
-    def list_repo_sessions(self, repo_id: str, limit: int = 200) -> tuple[dict[str, object] | None, list[dict[str, object]]]:
-        runs = [r for r in self.list_runs(limit=limit) if str(r["repo_id"]) == repo_id]
+    def list_repo_sessions(
+        self, repo_id: str, limit: int = 200, *, owner_id: str | None = None
+    ) -> tuple[dict[str, object] | None, list[dict[str, object]]]:
+        runs = [r for r in self.list_runs(limit=limit, owner_id=owner_id) if str(r["repo_id"]) == repo_id]
         if not runs:
             return None, []
         runs.sort(key=lambda x: str(x["created_at"]), reverse=True)
         for idx, run in enumerate(runs):
             run["previous_run_id"] = runs[idx + 1]["run_id"] if idx + 1 < len(runs) else None
-        repo_meta = next((repo for repo in self.list_repos(limit=limit) if repo["repo_id"] == repo_id), None)
+        repo_meta = next((repo for repo in self.list_repos(limit=limit, owner_id=owner_id) if repo["repo_id"] == repo_id), None)
         return repo_meta, runs
 
     def record_feedback(
@@ -203,38 +235,58 @@ class VeriPRMemoryStore:
         decision: str,
         rule_matched: str,
         reason: str = "",
+        owner_id: str = "local",
     ) -> None:
         fp = self.fingerprint(path, title, existing_code)
         now = datetime.now(timezone.utc).isoformat()
+        owner = (owner_id or "local").strip() or "local"
         with self._session() as conn:
             conn.execute(
                 """
-                INSERT INTO repo_feedback (repo_path, fingerprint, decision, rule_matched, title, reason, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO repo_feedback (owner_id, repo_path, fingerprint, decision, rule_matched, title, reason, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (repo_path, fp, decision, rule_matched, title, reason, now),
+                (owner, repo_path, fp, decision, rule_matched, title, reason, now),
             )
 
-    def dismissed_fingerprints(self, repo_path: str) -> set[str]:
+    def dismissed_fingerprints(self, repo_path: str, *, owner_id: str | None = None) -> set[str]:
         with self._session() as conn:
-            rows = conn.execute(
-                "SELECT fingerprint FROM repo_feedback WHERE repo_path = ? AND decision = 'rejected'",
-                (repo_path,),
-            ).fetchall()
+            if owner_id is not None:
+                rows = conn.execute(
+                    "SELECT fingerprint FROM repo_feedback WHERE repo_path = ? AND owner_id = ? AND decision = 'rejected'",
+                    (repo_path, owner_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT fingerprint FROM repo_feedback WHERE repo_path = ? AND decision = 'rejected'",
+                    (repo_path,),
+                ).fetchall()
         return {row["fingerprint"] for row in rows}
 
-    def recent_feedback_notes(self, repo_path: str, limit: int = 8) -> list[str]:
+    def recent_feedback_notes(self, repo_path: str, limit: int = 8, *, owner_id: str | None = None) -> list[str]:
         with self._session() as conn:
-            rows = conn.execute(
-                """
-                SELECT decision, rule_matched, title, reason
-                FROM repo_feedback
-                WHERE repo_path = ?
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (repo_path, limit),
-            ).fetchall()
+            if owner_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT decision, rule_matched, title, reason
+                    FROM repo_feedback
+                    WHERE repo_path = ? AND owner_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (repo_path, owner_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT decision, rule_matched, title, reason
+                    FROM repo_feedback
+                    WHERE repo_path = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (repo_path, limit),
+                ).fetchall()
         return [
             f"- [{r['decision']}] ({r['rule_matched']}) {r['title']}: {r['reason'] or 'no note'}"
             for r in rows
@@ -246,9 +298,13 @@ class VeriPRMemoryStore:
         *,
         decision: str | None = None,
         limit: int = 50,
+        owner_id: str | None = None,
     ) -> list[dict[str, object]]:
         clauses: list[str] = []
         params: list[object] = []
+        if owner_id is not None:
+            clauses.append("owner_id = ?")
+            params.append(owner_id)
         if repo_path:
             clauses.append("repo_path = ?")
             params.append(repo_path)
@@ -260,7 +316,7 @@ class VeriPRMemoryStore:
         with self._session() as conn:
             rows = conn.execute(
                 f"""
-                SELECT id, repo_path, fingerprint, decision, rule_matched, title, reason, created_at
+                SELECT id, owner_id, repo_path, fingerprint, decision, rule_matched, title, reason, created_at
                 FROM repo_feedback
                 {where}
                 ORDER BY id DESC
@@ -271,6 +327,7 @@ class VeriPRMemoryStore:
         return [
             {
                 "id": row["id"],
+                "owner_id": row["owner_id"] or "local",
                 "repo_path": row["repo_path"],
                 "repo_name": Path(row["repo_path"]).name or row["repo_path"],
                 "repo_id": self.repo_id_for_path(row["repo_path"]),

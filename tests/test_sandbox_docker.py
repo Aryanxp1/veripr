@@ -128,8 +128,13 @@ def test_sandbox_disabled_on_public_deploy_and_unverified_without_docker(
             metrics=ReviewMetrics(files_changed=1, total_candidates=1, verified_count=1),
         )
     )
+    monkeypatch.setenv("VERIPR_ACCESS_TOKEN", "pub-admin-tok")
     client = TestClient(create_app(db_path=db_path))
-    http_res = client.post("/api/runs/r-pub/findings/f-dk-1/verify-sandbox")
+    assert client.post("/api/runs/r-pub/findings/f-dk-1/verify-sandbox").status_code == 401
+    http_res = client.post(
+        "/api/runs/r-pub/findings/f-dk-1/verify-sandbox",
+        headers={"Authorization": "Bearer pub-admin-tok"},
+    )
     assert http_res.status_code == 403
     assert "disabled on public deployments" in http_res.json()["detail"].lower()
 
