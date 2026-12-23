@@ -75,7 +75,9 @@ interface SessionSummary {
 interface SandboxVerificationResult {
   ran: boolean;
   ok: boolean;
-  verification_status?: 'verified' | 'partially_verified' | 'unavailable' | 'failed';
+  verification_status?: 'verified' | 'partially_verified' | 'unverified' | 'unavailable' | 'failed';
+  sandbox_mode?: 'docker' | 'unverified' | 'disabled_public';
+  docker_image?: string;
   checks_run?: string[];
   checks_skipped?: string[];
   command: string;
@@ -115,7 +117,8 @@ interface FindingItem {
     citation_valid: boolean;
     engine: string;
     passed: boolean;
-    verification_status?: 'verified' | 'partially_verified' | 'unavailable' | 'failed';
+    verification_status?: 'verified' | 'partially_verified' | 'unverified' | 'unavailable' | 'failed';
+    check_label?: 'turing' | 'local fallback' | 'unverified';
     turing_used?: boolean;
     fallback_reason?: string;
     reasons: string[];
@@ -646,10 +649,18 @@ export default function StudioPage() {
     const ev = f.eval_verdict || {};
     const startLine = a.start_line > 0 ? a.start_line : 1;
     const isVerified = f.status === 'verified';
+    const checkLabel = ev.check_label || (ev.turing_used ? 'turing' : ev.verification_status === 'unavailable' ? 'unverified' : 'local fallback');
+    const checkBadgeStyle: React.CSSProperties =
+      checkLabel === 'turing'
+        ? { background: 'rgba(43, 222, 94, 0.14)', border: '1px solid rgba(43, 222, 94, 0.45)', color: '#86efac' }
+        : checkLabel === 'local fallback'
+          ? { background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(245, 158, 11, 0.45)', color: '#fcd34d' }
+          : { background: 'rgba(248, 81, 73, 0.14)', border: '1px solid rgba(248, 81, 73, 0.45)', color: '#fca5a5' };
     return (
       <article key={f.id} className="ocr-comment-card">
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 8 }}>
           <span className={`ocr-badge ${isVerified ? 'verified' : 'quarantined'}`}>{f.status}</span>
+          <span className="ocr-badge" style={checkBadgeStyle}>check: {checkLabel}</span>
           <span className="ocr-badge">{f.severity}</span>
           <span className="ocr-badge">{f.category}</span>
           <span className="ocr-mono">
@@ -711,37 +722,39 @@ export default function StudioPage() {
           </div>
         )}
 
-        {f.sandbox_verification && (f.sandbox_verification.ran || f.sandbox_verification.verification_status === 'unavailable') && (() => {
+        {f.sandbox_verification && (f.sandbox_verification.ran || f.sandbox_verification.verification_status === 'unavailable' || f.sandbox_verification.verification_status === 'unverified') && (() => {
           const sb = f.sandbox_verification;
           const st = sb.verification_status || (sb.ok ? 'verified' : 'failed');
           const bg = st === 'verified'
             ? 'rgba(43, 222, 94, 0.1)'
             : st === 'partially_verified'
               ? 'rgba(245, 158, 11, 0.12)'
-              : st === 'unavailable'
+              : (st === 'unavailable' || st === 'unverified')
                 ? 'rgba(148, 163, 184, 0.12)'
                 : 'rgba(248, 81, 73, 0.14)';
           const bd = st === 'verified'
             ? 'rgba(43, 222, 94, 0.35)'
             : st === 'partially_verified'
               ? 'rgba(245, 158, 11, 0.4)'
-              : st === 'unavailable'
+              : (st === 'unavailable' || st === 'unverified')
                 ? 'rgba(148, 163, 184, 0.35)'
                 : 'rgba(248, 81, 73, 0.4)';
           const fg = st === 'verified'
             ? '#86efac'
             : st === 'partially_verified'
               ? '#fcd34d'
-              : st === 'unavailable'
+              : (st === 'unavailable' || st === 'unverified')
                 ? '#cbd5e1'
                 : '#fca5a5';
           const heading = st === 'verified'
-            ? 'Sandbox Verified (Syntax + Tests):'
+            ? 'Sandbox Verified (Docker · No Net · No Secrets):'
             : st === 'partially_verified'
               ? 'Sandbox Partially Verified:'
-              : st === 'unavailable'
-                ? 'Sandbox Unavailable:'
-                : 'Sandbox Failed:';
+              : st === 'unverified'
+                ? (sb.sandbox_mode === 'disabled_public' ? 'Sandbox Unverified (Disabled on Public Deploy):' : 'Sandbox Unverified (Docker Unavailable):')
+                : st === 'unavailable'
+                  ? 'Sandbox Unavailable:'
+                  : 'Sandbox Failed:';
           return (
             <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 6, background: bg, border: `1px solid ${bd}`, color: fg, fontSize: 12.5 }}>
               <strong>{heading}</strong> {sb.summary} {sb.duration_ms ? `(${fmtDuration(sb.duration_ms)})` : ''}

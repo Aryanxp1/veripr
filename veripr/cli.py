@@ -82,7 +82,8 @@ def _print_run_report(run: ReviewRun) -> None:
         cites = ", ".join(f"[[{c}]]" for c in f.citations)
         print(f"[{f.status.upper()}] {f.id} ({f.severity}/{f.category}) {f.title} @ {loc}")
         print(
-            f"  Rule: {f.rule_matched} | Faithfulness: {f.eval_verdict.faithfulness_score:.2f} | "
+            f"  Rule: {f.rule_matched} | Check: {f.eval_verdict.check_label} | "
+            f"Faithfulness: {f.eval_verdict.faithfulness_score:.2f} | "
             f"HITL: {f.human_decision} | Citations: {cites or 'none'}"
         )
         if f.filter_reason:

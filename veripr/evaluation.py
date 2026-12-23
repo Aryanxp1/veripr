@@ -301,10 +301,13 @@ def evaluate_finding(
         turing_used = effective_engine == "turing" and fi_consistent is not None
         if eval_errored:
             verification_status = "unavailable"
-        elif passed:
-            verification_status = "verified" if turing_used else "partially_verified"
+            check_label = "unverified"
+        elif turing_used:
+            verification_status = "verified" if passed else "failed"
+            check_label = "turing"
         else:
-            verification_status = "failed"
+            verification_status = "partially_verified" if passed else "failed"
+            check_label = "local fallback"
 
         if passed and not reasons:
             reasons.append(
@@ -315,12 +318,14 @@ def evaluate_finding(
         details["symbol_overlap_ratio"] = round(symbol_ratio, 4)
         details["missing_backticked_symbols"] = missing_symbols
         details["verification_status"] = verification_status
+        details["check_label"] = check_label
         details["turing_used"] = turing_used
         if fallback_reason:
             details["fallback_reason"] = fallback_reason
 
         span.set_attribute("eval.engine", effective_engine)
         span.set_attribute("eval.verification_status", verification_status)
+        span.set_attribute("eval.check_label", check_label)
         span.set_attribute("eval.turing_used", turing_used)
         span.set_attribute("eval.passed", passed)
         span.set_attribute("eval.faithfulness", round(composite_faith, 4))
@@ -342,6 +347,7 @@ def evaluate_finding(
             engine=f"{effective_engine}+llm_judge" if augment else effective_engine,
             passed=passed,
             verification_status=verification_status,
+            check_label=check_label,
             turing_used=turing_used,
             fallback_reason=fallback_reason,
             reasons=reasons,

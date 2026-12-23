@@ -858,6 +858,7 @@ class VeriPRAgent:
                         attributes={
                             "finding_id": finding.id,
                             "eval_engine": verdict.engine,
+                            "check_label": verdict.check_label,
                             "faithfulness": verdict.faithfulness_score,
                             "groundedness": verdict.groundedness_score,
                             "status": finding.status,
@@ -876,6 +877,7 @@ class VeriPRAgent:
                     "faithfulness": verdict.faithfulness_score,
                     "groundedness": verdict.groundedness_score,
                     "engine": verdict.engine,
+                    "check_label": verdict.check_label,
                 })
 
             # Stage 4: Conservative Diff-Proof Fact-Checker (OCR REVIEW_FILTER_TASK)
@@ -953,14 +955,12 @@ class VeriPRAgent:
                 suppressed_memory=sum(1 for f in candidates if f.status == "suppressed_memory"),
                 avg_faithfulness=round(avg_faith, 4),
                 avg_groundedness=round(avg_ground, 4),
-                turing_eval_count=sum(1 for f in candidates if f.eval_verdict.turing_used),
+                turing_eval_count=sum(1 for f in candidates if f.eval_verdict.check_label == "turing"),
                 local_fallback_eval_count=sum(
-                    1
-                    for f in candidates
-                    if (not f.eval_verdict.turing_used) and f.eval_verdict.verification_status == "partially_verified"
+                    1 for f in candidates if f.eval_verdict.check_label == "local fallback"
                 ),
                 unavailable_eval_count=sum(
-                    1 for f in candidates if f.eval_verdict.verification_status == "unavailable"
+                    1 for f in candidates if f.eval_verdict.check_label == "unverified"
                 ),
                 llm_calls=llm_calls,
                 total_tokens=total_tokens,

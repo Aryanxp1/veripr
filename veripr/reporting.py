@@ -76,6 +76,7 @@ def render_export_sarif(run: ReviewRun) -> dict[str, object]:
                     "faithfulness_score": round(float(f.eval_verdict.faithfulness_score), 4),
                     "groundedness_score": round(float(f.eval_verdict.groundedness_score), 4),
                     "eval_engine": f.eval_verdict.engine,
+                    "check_label": f.eval_verdict.check_label,
                     "citations": list(f.citations),
                     "human_decision": f.human_decision,
                     "trace_id": run.trace_id,
@@ -251,6 +252,7 @@ def render_export_html(run: ReviewRun, static_dir: Path) -> str:
             f'<span class="comment-badge severity-{esc(f.severity)}">{esc(f.severity)}</span>'
             f'<span class="comment-badge cat-{esc(f.category)}">{esc(f.category)}</span>'
             f'<span class="comment-badge veripr-status-{esc(f.status)}">{esc(f.status)}</span>'
+            f'<span class="comment-badge">check: {esc(f.eval_verdict.check_label)}</span>'
             f'<span class="comment-lines">{esc(loc)}</span>'
             f'<span class="comment-badge">faithfulness {f.eval_verdict.faithfulness_score:.2f}</span>'
             f'<span class="comment-badge">HITL: {esc(f.human_decision)}</span>'

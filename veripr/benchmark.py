@@ -120,6 +120,7 @@ def _eval_case(case: dict, rules: TeamRuleEngine) -> list[dict[str, object]]:
                 "faithfulness": verdict.faithfulness_score,
                 "groundedness": verdict.groundedness_score,
                 "eval_engine": verdict.engine,
+                "check_label": verdict.check_label,
                 "verification_status": verdict.verification_status,
                 "turing_used": verdict.turing_used,
                 "fallback_reason": verdict.fallback_reason,
@@ -409,6 +410,7 @@ def run_e2e_benchmark(
                             "title": f.title,
                             "severity": f.severity,
                             "faithfulness": f.eval_verdict.faithfulness_score,
+                            "check_label": f.eval_verdict.check_label,
                             "turing_used": f.eval_verdict.turing_used,
                             "verification_status": f.eval_verdict.verification_status,
                             "matched_ground_truth": f.id in matched_finding_ids,
@@ -420,6 +422,7 @@ def run_e2e_benchmark(
                             "id": f.id,
                             "title": f.title,
                             "status": f.status,
+                            "check_label": f.eval_verdict.check_label,
                             "filter_reason": f.filter_reason,
                         }
                         for f in quarantined_findings
@@ -702,7 +705,7 @@ def run_public_pr_benchmark(
                             "path": f.anchor.resolved_path or f.path,
                             "line": f.anchor.start_line,
                             "title": f.title,
-                            "check_label": getattr(f.eval_verdict, "check_label", "turing" if f.eval_verdict.turing_used else ("unverified" if f.eval_verdict.verification_status == "unavailable" else "local fallback")),
+                            "check_label": f.eval_verdict.check_label,
                             "faithfulness": f.eval_verdict.faithfulness_score,
                             "matched_known_bug": matched,
                         }
@@ -713,6 +716,7 @@ def run_public_pr_benchmark(
                             "id": f.id,
                             "title": f.title,
                             "status": f.status,
+                            "check_label": f.eval_verdict.check_label,
                             "filter_reason": f.filter_reason,
                         }
                     )

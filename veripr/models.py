@@ -57,6 +57,7 @@ class AnchorResult(BaseModel):
 
 
 VerificationState = Literal["verified", "partially_verified", "unverified", "unavailable", "failed"]
+CheckLabel = Literal["turing", "local fallback", "unverified"]
 
 
 class EvalVerdict(BaseModel):
@@ -67,6 +68,7 @@ class EvalVerdict(BaseModel):
     engine: str = "local"
     passed: bool = False
     verification_status: VerificationState = "failed"
+    check_label: CheckLabel = "unverified"
     turing_used: bool = False
     fallback_reason: str = ""
     reasons: list[str] = Field(default_factory=list)

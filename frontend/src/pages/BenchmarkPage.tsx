@@ -266,6 +266,7 @@ interface E2ECaseResult {
     title: string;
     severity: string;
     faithfulness: number;
+    check_label?: string;
     turing_used: boolean;
     verification_status: string;
     matched_ground_truth: boolean;
@@ -604,7 +605,7 @@ export default function BenchmarkPage() {
                         <td style={{ padding: '8px 10px', color: '#cbd5e1' }}>
                           {c.emitted_findings.length === 0
                             ? (c.clean_control ? '0 emitted (clean pass)' : '0 emitted')
-                            : c.emitted_findings.map((ef) => `${ef.path}:${ef.line} ${ef.title}`).join(' · ')}
+                            : c.emitted_findings.map((ef) => `${ef.path}:${ef.line} ${ef.title}${ef.check_label ? ` [${ef.check_label}]` : ''}`).join(' · ')}
                           {c.missed_bug_ids.length > 0 && (
                             <div style={{ fontSize: 11, color: '#fbbf24', marginTop: 2 }}>
                               Strict 1-to-1 missed: {c.missed_bug_ids.join(', ')} (merged into combined finding)
