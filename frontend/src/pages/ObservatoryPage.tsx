@@ -231,7 +231,8 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
       setStatusNotice('Compacted columnar segments & Merkle index.');
       await refreshStatsAndAutocomplete();
     } catch (err) {
-      setOfflineErr(err instanceof Error ? err.message : 'Compaction failed');
+      const msg = err instanceof Error ? err.message : 'Compaction failed';
+      setStatusNotice(`Compact unavailable: ${msg}`);
     }
   }
 

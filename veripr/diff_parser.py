@@ -28,7 +28,66 @@ _SCAN_EXTENSIONS = {
     ".yaml", ".yml", ".toml", ".json",
 }
 
+_SENSITIVE_FILENAMES = {
+    ".env",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "credentials.json",
+    "service-account.json",
+}
+_SAFE_ENV_TEMPLATES = {
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    ".env.dist",
+}
+_SENSITIVE_EXTENSIONS = {
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".keystore",
+    ".kdbx",
+}
 _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+
+
+def is_sensitive_repo_path(rel_path: str) -> bool:
+    """Return True when a repository-relative path points to secrets, credentials, or .git internals."""
+    cleaned = (rel_path or "").replace("\\", "/").lstrip("/")
+    if not cleaned:
+        return False
+    parts = [p.lower() for p in cleaned.split("/") if p]
+    if ".git" in parts:
+        return True
+    name = parts[-1]
+    if name in _SAFE_ENV_TEMPLATES:
+        return False
+    if name in _SENSITIVE_FILENAMES or name.startswith(".env."):
+        return True
+    if Path(name).suffix.lower() in _SENSITIVE_EXTENSIONS:
+        return True
+    return False
+
+
+def validate_git_ref(ref: str, *, label: str = "git ref") -> str:
+    """Reject flag-like or malformed git refs that could inject git CLI options."""
+    cleaned = (ref or "").strip()
+    if not cleaned:
+        raise ValueError(f"Empty {label}.")
+    if cleaned.startswith("-"):
+        raise ValueError(f"Invalid {label} {cleaned!r}: cannot start with '-'.")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError(f"Invalid {label} {cleaned!r}: whitespace or control characters are disallowed.")
+    if "@{" in cleaned or "\\" in cleaned or ".." in cleaned:
+        raise ValueError(f"Invalid {label} {cleaned!r}: unsafe ref syntax.")
+    return cleaned
 
 
 def _strip_diff_prefix(path: str) -> str:
@@ -262,7 +321,7 @@ def load_scan_files(
         if len(selected) >= max_files:
             break
         parts = rel.split("/")
-        if any(p in _SKIP_SCAN_DIRS for p in parts[:-1]):
+        if any(p in _SKIP_SCAN_DIRS for p in parts[:-1]) or is_sensitive_repo_path(rel):
             continue
         if inc_norms and not any(rel == inc or rel.startswith(inc + "/") or fnmatch.fnmatch(rel, inc) for inc in inc_norms):
             continue
@@ -378,14 +437,14 @@ def load_git_diff(
         return load_scan_files(repo_dir, include_paths=include_paths, exclude_globs=exclude_globs, max_files=max_files)
 
     if mode == "commit":
-        target_commit = commit or "HEAD"
-        raw_diff = _run_git(repo_dir, ["show", "--format=", "--unified=5", target_commit])
+        target_commit = validate_git_ref(commit or "HEAD", label="commit")
+        raw_diff = _run_git(repo_dir, ["show", "--format=", "--unified=5", target_commit, "--"])
         label = f"commit {target_commit[:12]}"
         old_ref, new_ref = f"{target_commit}~1", target_commit
     elif mode == "range":
-        b_ref = base_ref or "HEAD~1"
-        h_ref = head_ref or "HEAD"
-        raw_diff = _run_git(repo_dir, ["diff", "--unified=5", f"{b_ref}..{h_ref}"])
+        b_ref = validate_git_ref(base_ref or "HEAD~1", label="base_ref")
+        h_ref = validate_git_ref(head_ref or "HEAD", label="head_ref")
+        raw_diff = _run_git(repo_dir, ["diff", "--unified=5", f"{b_ref}..{h_ref}", "--"])
         label = f"{b_ref}..{h_ref}"
         old_ref, new_ref = b_ref, h_ref
     elif mode == "staged":

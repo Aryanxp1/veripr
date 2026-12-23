@@ -221,7 +221,9 @@ export default function StudioPage() {
   const [launcherErr, setLauncherErr] = useState('');
   const [streamLogs, setStreamLogs] = useState<string[]>([]);
   const [sandboxBusyId, setSandboxBusyId] = useState('');
-  const [lineDiffMap, setLineDiffMap] = useState<Record<string, Array<{ kind: string; text: string }>>>({});
+  const [lineDiffMap, setLineDiffMap] = useState<
+    Record<string, Array<{ type?: string; content?: string; kind?: string; text?: string }>>
+  >({});
 
   const [repos, setRepos] = useState<RepoEntry[]>([]);
   const [repoSearch, setRepoSearch] = useState('');
@@ -482,7 +484,7 @@ export default function StudioPage() {
       return;
     }
     try {
-      const rows = await apiJson<Array<{ kind: string; text: string }>>(
+      const rows = await apiJson<Array<{ type?: string; content?: string; kind?: string; text?: string }>>(
         `/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/line-diff`,
       );
       setLineDiffMap((prev) => ({ ...prev, [findingId]: rows }));
@@ -639,18 +641,28 @@ export default function StudioPage() {
           <div className="ocr-code-panel" style={{ marginTop: 10 }}>
             <div className="ocr-code-panel-label">LCS Line-Level Diff</div>
             <pre style={{ margin: 0, padding: 10, background: '#000', fontSize: 12, overflowX: 'auto' }}>
-              {lineDiffMap[f.id].map((row, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    color: row.kind === 'del' ? '#fca5a5' : row.kind === 'add' ? '#86efac' : '#8b949e',
-                    background: row.kind === 'del' ? 'rgba(248,81,73,0.12)' : row.kind === 'add' ? 'rgba(43,222,94,0.12)' : 'transparent',
-                    padding: '1px 4px',
-                  }}
-                >
-                  {row.kind === 'del' ? '- ' : row.kind === 'add' ? '+ ' : '  '}{row.text}
-                </div>
-              ))}
+              {lineDiffMap[f.id].length === 0 ? (
+                <div style={{ color: '#8b949e', padding: '1px 4px' }}>(no textual line delta)</div>
+              ) : (
+                lineDiffMap[f.id].map((row, idx) => {
+                  const rawType = row.type || row.kind || 'context';
+                  const isDel = rawType === 'deleted' || rawType === 'del';
+                  const isAdd = rawType === 'added' || rawType === 'add';
+                  const text = row.content ?? row.text ?? '';
+                  return (
+                    <div
+                      key={idx}
+                      style={{
+                        color: isDel ? '#fca5a5' : isAdd ? '#86efac' : '#8b949e',
+                        background: isDel ? 'rgba(248,81,73,0.12)' : isAdd ? 'rgba(43,222,94,0.12)' : 'transparent',
+                        padding: '1px 4px',
+                      }}
+                    >
+                      {isDel ? '- ' : isAdd ? '+ ' : '  '}{text}
+                    </div>
+                  );
+                })
+              )}
             </pre>
           </div>
         )}

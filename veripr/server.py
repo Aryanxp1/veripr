@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import queue
@@ -20,14 +21,27 @@ from .diff_parser import load_git_diff
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment, resolve_target_input
 from .memory import VeriPRMemoryStore
 from .models import ReviewRun
-from .observatory_proxy import forward_trajectdb_request
+from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_same_origin_request
 from .reporting import build_compare_payload, render_export_html
 from .sandbox import verify_patch_in_sandbox
-from .trajectory import VeriPRTrajectLayer, default_trajectdb_url, preset_sql_queries, run_counterfactual_demo
+from .trajectory import (
+    VeriPRTrajectLayer,
+    default_trajectdb_url,
+    preset_sql_queries,
+    run_counterfactual_demo,
+    sanitize_branch_name,
+    validate_readonly_sql,
+)
 
 _WEB_DIR = Path(__file__).resolve().parent / "web"
 _ASSETS_DIR = _WEB_DIR / "assets"
 _STATIC_DIR = _WEB_DIR / "static"
+
+_OBS_GET_EXACT = {"stats", "autocomplete", "branches", "health"}
+_OBS_GET_TRACE_RE = re.compile(r"^traces/[A-Za-z0-9._-]+/(tree|cache|timeline)$")
+_OBS_POST_EXACT = {"branches/diff", "experiments/diff", "search/hybrid", "failures/cluster"}
+_OBS_POST_REPLAY_RE = re.compile(r"^replay/[A-Za-z0-9._-]+/[0-9]+$")
+_LOCAL_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 
 
 class ReviewRequest(BaseModel):
@@ -73,24 +87,60 @@ class CounterfactualDemoRequest(BaseModel):
     rule_preset: str = "security_api.md"
 
 
-def _allowed_hosts() -> set[str]:
-    raw = os.getenv("VERIPR_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver")
-    allowed = {h.strip().lower() for h in raw.split(",") if h.strip()}
-    render_host = (os.getenv("RENDER_EXTERNAL_HOSTNAME") or "").strip().lower()
-    if render_host:
-        allowed.add(render_host)
-    return allowed
-
-
-def _is_allowed_host(host_header: str) -> bool:
-    if not host_header:
+def _is_cloud_restricted() -> bool:
+    if os.getenv("VERIPR_DISALLOW_LOCAL_PATHS") == "1":
         return True
-    allowed = _allowed_hosts()
-    if "*" in allowed or host_header in allowed:
-        return True
-    if (os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_HOSTNAME")) and host_header.endswith(".onrender.com"):
+    if (os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_HOSTNAME")) and os.getenv("VERIPR_ALLOW_LOCAL_PATHS") != "1":
         return True
     return False
+
+
+def _enforce_local_path_policy(resolved_dir: Path, is_remote: bool) -> None:
+    """Prevent arbitrary host filesystem scans when deployed on a public cloud host."""
+    if is_remote or not _is_cloud_restricted():
+        return
+    veripr_home = Path.home() / ".veripr"
+    allowed_roots = [
+        os.path.realpath(str(veripr_home / "clones")),
+        os.path.realpath(str(veripr_home / "demo_counterfactual_repo")),
+    ]
+    target_real = os.path.realpath(str(resolved_dir))
+    for root in allowed_roots:
+        try:
+            if os.path.commonpath([root, target_real]) == root:
+                return
+        except ValueError:
+            continue
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "Local filesystem repository paths are disabled on public cloud deployments. "
+            "Pass a GitHub repo or PR URL (https://github.com/owner/repo) or run the counterfactual demo."
+        ),
+    )
+
+
+def _check_optional_access_token(request: Request) -> JSONResponse | None:
+    """When VERIPR_ACCESS_TOKEN is configured, require matching Bearer or X-VeriPR-Token on mutating API routes."""
+    expected = (os.getenv("VERIPR_ACCESS_TOKEN") or "").strip()
+    if not expected:
+        return None
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return None
+    path = request.url.path
+    if not path.startswith("/api/"):
+        return None
+    if path in {"/api/trajectdb/query", "/api/v1/query"}:
+        return None
+    auth_header = (request.headers.get("authorization") or "").strip()
+    supplied = ""
+    if auth_header.lower().startswith("bearer "):
+        supplied = auth_header[7:].strip()
+    else:
+        supplied = (request.headers.get("x-veripr-token") or "").strip()
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        return JSONResponse({"detail": "Unauthorized: valid VERIPR_ACCESS_TOKEN required."}, status_code=401)
+    return None
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
@@ -104,12 +154,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.middleware("http")
     async def host_and_security_headers(request: Request, call_next):
         host_header = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
-        if not _is_allowed_host(host_header):
+        if not is_allowed_host(host_header):
             return JSONResponse({"detail": f"Forbidden Host header: {host_header}"}, status_code=403)
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and not is_same_origin_request(request):
+            return JSONResponse({"detail": "Cross-origin state-changing requests are forbidden."}, status_code=403)
+        auth_err = _check_optional_access_token(request)
+        if auth_err is not None:
+            return auth_err
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'"
         )
@@ -206,12 +262,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if parent_run is None:
             raise HTTPException(status_code=404, detail="Parent run not found")
         try:
+            safe_branch = sanitize_branch_name(req.branch_name) if req.branch_name else None
             layer = VeriPRTrajectLayer(timeout=3.0)
             agent = VeriPRAgent(model=req.model or parent_run.model, memory=memory, traject_layer=layer)
             branched = agent.branch_review(
                 parent_run,
                 from_step=req.from_step,
-                branch_name=req.branch_name,
+                branch_name=safe_branch,
                 model=req.model,
                 rule_preset=req.rule_preset,
                 rule_override_text=req.rule_override_text,
@@ -231,6 +288,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         parent_run = memory.get_run(run_id)
         if parent_run is None:
             raise HTTPException(status_code=404, detail="Parent run not found")
+        try:
+            safe_branch = sanitize_branch_name(req.branch_name) if req.branch_name else None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         q: queue.Queue[tuple[str, Any]] = queue.Queue()
 
         def _worker() -> None:
@@ -240,7 +301,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 branched = agent.branch_review(
                     parent_run,
                     from_step=req.from_step,
-                    branch_name=req.branch_name,
+                    branch_name=safe_branch,
                     model=req.model,
                     rule_preset=req.rule_preset,
                     rule_override_text=req.rule_override_text,
@@ -346,6 +407,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def preview_review(req: ReviewRequest) -> dict[str, object]:
         try:
             resolved_dir, resolved_pr, is_remote = resolve_target_input(req.repo_path, pr_ref=req.pr_ref)
+            _enforce_local_path_policy(resolved_dir, is_remote)
             if resolved_pr:
                 files, label = fetch_github_pr_diff(resolved_pr)
             else:
@@ -373,41 +435,56 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     for df in files
                 ],
             }
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/review")
     def start_review(req: ReviewRequest) -> ReviewRun:
         try:
+            resolved_dir, resolved_pr, is_remote = resolve_target_input(req.repo_path, pr_ref=req.pr_ref)
+            _enforce_local_path_policy(resolved_dir, is_remote)
+            eff_mode = "auto" if (is_remote and req.mode in ("workspace", "staged")) else req.mode
             agent = VeriPRAgent(model=req.model, memory=memory)
             return agent.review_repository(
-                req.repo_path,
-                mode=req.mode,
+                str(resolved_dir),
+                mode=eff_mode,
                 base_ref=req.base_ref,
                 head_ref=req.head_ref,
                 commit=req.commit,
-                pr_ref=req.pr_ref,
+                pr_ref=resolved_pr,
                 include_paths=req.include_paths,
                 exclude_globs=req.exclude_globs,
                 max_files=req.max_files,
             )
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/review/stream")
     def stream_review(req: ReviewRequest) -> StreamingResponse:
+        try:
+            resolved_dir, resolved_pr, is_remote = resolve_target_input(req.repo_path, pr_ref=req.pr_ref)
+            _enforce_local_path_policy(resolved_dir, is_remote)
+            eff_mode = "auto" if (is_remote and req.mode in ("workspace", "staged")) else req.mode
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         q: queue.Queue[tuple[str, Any]] = queue.Queue()
 
         def _worker() -> None:
             try:
                 agent = VeriPRAgent(model=req.model, memory=memory)
                 run = agent.review_repository(
-                    req.repo_path,
-                    mode=req.mode,
+                    str(resolved_dir),
+                    mode=eff_mode,
                     base_ref=req.base_ref,
                     head_ref=req.head_ref,
                     commit=req.commit,
-                    pr_ref=req.pr_ref,
+                    pr_ref=resolved_pr,
                     include_paths=req.include_paths,
                     exclude_globs=req.exclude_globs,
                     max_files=req.max_files,
@@ -494,7 +571,39 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.api_route("/api/v1/{subpath:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
     async def proxy_trajectdb_v1(subpath: str, request: Request):
-        return await forward_trajectdb_request(request, default_trajectdb_url(), f"/api/v1/{subpath}")
+        clean_sub = subpath.strip("/")
+        if ".." in clean_sub.split("/"):
+            raise HTTPException(status_code=403, detail="Path traversal is forbidden.")
+
+        method = request.method.upper()
+        if method == "GET":
+            if clean_sub not in _OBS_GET_EXACT and not _OBS_GET_TRACE_RE.match(clean_sub):
+                raise HTTPException(status_code=403, detail=f"Endpoint GET /api/v1/{clean_sub} is not exposed by VeriPR Observatory proxy.")
+        elif method == "POST":
+            if clean_sub == "query":
+                raw_body = await request.body()
+                try:
+                    payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                except Exception as exc:
+                    raise HTTPException(status_code=400, detail="Invalid JSON payload for /api/v1/query.") from exc
+                sql_text = str(payload.get("query") or payload.get("sql") or "")
+                ok_sql, sql_msg = validate_readonly_sql(sql_text)
+                if not ok_sql:
+                    raise HTTPException(status_code=400, detail=sql_msg)
+            elif clean_sub == "admin/compact":
+                host_header = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
+                is_local = host_header in _LOCAL_LOOPBACK_HOSTS and not _is_cloud_restricted()
+                if not is_local and os.getenv("VERIPR_ALLOW_ADMIN_PROXY") != "1":
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Compaction requires local Observatory mode or VERIPR_ALLOW_ADMIN_PROXY=1.",
+                    )
+            elif clean_sub not in _OBS_POST_EXACT and not _OBS_POST_REPLAY_RE.match(clean_sub):
+                raise HTTPException(status_code=403, detail=f"Endpoint POST /api/v1/{clean_sub} is not exposed by VeriPR Observatory proxy.")
+        else:
+            raise HTTPException(status_code=403, detail=f"HTTP {method} is not allowed on /api/v1/{clean_sub}.")
+
+        return await forward_trajectdb_request(request, default_trajectdb_url(), f"/api/v1/{clean_sub}")
 
     @app.get("/{full_path:path}", response_class=HTMLResponse)
     def spa_fallback(full_path: str) -> str:

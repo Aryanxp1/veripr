@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .memory import VeriPRMemoryStore
 from .models import Finding, ReviewRun
@@ -20,6 +21,8 @@ from .reporting import finding_compare_key
 from .telemetry import refresh_trajectdb_exporter
 
 _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
+_SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$")
+_SQL_STRING_LITERAL_RE = re.compile(r"'(?:''|[^'])*'")
 _ALLOWED_SQL_HEADS = {
     "SELECT",
     "WITH",
@@ -31,11 +34,21 @@ _ALLOWED_SQL_HEADS = {
     "CLUSTER",
     "SEARCH",
     "DESCRIBE",
+    "MINE",
+    "STATS",
 }
 _FORBIDDEN_SQL_TOKENS = re.compile(
-    r"\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|CREATE|REPLACE|VACUUM|RESTORE|COMPACT|MERGE)\b",
+    r"\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|CREATE|REPLACE|VACUUM|RESTORE|COMPACT|MERGE|COPY|EXPORT|IMPORT|ATTACH|DETACH|PRAGMA|CALL|EXEC|EXECUTE|GRANT|REVOKE|LOAD|INSTALL|SET|CHECKPOINT)\b",
     re.IGNORECASE,
 )
+
+
+def sanitize_branch_name(branch_name: str) -> str:
+    """Validate a TrajectDB branch name against path traversal and malformed characters."""
+    cleaned = (branch_name or "").strip()
+    if not cleaned or ".." in cleaned or "//" in cleaned or cleaned.endswith("/") or not _SAFE_BRANCH_RE.match(cleaned):
+        raise ValueError(f"Invalid branch name {branch_name!r}: use 1..80 chars of [A-Za-z0-9._/-] without '..'.")
+    return cleaned
 
 
 def default_trajectdb_url() -> str:
@@ -99,16 +112,23 @@ def validate_readonly_sql(sql: str) -> tuple[bool, str]:
     cleaned = (sql or "").strip()
     if not cleaned:
         return False, "SQL query cannot be empty."
+    if len(cleaned) > 8000:
+        return False, "SQL query exceeds maximum allowed length (8000 chars)."
     stripped = cleaned.rstrip(";").strip()
-    if ";" in stripped:
+    if not stripped:
+        return False, "SQL query cannot be empty."
+    without_strings = _SQL_STRING_LITERAL_RE.sub("''", stripped)
+    if ";" in without_strings:
         return False, "Multiple SQL statements per query are disallowed in read-only explorer mode."
+    if "--" in without_strings or "/*" in without_strings or "*/" in without_strings:
+        return False, "SQL comments (-- or /* */) are disallowed in read-only explorer mode."
     first_word = re.split(r"\s+", stripped, maxsplit=1)[0].upper()
     if first_word not in _ALLOWED_SQL_HEADS:
         return (
             False,
             f"Unsupported statement {first_word!r}; allowed read/diagnostic prefixes: {', '.join(sorted(_ALLOWED_SQL_HEADS))}.",
         )
-    if first_word in {"SELECT", "WITH", "EXPLAIN"} and _FORBIDDEN_SQL_TOKENS.search(stripped):
+    if _FORBIDDEN_SQL_TOKENS.search(without_strings):
         return False, "Destructive or mutating SQL keywords are forbidden in Trajectory SQL Console."
     return True, stripped
 
@@ -630,11 +650,12 @@ class VeriPRTrajectLayer:
         try:
             branch_meta = None
             if run.branch_name and run.branch_name != "main":
+                safe_branch = sanitize_branch_name(run.branch_name)
                 desc = f"Branch from {run.parent_run_id or 'root'} @ step {run.branch_from_step or 0}"
-                branch_meta = self._ensure_branch(client, run.branch_name, description=desc)
+                branch_meta = self._ensure_branch(client, safe_branch, description=desc)
                 # Try native branch-overlay span write on >=v1.12.1 servers; ignore 404 on v1.12.0.
                 try:
-                    client._req("POST", f"/api/v1/branches/{run.branch_name}/spans", {"spans": spans})
+                    client._req("POST", f"/api/v1/branches/{quote(safe_branch, safe='')}/spans", {"spans": spans})
                 except Exception:
                     pass
 

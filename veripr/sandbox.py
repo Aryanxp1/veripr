@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -7,7 +8,17 @@ import tempfile
 import time
 from pathlib import Path
 
+from .anchor import validate_patch_targets
 from .models import Finding, SandboxVerificationResult
+
+
+def _is_untrusted_remote_clone(repo_dir: Path) -> bool:
+    clones_root = os.path.realpath(str(Path.home() / ".veripr" / "clones"))
+    target_real = os.path.realpath(str(repo_dir))
+    try:
+        return os.path.commonpath([clones_root, target_real]) == clones_root
+    except ValueError:
+        return False
 
 
 def _find_targeted_tests(wt_dir: Path, target_rel: str) -> list[str]:
@@ -39,6 +50,15 @@ def verify_patch_in_sandbox(
             ran=False,
             ok=False,
             summary="No patch_diff generated for this finding.",
+        )
+
+    allowed_target = finding.anchor.resolved_path or finding.path
+    ok_target, target_msg = validate_patch_targets(finding.patch_diff, allowed_path=allowed_target)
+    if not ok_target:
+        return SandboxVerificationResult(
+            ran=False,
+            ok=False,
+            summary=target_msg,
         )
 
     repo_dir = Path(repo_path).resolve()
@@ -122,18 +142,35 @@ def verify_patch_in_sandbox(
             )
 
         target_rel = (finding.anchor.resolved_path or finding.path).replace("\\", "/").lstrip("/")
-        target_file = (wt_dir / target_rel).resolve()
+        wt_root = os.path.realpath(str(wt_dir))
+        target_real = os.path.realpath(os.path.join(wt_root, target_rel))
+        if os.path.commonpath([wt_root, target_real]) != wt_root:
+            return SandboxVerificationResult(
+                ran=True,
+                ok=False,
+                command="path containment",
+                exit_code=1,
+                output=f"Refusing path outside worktree: {target_rel}",
+                summary="Target path escaped isolated worktree.",
+                duration_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+        target_file = Path(target_real)
         suffix = Path(target_rel).suffix.lower()
+        allow_repo_tests = (
+            not _is_untrusted_remote_clone(repo_dir)
+            or os.getenv("VERIPR_SANDBOX_RUN_UNTRUSTED_TESTS") == "1"
+        )
 
         cmds: list[tuple[str, list[str]]] = []
         if suffix == ".py" and target_file.is_file():
             cmds.append((f"py_compile {target_rel}", [sys.executable, "-m", "py_compile", target_rel]))
-            targets = _find_targeted_tests(wt_dir, target_rel)
-            if targets:
-                cmds.append((f"pytest {' '.join(targets)}", [sys.executable, "-m", "pytest", "-q", *targets]))
+            if allow_repo_tests:
+                targets = _find_targeted_tests(wt_dir, target_rel)
+                if targets:
+                    cmds.append((f"pytest {' '.join(targets)}", [sys.executable, "-m", "pytest", "-q", *targets]))
         elif suffix in {".js", ".mjs", ".cjs"} and target_file.is_file() and shutil.which("node"):
             cmds.append((f"node --check {target_rel}", ["node", "--check", target_rel]))
-        elif suffix in {".ts", ".tsx"} and (wt_dir / "tsconfig.json").is_file():
+        elif suffix in {".ts", ".tsx"} and allow_repo_tests and (wt_dir / "tsconfig.json").is_file():
             local_tsc = wt_dir / "node_modules" / ".bin" / ("tsc.cmd" if sys.platform.startswith("win") else "tsc")
             if local_tsc.is_file():
                 cmds.append(("tsc --noEmit", [str(local_tsc), "--noEmit"]))
@@ -197,10 +234,17 @@ def verify_patch_in_sandbox(
         )
     finally:
         if added_worktree:
-            subprocess.run(
+            rm_proc = subprocess.run(
                 ["git", "worktree", "remove", "--force", str(wt_dir)],
                 cwd=str(repo_dir),
                 capture_output=True,
                 check=False,
             )
+            if rm_proc.returncode != 0:
+                subprocess.run(
+                    ["git", "worktree", "prune"],
+                    cwd=str(repo_dir),
+                    capture_output=True,
+                    check=False,
+                )
         shutil.rmtree(wt_parent, ignore_errors=True)

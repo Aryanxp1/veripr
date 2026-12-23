@@ -2,19 +2,60 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
-from .diff_parser import parse_unified_diff
+from .anchor import validate_patch_targets
+from .diff_parser import is_sensitive_repo_path, parse_unified_diff
 from .models import DiffFile, Finding
 
-_PR_URL_RE = re.compile(r"^https?://github\.com/([^/]+/[^/]+)/pull/(\d+)")
+_SLUG_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
+_PR_URL_RE = re.compile(r"^https?://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)(?:[/?#].*)?$")
 _PR_REF_RE = re.compile(r"^([^/#\s]+/[^/#\s]+)#(\d+)$")
 _REPO_URL_RE = re.compile(r"^https?://github\.com/([^/\s]+/[^/\s#?]+?)(?:\.git)?/?(?:[?#].*)?$")
-_SHORTHAND_REPO_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$")
+_SHORTHAND_REPO_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)$")
+
+
+def validate_owner_repo(owner_repo: str) -> str:
+    """Strictly validate GitHub owner/repo slugs against traversal and CLI flag injection."""
+    clean = (owner_repo or "").strip().removesuffix(".git").strip("/")
+    parts = clean.split("/")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid GitHub repository slug: {owner_repo!r}")
+    owner, repo = parts
+    for seg in (owner, repo):
+        if seg in {".", ".."} or ".." in seg or not _SLUG_PART_RE.match(seg):
+            raise ValueError(f"Unsafe GitHub repository slug: {owner_repo!r}")
+    return f"{owner}/{repo}"
+
+
+def _github_headers(accept: str = "application/vnd.github+json") -> dict[str, str]:
+    headers = {"Accept": accept, "User-Agent": "VeriPR/0.1"}
+    token = (os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _run_gh(args: list[str], *, timeout: int = 30) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            ["gh", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except FileNotFoundError:
+        return 127, "", "gh CLI is not installed"
 
 
 def _clones_dir() -> Path:
@@ -25,15 +66,21 @@ def _clones_dir() -> Path:
 
 def ensure_cloned_github_repo(owner_repo: str) -> Path:
     """Shallow-clone or fast-forward fetch a GitHub repository into ~/.veripr/clones."""
-    clean = owner_repo.strip().removesuffix(".git").strip("/")
+    clean = validate_owner_repo(owner_repo)
     safe_name = clean.replace("/", "__")
-    dest = _clones_dir() / safe_name
+    clones_root = os.path.realpath(str(_clones_dir()))
+    dest_real = os.path.realpath(os.path.join(clones_root, safe_name))
+    if os.path.commonpath([clones_root, dest_real]) != clones_root:
+        raise ValueError(f"Clone destination escapes clones root: {owner_repo!r}")
+    dest = Path(dest_real)
     url = f"https://github.com/{clean}.git"
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
     if (dest / ".git").is_dir():
         proc = subprocess.run(
             ["git", "pull", "--ff-only"],
             cwd=str(dest),
+            env=git_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -45,12 +92,12 @@ def ensure_cloned_github_repo(owner_repo: str) -> Path:
             return dest
 
     if dest.exists():
-        # Re-use existing clone even if upstream pull skipped/dirty, or clone fresh if invalid
         if (dest / ".git").is_dir():
             return dest
 
     proc = subprocess.run(
-        ["git", "clone", "--depth", "5", url, str(dest)],
+        ["git", "clone", "--depth", "5", "--", url, str(dest)],
+        env=git_env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -113,75 +160,79 @@ def resolve_target_input(raw_target: str, pr_ref: str | None = None) -> tuple[Pa
 
 def parse_pr_reference(ref: str) -> tuple[str, str]:
     """Parse 'owner/repo#123' or 'https://github.com/owner/repo/pull/123'."""
-    if match := _PR_URL_RE.match(ref.strip()):
-        return match.group(1), match.group(2)
-    if match := _PR_REF_RE.match(ref.strip()):
-        return match.group(1), match.group(2)
+    cleaned = (ref or "").strip()
+    if match := _PR_URL_RE.match(cleaned):
+        return validate_owner_repo(match.group(1)), match.group(2)
+    if match := _PR_REF_RE.match(cleaned):
+        return validate_owner_repo(match.group(1)), match.group(2)
     raise ValueError(f"Unsupported PR reference: {ref!r}. Use owner/repo#123 or GitHub PR URL.")
 
 
+def _is_safe_remote_rel_path(rel_path: str) -> bool:
+    p = (rel_path or "").replace("\\", "/")
+    if not p or p == "/dev/null" or p.startswith("/") or "://" in p:
+        return False
+    parts = [seg for seg in p.split("/") if seg]
+    if any(seg in {".", ".."} for seg in parts):
+        return False
+    return not is_sensitive_repo_path(p)
+
+
 def _fetch_pr_head_file(repo: str, head_sha: str, rel_path: str) -> str:
-    if not head_sha or not rel_path or rel_path == "/dev/null":
+    if not head_sha or not _is_safe_remote_rel_path(rel_path):
         return ""
-    proc = subprocess.run(
-        ["gh", "api", f"repos/{repo}/contents/{rel_path}?ref={head_sha}", "--jq", ".content"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+    encoded_path = quote(rel_path.lstrip("/"), safe="/")
+    rc, stdout, _ = _run_gh(
+        ["api", f"repos/{repo}/contents/{encoded_path}?ref={quote(head_sha, safe='')}", "--jq", ".content"],
         timeout=15,
-        check=False,
     )
-    if proc.returncode != 0 or not proc.stdout.strip():
+    if rc != 0 or not stdout.strip():
         return ""
     try:
-        return base64.b64decode(proc.stdout.strip()).decode("utf-8", errors="replace")
+        return base64.b64decode(stdout.strip()).decode("utf-8", errors="replace")
     except Exception:
         return ""
 
 
 def fetch_github_pr_diff(pr_ref: str) -> tuple[list[DiffFile], str]:
-    """Fetch PR diff and head file contents via `gh` CLI with public HTTPS fallback."""
+    """Fetch PR diff and head file contents via `gh` CLI with authenticated HTTPS fallback."""
     repo, pr_num = parse_pr_reference(pr_ref)
-    proc = subprocess.run(
-        ["gh", "pr", "diff", pr_num, "--repo", repo],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=45,
-        check=False,
-    )
+    rc, stdout, stderr = _run_gh(["pr", "diff", pr_num, "--repo", repo], timeout=45)
     raw_diff = ""
     head_sha = ""
 
-    if proc.returncode == 0 and proc.stdout.strip():
-        raw_diff = proc.stdout
-        meta = subprocess.run(
-            ["gh", "pr", "view", pr_num, "--repo", repo, "--json", "headRefOid"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            check=False,
-        )
-        if meta.returncode == 0:
+    if rc == 0 and stdout.strip():
+        raw_diff = stdout
+        m_rc, m_out, _ = _run_gh(["pr", "view", pr_num, "--repo", repo, "--json", "headRefOid"], timeout=15)
+        if m_rc == 0:
             try:
-                head_sha = str(json.loads(meta.stdout).get("headRefOid", ""))
+                head_sha = str(json.loads(m_out).get("headRefOid", ""))
             except json.JSONDecodeError:
                 head_sha = ""
     else:
-        diff_url = f"https://github.com/{repo}/pull/{pr_num}.diff"
-        resp = httpx.get(diff_url, follow_redirects=True, timeout=30.0)
+        token = (os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or "").strip()
+        if token:
+            resp = httpx.get(
+                f"https://api.github.com/repos/{repo}/pulls/{pr_num}",
+                headers=_github_headers("application/vnd.github.v3.diff"),
+                follow_redirects=True,
+                timeout=30.0,
+            )
+        else:
+            resp = httpx.get(
+                f"https://github.com/{repo}/pull/{pr_num}.diff",
+                headers={"User-Agent": "VeriPR/0.1"},
+                follow_redirects=True,
+                timeout=30.0,
+            )
         if resp.status_code != 200:
-            gh_err = proc.stderr.strip() or "gh unavailable"
+            gh_err = stderr.strip() or "gh unavailable"
             raise RuntimeError(f"Failed to fetch PR diff for {repo}#{pr_num} ({gh_err}; HTTPS {resp.status_code})")
         raw_diff = resp.text
         try:
             api_resp = httpx.get(
                 f"https://api.github.com/repos/{repo}/pulls/{pr_num}",
-                headers={"Accept": "application/vnd.github+json"},
+                headers=_github_headers(),
                 timeout=15.0,
             )
             if api_resp.status_code == 200:
@@ -190,15 +241,17 @@ def fetch_github_pr_diff(pr_ref: str) -> tuple[list[DiffFile], str]:
             head_sha = ""
 
     files = parse_unified_diff(raw_diff)
-    if head_sha:
+    if head_sha and re.match(r"^[0-9a-fA-F]{7,40}$", head_sha):
         for df in files:
-            if df.is_binary or not df.new_path or df.new_path == "/dev/null":
+            if df.is_binary or not _is_safe_remote_rel_path(df.new_path):
                 continue
             content = _fetch_pr_head_file(repo, head_sha, df.new_path)
             if not content:
                 try:
+                    encoded_path = quote(df.new_path.lstrip("/"), safe="/")
                     raw_file = httpx.get(
-                        f"https://raw.githubusercontent.com/{repo}/{head_sha}/{df.new_path}",
+                        f"https://raw.githubusercontent.com/{repo}/{head_sha}/{encoded_path}",
+                        headers=_github_headers("text/plain"),
                         follow_redirects=True,
                         timeout=15.0,
                     )
@@ -234,33 +287,48 @@ def format_pr_review_markdown(findings: list[Finding]) -> str:
 
 
 def post_github_pr_comment(pr_ref: str, findings: list[Finding]) -> tuple[bool, str]:
-    """Post human-approved findings to a GitHub PR via `gh pr comment`. Never runs without approved findings."""
+    """Post human-approved findings to a GitHub PR via `gh pr comment` or GITHUB_TOKEN REST API."""
     repo, pr_num = parse_pr_reference(pr_ref)
     body = format_pr_review_markdown(findings)
     if not body:
         return False, "No human-approved verified findings to post."
-    proc = subprocess.run(
-        ["gh", "pr", "comment", pr_num, "--repo", repo, "--body", body],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-        check=False,
-    )
-    if proc.returncode == 0:
-        return True, proc.stdout.strip() or f"Commented on {repo}#{pr_num}"
-    return False, proc.stderr.strip() or "gh pr comment failed"
+
+    rc, stdout, stderr = _run_gh(["pr", "comment", pr_num, "--repo", repo, "--body", body], timeout=30)
+    if rc == 0:
+        return True, stdout.strip() or f"Commented on {repo}#{pr_num}"
+
+    token = (os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or "").strip()
+    if token:
+        try:
+            resp = httpx.post(
+                f"https://api.github.com/repos/{repo}/issues/{pr_num}/comments",
+                headers=_github_headers(),
+                json={"body": body},
+                timeout=20.0,
+            )
+            if resp.status_code in (200, 201):
+                url = str(resp.json().get("html_url") or f"https://github.com/{repo}/pull/{pr_num}")
+                return True, f"Commented on {repo}#{pr_num} via GitHub API ({url})"
+            return False, f"GitHub API HTTP {resp.status_code}: {resp.text[:300]}"
+        except Exception as exc:
+            return False, f"GitHub API request failed: {exc}"
+
+    return False, stderr.strip() or "gh pr comment failed (set GITHUB_TOKEN or login with gh auth)"
 
 
 def apply_approved_patch(repo_path: str | Path, finding: Finding) -> tuple[bool, str]:
-    """Apply patch ONLY if finding is verified, human-approved, and passes git apply --check."""
+    """Apply patch ONLY if finding is verified, human-approved, single-target-safe, and passes git apply --check."""
     if finding.status != "verified":
         return False, f"Refusing patch apply: finding status is {finding.status}, not verified."
     if finding.human_decision != "approved":
         return False, f"Refusing patch apply: human approval required (current={finding.human_decision})."
     if not finding.patch_diff.strip():
         return False, "Finding has no generated patch diff."
+
+    allowed_target = finding.anchor.resolved_path or finding.path
+    ok_target, target_msg = validate_patch_targets(finding.patch_diff, allowed_path=allowed_target)
+    if not ok_target:
+        return False, target_msg
 
     repo_dir = Path(repo_path).resolve()
     check_proc = subprocess.run(

@@ -250,10 +250,65 @@ def build_unified_patch(
     return "\n".join(patch_lines) + "\n"
 
 
+def validate_patch_targets(patch_text: str, allowed_path: str | None = None) -> tuple[bool, str]:
+    """Ensure a unified patch touches only one safe repository-relative file matching allowed_path."""
+    if not patch_text or not patch_text.strip():
+        return False, "empty patch"
+
+    from .diff_parser import is_sensitive_repo_path, parse_unified_diff
+
+    for raw_line in patch_text.splitlines():
+        if raw_line.startswith(("rename from ", "rename to ", "copy from ", "copy to ", "GIT binary patch")):
+            return False, "Refusing patch containing rename/copy/binary directives."
+
+    parsed = parse_unified_diff(patch_text)
+    if len(parsed) != 1:
+        return False, f"Refusing patch touching {len(parsed)} files; expected exactly 1 target file."
+
+    df = parsed[0]
+    if df.is_binary:
+        return False, "Refusing binary patch."
+
+    def _norm_patch_path(raw: str) -> tuple[bool, str]:
+        p = (raw or "").strip().replace("\\", "/")
+        if not p or p == "/dev/null":
+            return True, "/dev/null"
+        if p.startswith("/") or ":" in p.split("/", 1)[0]:
+            return False, f"Refusing absolute or drive-qualified patch path: {raw!r}"
+        parts = [seg for seg in p.split("/") if seg]
+        if any(seg in {".", ".."} for seg in parts):
+            return False, f"Refusing path traversal in patch: {raw!r}"
+        if is_sensitive_repo_path(p):
+            return False, f"Refusing patch targeting sensitive or .git path: {raw!r}"
+        return True, "/".join(parts)
+
+    ok_old, norm_old = _norm_patch_path(df.old_path)
+    if not ok_old:
+        return False, norm_old
+    ok_new, norm_new = _norm_patch_path(df.new_path)
+    if not ok_new:
+        return False, norm_new
+
+    target_paths = {p for p in (norm_old, norm_new) if p != "/dev/null"}
+    if len(target_paths) != 1:
+        return False, f"Refusing patch with ambiguous target paths: {df.old_path!r} -> {df.new_path!r}"
+    patch_target = next(iter(target_paths))
+
+    if allowed_path:
+        allowed_norm = "/".join(seg for seg in allowed_path.replace("\\", "/").lstrip("/").split("/") if seg)
+        if patch_target != allowed_norm:
+            return False, f"Refusing patch targeting {patch_target!r}; finding belongs to {allowed_norm!r}."
+
+    return True, patch_target
+
+
 def validate_patch_with_git(repo_path: str | Path, patch_text: str) -> tuple[bool, str]:
     """Dry-run check whether patch applies cleanly via `git apply --check` without modifying files."""
     if not patch_text.strip():
         return False, "empty patch"
+    ok_target, target_msg = validate_patch_targets(patch_text)
+    if not ok_target:
+        return False, target_msg
     proc = subprocess.run(
         ["git", "apply", "--check", "-"],
         cwd=str(Path(repo_path).resolve()),

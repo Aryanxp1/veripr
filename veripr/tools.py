@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .diff_parser import is_sensitive_repo_path
 from .models import DiffFile, ObservationRecord
 from .rules import TeamRuleEngine
 
@@ -114,9 +115,14 @@ class RepoToolchain:
     def _safe_path(self, rel_path: str) -> Path:
         root = os.path.realpath(str(self.repo_dir))
         cleaned = rel_path.replace("\\", "/").lstrip("/")
+        if is_sensitive_repo_path(cleaned):
+            raise PermissionError(f"access to sensitive or .git file blocked: {rel_path}")
         candidate = os.path.realpath(os.path.join(root, cleaned))
         if os.path.commonpath([root, candidate]) != root:
             raise ValueError(f"path escapes repository root: {rel_path}")
+        rel_resolved = os.path.relpath(candidate, root).replace("\\", "/")
+        if is_sensitive_repo_path(rel_resolved):
+            raise PermissionError(f"access to sensitive or .git file blocked: {rel_path}")
         return Path(candidate)
 
     def inspect_diff_hunks(self, path: str) -> str:
@@ -171,9 +177,13 @@ class RepoToolchain:
         if not query or len(query) > 120:
             rec = self.ledger.record("search_codebase", query, "Invalid query length", ok=False, error_class="invalid_query")
             return f"[[{rec.obs_id}]] Error: query must be 1..120 characters"
-        args = ["git", "-c", "core.quotepath=false", "grep", "-n", "-F", "--max-count=30", query]
+        args = ["git", "-c", "core.quotepath=false", "grep", "-n", "-F", "--max-count=30", "-e", query]
         if glob:
-            args.extend(["--", glob])
+            cleaned_glob = glob.strip()
+            if cleaned_glob.startswith("-") or ".." in cleaned_glob or any(ord(c) < 32 for c in cleaned_glob):
+                rec = self.ledger.record("search_codebase", query, "Invalid glob pattern", ok=False, error_class="invalid_glob")
+                return f"[[{rec.obs_id}]] Error: invalid glob pattern"
+            args.extend(["--", cleaned_glob])
         proc = subprocess.run(
             args,
             cwd=str(self.repo_dir),
@@ -187,7 +197,10 @@ class RepoToolchain:
         if proc.returncode not in (0, 1):
             rec = self.ledger.record("search_codebase", query, proc.stderr.strip(), ok=False, error_class="git_grep_error")
             return f"[[{rec.obs_id}]] Error: {proc.stderr.strip()}"
-        matches = proc.stdout.splitlines()[:30]
+        matches = [
+            ln for ln in proc.stdout.splitlines()
+            if not is_sensitive_repo_path(ln.split(":", 1)[0])
+        ][:30]
         body = "\n".join(matches) if matches else "(no matches)"
         rec = self.ledger.record(
             "search_codebase",

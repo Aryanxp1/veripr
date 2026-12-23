@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false">
   <defs>
-    <linearGradient id="v" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+    <linearGradient id="veripr-shield-v" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#34D399" />
       <stop offset="100%" stop-color="#2BDE5E" />
     </linearGradient>
   </defs>
   <rect x="1" y="1" width="30" height="30" rx="8" fill="#090D11" stroke="#2BDE5E" stroke-opacity="0.55" stroke-width="1.5" />
   <path d="M8.5 9.5L15.1 22.8C15.5 23.6 16.6 23.6 17 22.8L23.5 9.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M15.4 17.6L18.4 20.5L25.2 12.2" stroke="url(#v)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M15.4 17.6L18.4 20.5L25.2 12.2" stroke="url(#veripr-shield-v)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
 </svg>

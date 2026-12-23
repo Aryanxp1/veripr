@@ -3,16 +3,57 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 _WEB_DIR = Path(__file__).resolve().parent / "web"
 _ASSETS_DIR = _WEB_DIR / "assets"
 _STATIC_DIR = _WEB_DIR / "static"
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def allowed_hosts() -> set[str]:
+    raw = os.getenv("VERIPR_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver")
+    allowed = {h.strip().lower() for h in raw.split(",") if h.strip()}
+    render_host = (os.getenv("RENDER_EXTERNAL_HOSTNAME") or "").strip().lower()
+    if render_host:
+        allowed.add(render_host)
+    return allowed
+
+
+def is_allowed_host(host_header: str) -> bool:
+    if not host_header:
+        return True
+    allowed = allowed_hosts()
+    if "*" in allowed or host_header in allowed:
+        return True
+    if (os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_HOSTNAME")) and host_header.endswith(".onrender.com"):
+        return True
+    return False
+
+
+def is_same_origin_request(request: Request) -> bool:
+    """Block cross-site browser Origin headers before proxying or handling state-changing endpoints."""
+    origin = (request.headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    if origin.lower() == "null":
+        return False
+    parsed = urlparse(origin)
+    origin_host = (parsed.hostname or "").strip().lower()
+    if not origin_host:
+        return False
+    host_header = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
+    if host_header == "testserver":
+        return origin_host in allowed_hosts() or origin_host in _LOOPBACK_HOSTS
+    if host_header in _LOOPBACK_HOSTS:
+        return origin_host in _LOOPBACK_HOSTS
+    return origin_host == host_header
 
 _HOP_BY_HOP_HEADERS = {
     "connection",
@@ -78,6 +119,20 @@ def create_observatory_proxy_app(upstream_url: str = "http://127.0.0.1:4319") ->
         app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="assets")
     if _STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    @app.middleware("http")
+    async def host_origin_and_security_headers(request: Request, call_next):
+        host_header = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
+        if not is_allowed_host(host_header):
+            return JSONResponse({"detail": f"Forbidden Host header: {host_header}"}, status_code=403)
+        if not is_same_origin_request(request):
+            return JSONResponse({"detail": "Cross-origin requests to Observatory proxy are forbidden."}, status_code=403)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        return response
 
     @app.get("/favicon.svg")
     def favicon() -> FileResponse:
