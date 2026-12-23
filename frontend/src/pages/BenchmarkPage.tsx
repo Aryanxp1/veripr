@@ -299,15 +299,53 @@ interface E2EBenchmarkReport {
   message?: string;
 }
 
+interface PublicPRSplitScore {
+  cases: number;
+  bugs_found: number;
+  bugs_missed: number;
+  false_alarms: number;
+  recall_pct: number;
+  precision_pct: number;
+  f1_pct: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
 interface PublicPRReport {
   available?: boolean;
   executed_at?: string;
   model?: string;
   cases_evaluated?: number;
+  adjudicated_count?: number;
+  dev_cases?: number;
+  held_out_cases?: number;
   runs_completed?: number;
   checkout_full_count?: number;
   ground_truth_validated_count?: number;
+  input_equivalence?: {
+    mode: string;
+    diff_char_cap: number;
+    file_context_window_lines: number;
+    file_context_char_cap: number;
+    baseline_receives_changed_file_context: boolean;
+    veripr_preseeds_diff_hunks: boolean;
+    veripr_max_rounds: number;
+    avg_baseline_input_chars: number;
+  };
   original_tests_summary?: Record<string, number>;
+  original_tests_source?: string;
+  original_tests_audit?: {
+    execution_mode?: string;
+    executed_at?: string;
+    network_mode?: string;
+    cases_total?: number;
+    transition_counts?: Record<string, number>;
+    summary_counts?: Record<string, number>;
+    buggy_summary_counts?: Record<string, number>;
+    fixed_summary_counts?: Record<string, number>;
+  };
   cost_basis?: string;
   caveat?: string;
   veripr?: {
@@ -338,6 +376,45 @@ interface PublicPRReport {
     total_tokens: number;
     estimated_cost_usd?: number;
   };
+  adjudicated_aggregate?: {
+    veripr: {
+      bugs_found: { mean: number; std: number };
+      false_alarms: { mean: number; std: number };
+      recall_pct: { mean: number; std: number };
+      precision_pct: { mean: number; std: number };
+      pass_at_k: number;
+      pass_at_k_pct: number;
+      consistent_bugs_found: number;
+      dev_mean_recall_pct?: { mean: number; std: number };
+      held_out_mean_recall_pct?: { mean: number; std: number };
+      dev_mean_found?: { mean: number; std: number };
+      held_out_mean_found?: { mean: number; std: number };
+      dev_mean_false_alarms?: { mean: number; std: number };
+      held_out_mean_false_alarms?: { mean: number; std: number };
+    };
+    plain_baseline: {
+      bugs_found: { mean: number; std: number };
+      false_alarms: { mean: number; std: number };
+      recall_pct: { mean: number; std: number };
+      precision_pct: { mean: number; std: number };
+      pass_at_k: number;
+      pass_at_k_pct: number;
+      consistent_bugs_found: number;
+      dev_mean_recall_pct?: { mean: number; std: number };
+      held_out_mean_recall_pct?: { mean: number; std: number };
+      dev_mean_found?: { mean: number; std: number };
+      held_out_mean_found?: { mean: number; std: number };
+      dev_mean_false_alarms?: { mean: number; std: number };
+      held_out_mean_false_alarms?: { mean: number; std: number };
+    };
+  };
+  per_run_summaries?: Array<{
+    run_index: number;
+    adjudicated_splits?: {
+      dev: { veripr: PublicPRSplitScore; plain_baseline: PublicPRSplitScore };
+      held_out: { veripr: PublicPRSplitScore; plain_baseline: PublicPRSplitScore };
+    };
+  }>;
   aggregate?: {
     veripr: {
       bugs_found: { mean: number; std: number };
@@ -706,16 +783,20 @@ export default function BenchmarkPage() {
 
         {publicPrReport?.available && publicPrReport.veripr && publicPrReport.plain_baseline && (() => {
           const agg = publicPrReport.aggregate;
-          const origSummary = publicPrReport.original_tests_summary
-            ? Object.entries(publicPrReport.original_tests_summary).map(([k, v]) => `${k}: ${v}`).join(', ')
+          const adjAgg = publicPrReport.adjudicated_aggregate;
+          const audit = publicPrReport.original_tests_audit;
+          const origMap = audit?.transition_counts || audit?.summary_counts || publicPrReport.original_tests_summary || {};
+          const origSummary = Object.keys(origMap).length > 0
+            ? Object.entries(origMap).map(([k, v]) => `${k}: ${v}`).join(' · ')
             : 'not run';
+          const equivMode = publicPrReport.input_equivalence?.mode || 'diff_only_legacy';
           return (
             <section style={{ marginTop: 28, padding: 20, borderRadius: 10, border: '1px solid rgba(56,189,248,0.35)', background: 'rgba(56,189,248,0.04)' }}>
               <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: '#fff' }}>
                 Real Public PR Benchmark ({publicPrReport.cases_evaluated ?? 24} Full-Checkout PRs · {publicPrReport.runs_completed ?? 1}× Repeated Runs)
               </h2>
               <p style={{ margin: '6px 0 14px', fontSize: 12.5, color: '#9ca3af' }}>
-                Same model (<code>{publicPrReport.model}</code>) · Checkouts: <code>{publicPrReport.checkout_full_count ?? 0}/{publicPrReport.cases_evaluated ?? 24}</code> full commit · Ground truth validated: <code>{publicPrReport.ground_truth_validated_count ?? 0}/{publicPrReport.cases_evaluated ?? 24}</code> fix-PR diffs.
+                Same model (<code>{publicPrReport.model}</code>) · Checkouts: <code>{publicPrReport.checkout_full_count ?? 0}/{publicPrReport.cases_evaluated ?? 24}</code> full commit · Adjudicated: <code>{publicPrReport.adjudicated_count ?? 0}/{publicPrReport.cases_evaluated ?? 24}</code> (dev: <code>{publicPrReport.dev_cases ?? 0}</code>, held-out: <code>{publicPrReport.held_out_cases ?? 0}</code>) · Inputs: <code>{equivMode}</code>.
                 {publicPrReport.caveat ? ` ${publicPrReport.caveat}` : ''}
               </p>
               <div style={{ overflowX: 'auto' }}>
@@ -723,8 +804,9 @@ export default function BenchmarkPage() {
                   <thead>
                     <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.12)', textAlign: 'left', color: '#9ca3af' }}>
                       <th style={{ padding: '8px 10px' }}>System</th>
-                      <th style={{ padding: '8px 10px' }}>Bugs Found (mean ± std)</th>
-                      <th style={{ padding: '8px 10px' }}>pass@{publicPrReport.runs_completed ?? 1}</th>
+                      <th style={{ padding: '8px 10px' }}>Adjudicated (All 24)</th>
+                      <th style={{ padding: '8px 10px' }}>Dev (12) / Held-Out (12)</th>
+                      <th style={{ padding: '8px 10px' }}>Auto Fix-Diff (All 24)</th>
                       <th style={{ padding: '8px 10px' }}>False Alarms / run</th>
                       <th style={{ padding: '8px 10px' }}>Errors</th>
                       <th style={{ padding: '8px 10px' }}>Tokens</th>
@@ -735,13 +817,20 @@ export default function BenchmarkPage() {
                     <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
                       <td style={{ padding: '8px 10px', color: '#2BDE5E', fontWeight: 600 }}>VeriPR Full Agent</td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
-                        {agg ? `${agg.veripr.bugs_found.mean.toFixed(1)} ± ${agg.veripr.bugs_found.std.toFixed(1)} (${agg.veripr.recall_pct.mean.toFixed(1)}%)` : `${publicPrReport.veripr.bugs_found} / ${publicPrReport.cases_evaluated} (${publicPrReport.veripr.recall_pct}%)`}
+                        {adjAgg
+                          ? `${adjAgg.veripr.bugs_found.mean.toFixed(1)} ± ${adjAgg.veripr.bugs_found.std.toFixed(1)} (${adjAgg.veripr.recall_pct.mean.toFixed(1)}%, pass@k ${adjAgg.veripr.pass_at_k}/${publicPrReport.cases_evaluated})`
+                          : 'n/a'}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
-                        {agg ? `${agg.veripr.pass_at_k}/${publicPrReport.cases_evaluated} (${agg.veripr.pass_at_k_pct}%)` : '-'}
+                        {adjAgg?.veripr.dev_mean_recall_pct && adjAgg?.veripr.held_out_mean_recall_pct
+                          ? `${adjAgg.veripr.dev_mean_recall_pct.mean.toFixed(1)}% / ${adjAgg.veripr.held_out_mean_recall_pct.mean.toFixed(1)}%`
+                          : '-'}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#9ca3af' }}>
+                        {agg ? `${agg.veripr.bugs_found.mean.toFixed(1)} ± ${agg.veripr.bugs_found.std.toFixed(1)} (${agg.veripr.recall_pct.mean.toFixed(1)}%)` : `${publicPrReport.veripr.bugs_found} / ${publicPrReport.cases_evaluated}`}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
-                        {agg ? `${agg.veripr.false_alarms.mean.toFixed(1)} ± ${agg.veripr.false_alarms.std.toFixed(2)}` : `${publicPrReport.veripr.false_alarms}`}
+                        {adjAgg ? `${adjAgg.veripr.false_alarms.mean.toFixed(1)} ± ${adjAgg.veripr.false_alarms.std.toFixed(2)}` : `${publicPrReport.veripr.false_alarms}`}
                       </td>
                       <td style={{ padding: '8px 10px', color: (agg ? agg.veripr.errors.mean : publicPrReport.veripr.errors) === 0 ? '#2BDE5E' : '#f87171' }}>
                         {agg ? `${agg.veripr.errors.mean.toFixed(1)}` : publicPrReport.veripr.errors}
@@ -756,13 +845,20 @@ export default function BenchmarkPage() {
                     <tr>
                       <td style={{ padding: '8px 10px', color: '#cbd5e1', fontWeight: 600 }}>Plain Single-Prompt Baseline</td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
-                        {agg ? `${agg.plain_baseline.bugs_found.mean.toFixed(1)} ± ${agg.plain_baseline.bugs_found.std.toFixed(1)} (${agg.plain_baseline.recall_pct.mean.toFixed(1)}%)` : `${publicPrReport.plain_baseline.bugs_found} / ${publicPrReport.cases_evaluated} (${publicPrReport.plain_baseline.recall_pct}%)`}
+                        {adjAgg
+                          ? `${adjAgg.plain_baseline.bugs_found.mean.toFixed(1)} ± ${adjAgg.plain_baseline.bugs_found.std.toFixed(1)} (${adjAgg.plain_baseline.recall_pct.mean.toFixed(1)}%, pass@k ${adjAgg.plain_baseline.pass_at_k}/${publicPrReport.cases_evaluated})`
+                          : 'n/a'}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
-                        {agg ? `${agg.plain_baseline.pass_at_k}/${publicPrReport.cases_evaluated} (${agg.plain_baseline.pass_at_k_pct}%)` : '-'}
+                        {adjAgg?.plain_baseline.dev_mean_recall_pct && adjAgg?.plain_baseline.held_out_mean_recall_pct
+                          ? `${adjAgg.plain_baseline.dev_mean_recall_pct.mean.toFixed(1)}% / ${adjAgg.plain_baseline.held_out_mean_recall_pct.mean.toFixed(1)}%`
+                          : '-'}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#9ca3af' }}>
+                        {agg ? `${agg.plain_baseline.bugs_found.mean.toFixed(1)} ± ${agg.plain_baseline.bugs_found.std.toFixed(1)} (${agg.plain_baseline.recall_pct.mean.toFixed(1)}%)` : `${publicPrReport.plain_baseline.bugs_found} / ${publicPrReport.cases_evaluated}`}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
-                        {agg ? `${agg.plain_baseline.false_alarms.mean.toFixed(1)} ± ${agg.plain_baseline.false_alarms.std.toFixed(2)}` : `${publicPrReport.plain_baseline.false_alarms}`}
+                        {adjAgg ? `${adjAgg.plain_baseline.false_alarms.mean.toFixed(1)} ± ${adjAgg.plain_baseline.false_alarms.std.toFixed(2)}` : `${publicPrReport.plain_baseline.false_alarms}`}
                       </td>
                       <td style={{ padding: '8px 10px', color: publicPrReport.plain_baseline.errors === 0 ? '#2BDE5E' : '#f87171' }}>
                         {publicPrReport.plain_baseline.errors}
@@ -777,8 +873,13 @@ export default function BenchmarkPage() {
                   </tbody>
                 </table>
               </div>
-              <div style={{ marginTop: 10, fontSize: 11.5, color: '#9ca3af' }}>
-                Original Docker tests: <code>{origSummary}</code> · Check labels (latest run) — turing: <code>{publicPrReport.veripr.turing_eval_count}</code>, local fallback: <code>{publicPrReport.veripr.local_fallback_eval_count}</code>, unverified: <code>{publicPrReport.veripr.unverified_eval_count}</code> · Measured live on <code>{publicPrReport.executed_at}</code>.
+              <div style={{ marginTop: 10, fontSize: 11.5, color: '#9ca3af', lineHeight: 1.55 }}>
+                <div>
+                  Original Docker tests ({audit?.execution_mode || 'audit'}, <code>network={audit?.network_mode || 'none'}</code>, source: <code>{publicPrReport.original_tests_source || 'embedded'}</code>): <code>{origSummary}</code>
+                </div>
+                <div>
+                  Check labels (latest run) — turing: <code>{publicPrReport.veripr.turing_eval_count}</code>, local fallback: <code>{publicPrReport.veripr.local_fallback_eval_count}</code>, unverified: <code>{publicPrReport.veripr.unverified_eval_count}</code> · Measured live on <code>{publicPrReport.executed_at}</code>.
+                </div>
               </div>
             </section>
           );
