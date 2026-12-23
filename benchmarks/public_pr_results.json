@@ -1,14 +1,14 @@
 {
   "benchmark_type": "real_public_prs_head_to_head",
-  "executed_at": "2026-12-23T12:09:39.233743+00:00",
-  "model": "gemini-3.5-flash-lite",
+  "executed_at": "2026-12-23T13:43:25.158891+00:00",
+  "model": "gemini-3.1-flash-lite",
   "dataset_path": "C:\\Users\\Aryan\\Development\\veripr\\benchmarks\\real_public_prs.json",
   "adjudications_path": "C:\\Users\\Aryan\\Development\\veripr\\benchmarks\\adjudications.json",
   "cases_evaluated": 24,
   "adjudicated_count": 24,
   "dev_cases": 12,
   "held_out_cases": 12,
-  "runs_completed": 2,
+  "runs_completed": 1,
   "runs_requested": 2,
   "checkout_full_count": 24,
   "checkout_stub_count": 0,
@@ -25,12 +25,11 @@
     "avg_baseline_input_chars": 18698.7
   },
   "original_tests_summary": {
-    "skipped_image_not_built": 1,
-    "skipped_env_unsupported": 10,
     "skipped_missing_deps": 4,
-    "skipped_no_tests": 4,
-    "failed": 1,
-    "passed": 3,
+    "unsupported": 10,
+    "no_regression_tests": 4,
+    "fail->fail": 1,
+    "fail->pass": 4,
     "skipped_timeout": 1
   },
   "original_tests_source": "benchmarks/original_tests_results.json",
@@ -39,119 +38,119 @@
   "veripr": {
     "bugs_found": 4,
     "bugs_missed": 20,
-    "false_alarms": 3,
+    "false_alarms": 4,
     "recall_pct": 16.67,
-    "precision_pct": 57.14,
-    "hallucinations_quarantined": 7,
+    "precision_pct": 50.0,
+    "hallucinations_quarantined": 3,
     "turing_eval_count": 0,
-    "local_fallback_eval_count": 14,
+    "local_fallback_eval_count": 11,
     "unverified_eval_count": 0,
     "errors": 0,
-    "prompt_tokens": 403301,
-    "completion_tokens": 12471,
-    "total_tokens": 415772,
-    "estimated_cost_usd": 0.045319
+    "prompt_tokens": 375078,
+    "completion_tokens": 10327,
+    "total_tokens": 385405,
+    "estimated_cost_usd": 0.041639
   },
   "plain_baseline": {
-    "bugs_found": 0,
-    "bugs_missed": 24,
-    "false_alarms": 5,
-    "recall_pct": 0.0,
-    "precision_pct": 0.0,
+    "bugs_found": 6,
+    "bugs_missed": 18,
+    "false_alarms": 10,
+    "recall_pct": 25.0,
+    "precision_pct": 37.5,
     "errors": 0,
     "prompt_tokens": 154490,
-    "completion_tokens": 636,
-    "total_tokens": 155126,
-    "estimated_cost_usd": 0.015703
+    "completion_tokens": 2069,
+    "total_tokens": 156559,
+    "estimated_cost_usd": 0.016277
   },
   "adjudicated_aggregate": {
     "veripr": {
       "bugs_found": {
-        "mean": 4.5,
-        "std": 2.12
+        "mean": 6.0,
+        "std": 0.0
       },
       "false_alarms": {
-        "mean": 1.5,
-        "std": 0.71
+        "mean": 2.0,
+        "std": 0.0
       },
       "recall_pct": {
-        "mean": 18.75,
-        "std": 8.84
+        "mean": 25.0,
+        "std": 0.0
       },
       "precision_pct": {
-        "mean": 72.85,
-        "std": 18.18
+        "mean": 75.0,
+        "std": 0.0
       },
-      "pass_at_k": 8,
-      "pass_at_k_pct": 33.33,
-      "consistent_bugs_found": 1,
+      "pass_at_k": 6,
+      "pass_at_k_pct": 25.0,
+      "consistent_bugs_found": 6,
       "dev_mean_recall_pct": {
-        "mean": 29.16,
-        "std": 5.89
+        "mean": 33.33,
+        "std": 0.0
       },
       "held_out_mean_recall_pct": {
-        "mean": 8.34,
-        "std": 11.79
+        "mean": 16.67,
+        "std": 0.0
       },
       "dev_mean_found": {
-        "mean": 3.5,
-        "std": 0.71
+        "mean": 4.0,
+        "std": 0.0
       },
       "held_out_mean_found": {
-        "mean": 1.0,
-        "std": 1.41
+        "mean": 2.0,
+        "std": 0.0
       },
       "dev_mean_false_alarms": {
-        "mean": 1.0,
+        "mean": 0.0,
         "std": 0.0
       },
       "held_out_mean_false_alarms": {
-        "mean": 0.5,
-        "std": 0.71
+        "mean": 2.0,
+        "std": 0.0
       }
     },
     "plain_baseline": {
       "bugs_found": {
-        "mean": 2.0,
+        "mean": 12.0,
         "std": 0.0
       },
       "false_alarms": {
-        "mean": 2.0,
+        "mean": 4.0,
         "std": 0.0
       },
       "recall_pct": {
-        "mean": 8.33,
-        "std": 0.0
-      },
-      "precision_pct": {
         "mean": 50.0,
         "std": 0.0
       },
-      "pass_at_k": 2,
-      "pass_at_k_pct": 8.33,
-      "consistent_bugs_found": 2,
+      "precision_pct": {
+        "mean": 75.0,
+        "std": 0.0
+      },
+      "pass_at_k": 12,
+      "pass_at_k_pct": 50.0,
+      "consistent_bugs_found": 12,
       "dev_mean_recall_pct": {
-        "mean": 16.67,
+        "mean": 50.0,
         "std": 0.0
       },
       "held_out_mean_recall_pct": {
-        "mean": 0.0,
+        "mean": 50.0,
         "std": 0.0
       },
       "dev_mean_found": {
-        "mean": 2.0,
+        "mean": 6.0,
         "std": 0.0
       },
       "held_out_mean_found": {
-        "mean": 0.0,
+        "mean": 6.0,
         "std": 0.0
       },
       "dev_mean_false_alarms": {
-        "mean": 2.0,
+        "mean": 1.0,
         "std": 0.0
       },
       "held_out_mean_false_alarms": {
-        "mean": 0.0,
+        "mean": 3.0,
         "std": 0.0
       }
     }
@@ -159,265 +158,132 @@
   "aggregate": {
     "veripr": {
       "bugs_found": {
-        "mean": 3.0,
-        "std": 1.41
+        "mean": 4.0,
+        "std": 0.0
       },
       "false_alarms": {
-        "mean": 3.0,
+        "mean": 4.0,
         "std": 0.0
       },
       "recall_pct": {
-        "mean": 12.5,
-        "std": 5.9
+        "mean": 16.67,
+        "std": 0.0
       },
       "precision_pct": {
-        "mean": 48.57,
-        "std": 12.12
+        "mean": 50.0,
+        "std": 0.0
       },
       "errors": {
         "mean": 0.0,
         "std": 0.0
       },
-      "pass_at_k": 6,
-      "pass_at_k_pct": 25.0,
-      "consistent_bugs_found": 0,
-      "total_prompt_tokens": 793243,
-      "total_completion_tokens": 24356,
-      "total_tokens": 817599,
-      "total_estimated_cost_usd": 0.089067
+      "pass_at_k": 4,
+      "pass_at_k_pct": 16.67,
+      "consistent_bugs_found": 4,
+      "total_prompt_tokens": 375078,
+      "total_completion_tokens": 10327,
+      "total_tokens": 385405,
+      "total_estimated_cost_usd": 0.041639
     },
     "plain_baseline": {
       "bugs_found": {
-        "mean": 0.5,
-        "std": 0.71
+        "mean": 6.0,
+        "std": 0.0
       },
       "false_alarms": {
-        "mean": 5.0,
+        "mean": 10.0,
         "std": 0.0
       },
       "recall_pct": {
-        "mean": 2.08,
-        "std": 2.95
+        "mean": 25.0,
+        "std": 0.0
       },
       "precision_pct": {
-        "mean": 8.34,
-        "std": 11.79
+        "mean": 37.5,
+        "std": 0.0
       },
-      "pass_at_k": 1,
-      "pass_at_k_pct": 4.17,
-      "consistent_bugs_found": 0,
-      "total_prompt_tokens": 308980,
-      "total_completion_tokens": 1375,
-      "total_tokens": 310355,
-      "total_estimated_cost_usd": 0.031448
+      "pass_at_k": 6,
+      "pass_at_k_pct": 25.0,
+      "consistent_bugs_found": 6,
+      "total_prompt_tokens": 154490,
+      "total_completion_tokens": 2069,
+      "total_tokens": 156559,
+      "total_estimated_cost_usd": 0.016277
     }
   },
   "per_run_summaries": [
     {
       "run_index": 1,
       "trace_ids": [
-        "4e61d50c4f0145b49ff92e37c1bca489",
-        "f47c4c0bff8e4d86ad5835460fa77407",
-        "2b09910a22704191b7c83b159cdd4d1f",
-        "f5e6bc11241649249092766dfb92bae4",
-        "e92724f62e5d43e0a3d51a3b872933d2",
-        "840d9d0b10ba4082836225a5d5726097",
-        "8ea08f648e1e458da30961f0aa3d7109",
-        "61d01906ed8e4c298a484cdf99f0ec24",
-        "1dc0cbb0cf1745998414d1a11769074d",
-        "e5419d7cee474c07b92b120df953ed4e",
-        "7e252aa2d9fd463fb08c674d99cc3b02",
-        "59c117ce00d64b3d83bff9e36beeb260",
-        "28a456bc961d4a3e87b9ebf1d6c2f877",
-        "b035949461834912b77a303042c0e754",
-        "06b25f3148ae46d89b6303bd63e25054",
-        "d82aacabbc7d4b3f8916344f33845291",
-        "136b6159d3fd4503a67d62107ae65b19",
-        "528802e7b93246acbe1263c9ad457eaa",
-        "48c8b8ac1848442f90913edd0ca6075e",
-        "b6cfa40e8a0a42ecba53424fbe9b4360",
-        "4bb45c3662ce4d6d87d5a33ccf54565b",
-        "d69022c063714c0cb5ff8f96e35f7747",
-        "146ff400c063419f8e75075df9d96e7f",
-        "ef45b9764273464889f4056eca68c43d"
-      ],
-      "veripr": {
-        "bugs_found": 2,
-        "bugs_missed": 22,
-        "false_alarms": 3,
-        "recall_pct": 8.33,
-        "precision_pct": 40.0,
-        "hallucinations_quarantined": 7,
-        "turing_eval_count": 0,
-        "local_fallback_eval_count": 12,
-        "unverified_eval_count": 0,
-        "errors": 0,
-        "prompt_tokens": 389942,
-        "completion_tokens": 11885,
-        "total_tokens": 401827,
-        "estimated_cost_usd": 0.043748
-      },
-      "plain_baseline": {
-        "bugs_found": 1,
-        "bugs_missed": 23,
-        "false_alarms": 5,
-        "recall_pct": 4.17,
-        "precision_pct": 16.67,
-        "errors": 0,
-        "prompt_tokens": 154490,
-        "completion_tokens": 739,
-        "total_tokens": 155229,
-        "estimated_cost_usd": 0.015745
-      },
-      "adjudicated": {
-        "veripr": {
-          "bugs_found": 3,
-          "bugs_missed": 21,
-          "false_alarms": 2,
-          "recall_pct": 12.5,
-          "precision_pct": 60.0,
-          "f1_pct": 20.69
-        },
-        "plain_baseline": {
-          "bugs_found": 2,
-          "bugs_missed": 22,
-          "false_alarms": 2,
-          "recall_pct": 8.33,
-          "precision_pct": 50.0,
-          "f1_pct": 14.29
-        }
-      },
-      "adjudicated_splits": {
-        "dev": {
-          "veripr": {
-            "cases": 12,
-            "bugs_found": 3,
-            "bugs_missed": 9,
-            "false_alarms": 1,
-            "recall_pct": 25.0,
-            "precision_pct": 75.0,
-            "f1_pct": 37.5,
-            "prompt_tokens": 185007,
-            "completion_tokens": 8261,
-            "total_tokens": 193268,
-            "estimated_cost_usd": 0.021805
-          },
-          "plain_baseline": {
-            "cases": 12,
-            "bugs_found": 2,
-            "bugs_missed": 10,
-            "false_alarms": 2,
-            "recall_pct": 16.67,
-            "precision_pct": 50.0,
-            "f1_pct": 25.0,
-            "prompt_tokens": 70642,
-            "completion_tokens": 619,
-            "total_tokens": 71261,
-            "estimated_cost_usd": 0.007312
-          }
-        },
-        "held_out": {
-          "veripr": {
-            "cases": 12,
-            "bugs_found": 0,
-            "bugs_missed": 12,
-            "false_alarms": 1,
-            "recall_pct": 0.0,
-            "precision_pct": 0.0,
-            "f1_pct": 0.0,
-            "prompt_tokens": 204935,
-            "completion_tokens": 3624,
-            "total_tokens": 208559,
-            "estimated_cost_usd": 0.021943
-          },
-          "plain_baseline": {
-            "cases": 12,
-            "bugs_found": 0,
-            "bugs_missed": 12,
-            "false_alarms": 0,
-            "recall_pct": 0.0,
-            "precision_pct": 0.0,
-            "f1_pct": 0.0,
-            "prompt_tokens": 83848,
-            "completion_tokens": 120,
-            "total_tokens": 83968,
-            "estimated_cost_usd": 0.008433
-          }
-        }
-      }
-    },
-    {
-      "run_index": 2,
-      "trace_ids": [
-        "1779dea4dc9b4f7294abedea431daead",
-        "446121f4092a45b397208f2a384e69f7",
-        "a55f31600020435aaae09839e7212ffb",
-        "e6c94cd4ffe8413ba4331302a5c96cb9",
-        "a257402eaf364e589edc9a962581a9b9",
-        "1c6b4314282646d7a1edcf8e2e32d7c4",
-        "87b734f31bc74c359199b0b1626a9853",
-        "ec012ac6b8b94869af0e4a4057a52760",
-        "cb036ccb5e2b4c959cd19ec0152a5436",
-        "bf478da12bfe4cd7ba92e7f20f334aa8",
-        "be13fc4c5bdd40178519e299cf6c99cd",
-        "a19dd8657ee74cf7b132aac02cabe45f",
-        "f5d8e25f0ab249ebb7f53196ed99ef4c",
-        "64e2186421b145058a8d9820f2ac23a4",
-        "f6e68c564941438296257965cbaea7d0",
-        "4cc0c70fdd514127bb7e563f6cb78ebb",
-        "a98ee0faa5084b79bf02903a0ac7d315",
-        "9fd6a95330384854bd0c2a913a8c3ab1",
-        "f89c937d61f14104bc0bdb7f335180aa",
-        "274abb2186444ddcaeb689ca80d7436c",
-        "a984a24a34ce45258c025d060e287e00",
-        "51916386e29b4d87ad6782261e96600a",
-        "bd3d2d8b2082466bbec79a2200bb0280",
-        "f1918142ece54bd59b5437db18d3f426"
+        "25c22f369b1c47eaa6f31644d37c53fc",
+        "f3b1631d708a421d986fd01a45d37350",
+        "1eec9ef7d40e43ff8d216d5675d93098",
+        "ee9df36cdac6446e89fc019b0e4b7696",
+        "3f3463997e4a4c6294c2dcedd0ea7b2a",
+        "056530a881a0421aa02a0fad3813b3d8",
+        "cf44d2103bf84f378219a6a6836eefc1",
+        "3edb77aa82224d6ba5b87166d3ffb08f",
+        "9cbba750160744e6b7e64cf3afe8edd1",
+        "7b7eef90833741cea7cc9f89833f0c8c",
+        "867c3c5077aa4a9bbf9d8d76801603b5",
+        "f898460e820941aa8347c592f6987c01",
+        "a54140224c5a44bcb7dd6950d5fd9755",
+        "f1d74f7cf2e0442db05f0c2a2c8d5501",
+        "c9bbc23888b64a82837af891324aac49",
+        "36916158802043f1a1fefab788b510fe",
+        "a941b3009f854a6495ecb59724226097",
+        "57a657805f434b3e8a7353a8f03f3246",
+        "1bc198bcba654a78bf9c94e557780762",
+        "5f9905389e2c42329e52aced59b824fb",
+        "4e17cfaa165b4d47ab8de8915dc47e21",
+        "e7aa3204407a45c682f95f5c6c39b85d",
+        "be1a4ca507d84716aa481afd622f512a",
+        "b8d0b362f6cd42379780c77d84f53dfe"
       ],
       "veripr": {
         "bugs_found": 4,
         "bugs_missed": 20,
-        "false_alarms": 3,
+        "false_alarms": 4,
         "recall_pct": 16.67,
-        "precision_pct": 57.14,
-        "hallucinations_quarantined": 7,
+        "precision_pct": 50.0,
+        "hallucinations_quarantined": 3,
         "turing_eval_count": 0,
-        "local_fallback_eval_count": 14,
+        "local_fallback_eval_count": 11,
         "unverified_eval_count": 0,
         "errors": 0,
-        "prompt_tokens": 403301,
-        "completion_tokens": 12471,
-        "total_tokens": 415772,
-        "estimated_cost_usd": 0.045319
+        "prompt_tokens": 375078,
+        "completion_tokens": 10327,
+        "total_tokens": 385405,
+        "estimated_cost_usd": 0.041639
       },
       "plain_baseline": {
-        "bugs_found": 0,
-        "bugs_missed": 24,
-        "false_alarms": 5,
-        "recall_pct": 0.0,
-        "precision_pct": 0.0,
+        "bugs_found": 6,
+        "bugs_missed": 18,
+        "false_alarms": 10,
+        "recall_pct": 25.0,
+        "precision_pct": 37.5,
         "errors": 0,
         "prompt_tokens": 154490,
-        "completion_tokens": 636,
-        "total_tokens": 155126,
-        "estimated_cost_usd": 0.015703
+        "completion_tokens": 2069,
+        "total_tokens": 156559,
+        "estimated_cost_usd": 0.016277
       },
       "adjudicated": {
         "veripr": {
           "bugs_found": 6,
           "bugs_missed": 18,
-          "false_alarms": 1,
+          "false_alarms": 2,
           "recall_pct": 25.0,
-          "precision_pct": 85.71,
-          "f1_pct": 38.71
+          "precision_pct": 75.0,
+          "f1_pct": 37.5
         },
         "plain_baseline": {
-          "bugs_found": 2,
-          "bugs_missed": 22,
-          "false_alarms": 2,
-          "recall_pct": 8.33,
-          "precision_pct": 50.0,
-          "f1_pct": 14.29
+          "bugs_found": 12,
+          "bugs_missed": 12,
+          "false_alarms": 4,
+          "recall_pct": 50.0,
+          "precision_pct": 75.0,
+          "f1_pct": 60.0
         }
       },
       "adjudicated_splits": {
@@ -426,27 +292,27 @@
             "cases": 12,
             "bugs_found": 4,
             "bugs_missed": 8,
-            "false_alarms": 1,
+            "false_alarms": 0,
             "recall_pct": 33.33,
-            "precision_pct": 80.0,
-            "f1_pct": 47.06,
-            "prompt_tokens": 210163,
-            "completion_tokens": 7566,
-            "total_tokens": 217729,
-            "estimated_cost_usd": 0.024043
+            "precision_pct": 100.0,
+            "f1_pct": 50.0,
+            "prompt_tokens": 181890,
+            "completion_tokens": 5563,
+            "total_tokens": 187453,
+            "estimated_cost_usd": 0.020414
           },
           "plain_baseline": {
             "cases": 12,
-            "bugs_found": 2,
-            "bugs_missed": 10,
-            "false_alarms": 2,
-            "recall_pct": 16.67,
-            "precision_pct": 50.0,
-            "f1_pct": 25.0,
+            "bugs_found": 6,
+            "bugs_missed": 6,
+            "false_alarms": 1,
+            "recall_pct": 50.0,
+            "precision_pct": 85.71,
+            "f1_pct": 63.16,
             "prompt_tokens": 70642,
-            "completion_tokens": 516,
-            "total_tokens": 71158,
-            "estimated_cost_usd": 0.007271
+            "completion_tokens": 814,
+            "total_tokens": 71456,
+            "estimated_cost_usd": 0.00739
           }
         },
         "held_out": {
@@ -454,82 +320,58 @@
             "cases": 12,
             "bugs_found": 2,
             "bugs_missed": 10,
-            "false_alarms": 0,
+            "false_alarms": 2,
             "recall_pct": 16.67,
-            "precision_pct": 100.0,
-            "f1_pct": 28.57,
-            "prompt_tokens": 193138,
-            "completion_tokens": 4905,
-            "total_tokens": 198043,
-            "estimated_cost_usd": 0.021276
+            "precision_pct": 50.0,
+            "f1_pct": 25.0,
+            "prompt_tokens": 193188,
+            "completion_tokens": 4764,
+            "total_tokens": 197952,
+            "estimated_cost_usd": 0.021224
           },
           "plain_baseline": {
             "cases": 12,
-            "bugs_found": 0,
-            "bugs_missed": 12,
-            "false_alarms": 0,
-            "recall_pct": 0.0,
-            "precision_pct": 0.0,
-            "f1_pct": 0.0,
+            "bugs_found": 6,
+            "bugs_missed": 6,
+            "false_alarms": 3,
+            "recall_pct": 50.0,
+            "precision_pct": 66.67,
+            "f1_pct": 57.14,
             "prompt_tokens": 83848,
-            "completion_tokens": 120,
-            "total_tokens": 83968,
-            "estimated_cost_usd": 0.008433
+            "completion_tokens": 1255,
+            "total_tokens": 85103,
+            "estimated_cost_usd": 0.008887
           }
         }
       }
     }
   ],
-  "duration_ms": 947604.21,
+  "duration_ms": 2052629.12,
   "trace_ids": [
-    "4e61d50c4f0145b49ff92e37c1bca489",
-    "f47c4c0bff8e4d86ad5835460fa77407",
-    "2b09910a22704191b7c83b159cdd4d1f",
-    "f5e6bc11241649249092766dfb92bae4",
-    "e92724f62e5d43e0a3d51a3b872933d2",
-    "840d9d0b10ba4082836225a5d5726097",
-    "8ea08f648e1e458da30961f0aa3d7109",
-    "61d01906ed8e4c298a484cdf99f0ec24",
-    "1dc0cbb0cf1745998414d1a11769074d",
-    "e5419d7cee474c07b92b120df953ed4e",
-    "7e252aa2d9fd463fb08c674d99cc3b02",
-    "59c117ce00d64b3d83bff9e36beeb260",
-    "28a456bc961d4a3e87b9ebf1d6c2f877",
-    "b035949461834912b77a303042c0e754",
-    "06b25f3148ae46d89b6303bd63e25054",
-    "d82aacabbc7d4b3f8916344f33845291",
-    "136b6159d3fd4503a67d62107ae65b19",
-    "528802e7b93246acbe1263c9ad457eaa",
-    "48c8b8ac1848442f90913edd0ca6075e",
-    "b6cfa40e8a0a42ecba53424fbe9b4360",
-    "4bb45c3662ce4d6d87d5a33ccf54565b",
-    "d69022c063714c0cb5ff8f96e35f7747",
-    "146ff400c063419f8e75075df9d96e7f",
-    "ef45b9764273464889f4056eca68c43d",
-    "1779dea4dc9b4f7294abedea431daead",
-    "446121f4092a45b397208f2a384e69f7",
-    "a55f31600020435aaae09839e7212ffb",
-    "e6c94cd4ffe8413ba4331302a5c96cb9",
-    "a257402eaf364e589edc9a962581a9b9",
-    "1c6b4314282646d7a1edcf8e2e32d7c4",
-    "87b734f31bc74c359199b0b1626a9853",
-    "ec012ac6b8b94869af0e4a4057a52760",
-    "cb036ccb5e2b4c959cd19ec0152a5436",
-    "bf478da12bfe4cd7ba92e7f20f334aa8",
-    "be13fc4c5bdd40178519e299cf6c99cd",
-    "a19dd8657ee74cf7b132aac02cabe45f",
-    "f5d8e25f0ab249ebb7f53196ed99ef4c",
-    "64e2186421b145058a8d9820f2ac23a4",
-    "f6e68c564941438296257965cbaea7d0",
-    "4cc0c70fdd514127bb7e563f6cb78ebb",
-    "a98ee0faa5084b79bf02903a0ac7d315",
-    "9fd6a95330384854bd0c2a913a8c3ab1",
-    "f89c937d61f14104bc0bdb7f335180aa",
-    "274abb2186444ddcaeb689ca80d7436c",
-    "a984a24a34ce45258c025d060e287e00",
-    "51916386e29b4d87ad6782261e96600a",
-    "bd3d2d8b2082466bbec79a2200bb0280",
-    "f1918142ece54bd59b5437db18d3f426"
+    "25c22f369b1c47eaa6f31644d37c53fc",
+    "f3b1631d708a421d986fd01a45d37350",
+    "1eec9ef7d40e43ff8d216d5675d93098",
+    "ee9df36cdac6446e89fc019b0e4b7696",
+    "3f3463997e4a4c6294c2dcedd0ea7b2a",
+    "056530a881a0421aa02a0fad3813b3d8",
+    "cf44d2103bf84f378219a6a6836eefc1",
+    "3edb77aa82224d6ba5b87166d3ffb08f",
+    "9cbba750160744e6b7e64cf3afe8edd1",
+    "7b7eef90833741cea7cc9f89833f0c8c",
+    "867c3c5077aa4a9bbf9d8d76801603b5",
+    "f898460e820941aa8347c592f6987c01",
+    "a54140224c5a44bcb7dd6950d5fd9755",
+    "f1d74f7cf2e0442db05f0c2a2c8d5501",
+    "c9bbc23888b64a82837af891324aac49",
+    "36916158802043f1a1fefab788b510fe",
+    "a941b3009f854a6495ecb59724226097",
+    "57a657805f434b3e8a7353a8f03f3246",
+    "1bc198bcba654a78bf9c94e557780762",
+    "5f9905389e2c42329e52aced59b824fb",
+    "4e17cfaa165b4d47ab8de8915dc47e21",
+    "e7aa3204407a45c682f95f5c6c39b85d",
+    "be1a4ca507d84716aa481afd622f512a",
+    "b8d0b362f6cd42379780c77d84f53dfe"
   ],
   "case_results": [
     {
@@ -560,13 +402,13 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "1779dea4dc9b4f7294abedea431daead",
-        "run_id": "run_72a93db53009",
-        "prompt_tokens": 3969,
-        "completion_tokens": 66,
-        "tokens": 4035,
-        "estimated_cost_usd": 0.000423,
-        "duration_ms": 6861.2,
+        "trace_id": "25c22f369b1c47eaa6f31644d37c53fc",
+        "run_id": "run_d9d18f45c254",
+        "prompt_tokens": 21723,
+        "completion_tokens": 329,
+        "tokens": 22052,
+        "estimated_cost_usd": 0.002304,
+        "duration_ms": 27766.03,
         "error": "",
         "emitted": [],
         "quarantined": []
@@ -577,10 +419,10 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 6494,
-        "completion_tokens": 10,
-        "tokens": 6504,
-        "estimated_cost_usd": 0.000653,
-        "duration_ms": 1859.62,
+        "completion_tokens": 5,
+        "tokens": 6499,
+        "estimated_cost_usd": 0.000651,
+        "duration_ms": 2374.96,
         "error": "",
         "emitted": []
       }
@@ -613,42 +455,42 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 1,
-        "trace_id": "446121f4092a45b397208f2a384e69f7",
-        "run_id": "run_02a0c5978b1f",
-        "prompt_tokens": 14083,
-        "completion_tokens": 437,
-        "tokens": 14520,
-        "estimated_cost_usd": 0.001583,
-        "duration_ms": 15471.43,
+        "trace_id": "f3b1631d708a421d986fd01a45d37350",
+        "run_id": "run_c5d2d3977704",
+        "prompt_tokens": 10776,
+        "completion_tokens": 462,
+        "tokens": 11238,
+        "estimated_cost_usd": 0.001262,
+        "duration_ms": 25538.52,
         "error": "",
         "emitted": [],
         "quarantined": [
           {
             "id": "f-001",
-            "title": "Robust version parsing needed for ClickHouse server versions",
+            "title": "Duplicate version parsing logic",
             "status": "quarantined_eval",
             "check_label": "local fallback",
-            "filter_reason": "backticked symbol(s) absent from observed context: packaging.version.parse; faithfulness 0.35 < threshold 0.45"
+            "filter_reason": "backticked symbol(s) absent from observed context: ibm_db2; faithfulness 0.35 < threshold 0.45"
           }
         ]
       },
       "plain_baseline": {
-        "found_bug": false,
-        "false_alarms": 1,
+        "found_bug": true,
+        "false_alarms": 0,
         "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 707,
-        "completion_tokens": 101,
-        "tokens": 808,
-        "estimated_cost_usd": 0.000111,
-        "duration_ms": 1618.76,
+        "completion_tokens": 103,
+        "tokens": 810,
+        "estimated_cost_usd": 0.000112,
+        "duration_ms": 771.05,
         "error": "",
         "emitted": [
           {
             "path": "clickhouse/datadog_checks/clickhouse/utils.py",
-            "line": 30,
-            "title": "Type hinting syntax compatibility issue",
-            "matched_known_bug": false,
+            "line": 31,
+            "title": "Unsafe version parsing",
+            "matched_known_bug": true,
             "matched_adjudicated_bug": true
           }
         ]
@@ -677,42 +519,54 @@
       },
       "ground_truth_validated": true,
       "veripr": {
-        "found_bug": false,
+        "found_bug": true,
         "false_alarms": 0,
         "found_adjudicated_bug": false,
-        "adjudicated_false_alarms": 0,
-        "quarantined_count": 1,
-        "trace_id": "a55f31600020435aaae09839e7212ffb",
-        "run_id": "run_7b7bcc486932",
-        "prompt_tokens": 33984,
-        "completion_tokens": 1265,
-        "tokens": 35249,
-        "estimated_cost_usd": 0.003904,
-        "duration_ms": 17057.63,
+        "adjudicated_false_alarms": 1,
+        "quarantined_count": 0,
+        "trace_id": "1eec9ef7d40e43ff8d216d5675d93098",
+        "run_id": "run_1d759ae9a797",
+        "prompt_tokens": 21036,
+        "completion_tokens": 497,
+        "tokens": 21533,
+        "estimated_cost_usd": 0.002302,
+        "duration_ms": 26302.85,
         "error": "",
-        "emitted": [],
-        "quarantined": [
+        "emitted": [
           {
             "id": "f-001",
-            "title": "Fused expert weight loading loop prematurely breaks after processing first shard (w1), skipping w3",
-            "status": "quarantined_ungrounded",
+            "path": "vllm/model_executor/layers/fused_moe/routed_experts.py",
+            "line": 1037,
+            "title": "Undefined logger in build_expert_params_mapping",
             "check_label": "local fallback",
-            "filter_reason": "existing_code could not be anchored in target file or uniquely relocated"
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/3 claims supported. 3 neutral",
+            "faithfulness": 0.73,
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": false
           }
-        ]
+        ],
+        "quarantined": []
       },
       "plain_baseline": {
-        "found_bug": false,
+        "found_bug": true,
         "false_alarms": 0,
         "found_adjudicated_bug": false,
-        "adjudicated_false_alarms": 0,
+        "adjudicated_false_alarms": 1,
         "prompt_tokens": 7375,
-        "completion_tokens": 10,
-        "tokens": 7385,
-        "estimated_cost_usd": 0.000741,
-        "duration_ms": 1668.45,
+        "completion_tokens": 166,
+        "tokens": 7541,
+        "estimated_cost_usd": 0.000804,
+        "duration_ms": 1595.01,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "vllm/model_executor/layers/fused_moe/routed_experts.py",
+            "line": 885,
+            "title": "Incorrect logic for matching fused weights",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": false
+          }
+        ]
       }
     },
     {
@@ -739,41 +593,53 @@
       "ground_truth_validated": true,
       "veripr": {
         "found_bug": false,
-        "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
-        "quarantined_count": 1,
-        "trace_id": "e6c94cd4ffe8413ba4331302a5c96cb9",
-        "run_id": "run_51f6f0b530e1",
-        "prompt_tokens": 17945,
-        "completion_tokens": 896,
-        "tokens": 18841,
-        "estimated_cost_usd": 0.002153,
-        "duration_ms": 25463.81,
+        "quarantined_count": 0,
+        "trace_id": "ee9df36cdac6446e89fc019b0e4b7696",
+        "run_id": "run_361e108388cd",
+        "prompt_tokens": 10933,
+        "completion_tokens": 628,
+        "tokens": 11561,
+        "estimated_cost_usd": 0.001344,
+        "duration_ms": 11907.25,
         "error": "",
-        "emitted": [],
-        "quarantined": [
+        "emitted": [
           {
             "id": "f-001",
-            "title": "Global JSON sanitization in _emit_json breaks public key output for refinery keygen and keyring operations",
-            "status": "quarantined_eval",
+            "path": "src/hardonian_foundry/cli.py",
+            "line": 63,
+            "title": "Inconsistent JSON sanitization in error reporting",
             "check_label": "local fallback",
-            "filter_reason": "backticked symbol(s) absent from observed context: keygen, keygen.json; faithfulness 0.35 < threshold 0.45"
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/4 claims supported. 4 neutral",
+            "faithfulness": 0.73,
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
           }
-        ]
+        ],
+        "quarantined": []
       },
       "plain_baseline": {
         "found_bug": false,
-        "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 2396,
-        "completion_tokens": 10,
-        "tokens": 2406,
-        "estimated_cost_usd": 0.000244,
-        "duration_ms": 1101.23,
+        "completion_tokens": 120,
+        "tokens": 2516,
+        "estimated_cost_usd": 0.000288,
+        "duration_ms": 1309.59,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "src/hardonian_foundry/cli.py",
+            "line": 60,
+            "title": "Redaction bypass in _emit_error",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -799,42 +665,54 @@
       },
       "ground_truth_validated": true,
       "veripr": {
-        "found_bug": false,
+        "found_bug": true,
         "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
-        "quarantined_count": 1,
-        "trace_id": "a257402eaf364e589edc9a962581a9b9",
-        "run_id": "run_2783b4df94c9",
-        "prompt_tokens": 36613,
-        "completion_tokens": 697,
-        "tokens": 37310,
-        "estimated_cost_usd": 0.00394,
-        "duration_ms": 19099.52,
+        "quarantined_count": 0,
+        "trace_id": "3f3463997e4a4c6294c2dcedd0ea7b2a",
+        "run_id": "run_1076fd210f93",
+        "prompt_tokens": 18348,
+        "completion_tokens": 681,
+        "tokens": 19029,
+        "estimated_cost_usd": 0.002107,
+        "duration_ms": 9260.74,
         "error": "",
-        "emitted": [],
-        "quarantined": [
+        "emitted": [
           {
             "id": "f-001",
-            "title": "Calling static method _is_quark_mxfp4_ocp on DeepseekV4FP8Config instance raises AttributeError",
-            "status": "quarantined_eval",
+            "path": "vllm/model_executor/layers/quantization/utils/config_utils.py",
+            "line": 35,
+            "title": "Avoid imports inside function body in config_utils.py",
             "check_label": "local fallback",
-            "filter_reason": "backticked symbol(s) absent from observed context: hf_quant_cfg, self; faithfulness 0.35 < threshold 0.45"
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/6 claims supported. 5 neutral. 1 unsupported",
+            "faithfulness": 0.7,
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
           }
-        ]
+        ],
+        "quarantined": []
       },
       "plain_baseline": {
         "found_bug": false,
-        "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 7717,
-        "completion_tokens": 10,
-        "tokens": 7727,
-        "estimated_cost_usd": 0.000776,
-        "duration_ms": 9111.38,
+        "completion_tokens": 118,
+        "tokens": 7835,
+        "estimated_cost_usd": 0.000819,
+        "duration_ms": 1645.31,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "vllm/model_executor/layers/quantization/utils/config_utils.py",
+            "line": 113,
+            "title": "AssertionError in production code",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -865,29 +743,37 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "1c6b4314282646d7a1edcf8e2e32d7c4",
-        "run_id": "run_dab6ae872d36",
-        "prompt_tokens": 16072,
-        "completion_tokens": 143,
-        "tokens": 16215,
-        "estimated_cost_usd": 0.001664,
-        "duration_ms": 4276.73,
+        "trace_id": "056530a881a0421aa02a0fad3813b3d8",
+        "run_id": "run_77defcefea5c",
+        "prompt_tokens": 22525,
+        "completion_tokens": 273,
+        "tokens": 22798,
+        "estimated_cost_usd": 0.002362,
+        "duration_ms": 7503.33,
         "error": "",
         "emitted": [],
         "quarantined": []
       },
       "plain_baseline": {
         "found_bug": false,
-        "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 10445,
-        "completion_tokens": 10,
-        "tokens": 10455,
-        "estimated_cost_usd": 0.001048,
-        "duration_ms": 1483.94,
+        "completion_tokens": 150,
+        "tokens": 10595,
+        "estimated_cost_usd": 0.001105,
+        "duration_ms": 1718.45,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "src/urllib3/util/url.py",
+            "line": 394,
+            "title": "Potential UnicodeDecodeError in percent-encoding decoding",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -918,13 +804,13 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "87b734f31bc74c359199b0b1626a9853",
-        "run_id": "run_703b56d0d978",
-        "prompt_tokens": 16702,
-        "completion_tokens": 353,
-        "tokens": 17055,
-        "estimated_cost_usd": 0.001811,
-        "duration_ms": 18029.9,
+        "trace_id": "cf44d2103bf84f378219a6a6836eefc1",
+        "run_id": "run_a4780c564c1a",
+        "prompt_tokens": 9952,
+        "completion_tokens": 180,
+        "tokens": 10132,
+        "estimated_cost_usd": 0.001067,
+        "duration_ms": 3686.68,
         "error": "",
         "emitted": [],
         "quarantined": []
@@ -935,10 +821,10 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 8679,
-        "completion_tokens": 10,
-        "tokens": 8689,
-        "estimated_cost_usd": 0.000872,
-        "duration_ms": 1921.98,
+        "completion_tokens": 5,
+        "tokens": 8684,
+        "estimated_cost_usd": 0.00087,
+        "duration_ms": 2424.94,
         "error": "",
         "emitted": []
       }
@@ -970,38 +856,38 @@
         "false_alarms": 0,
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
-        "quarantined_count": 1,
-        "trace_id": "ec012ac6b8b94869af0e4a4057a52760",
-        "run_id": "run_a95a753e4fe3",
-        "prompt_tokens": 18162,
-        "completion_tokens": 495,
-        "tokens": 18657,
-        "estimated_cost_usd": 0.002014,
-        "duration_ms": 22193.11,
+        "quarantined_count": 0,
+        "trace_id": "3edb77aa82224d6ba5b87166d3ffb08f",
+        "run_id": "run_d241909453be",
+        "prompt_tokens": 9716,
+        "completion_tokens": 880,
+        "tokens": 10596,
+        "estimated_cost_usd": 0.001324,
+        "duration_ms": 34115.11,
         "error": "",
         "emitted": [],
-        "quarantined": [
-          {
-            "id": "f-001",
-            "title": "Verify port_integer implementation",
-            "status": "quarantined_eval",
-            "check_label": "local fallback",
-            "filter_reason": "backticked symbol(s) absent from observed context: CHANGES, task_done; faithfulness 0.35 < threshold 0.45"
-          }
-        ]
+        "quarantined": []
       },
       "plain_baseline": {
         "found_bug": false,
-        "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 4952,
-        "completion_tokens": 10,
-        "tokens": 4962,
-        "estimated_cost_usd": 0.000499,
-        "duration_ms": 1392.99,
+        "completion_tokens": 149,
+        "tokens": 5101,
+        "estimated_cost_usd": 0.000555,
+        "duration_ms": 3072.24,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "werkzeug/serving.py",
+            "line": 117,
+            "title": "AttributeError on bad requests",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -1027,20 +913,32 @@
       },
       "ground_truth_validated": true,
       "veripr": {
-        "found_bug": false,
+        "found_bug": true,
         "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "cb036ccb5e2b4c959cd19ec0152a5436",
-        "run_id": "run_35a37cdc59f2",
-        "prompt_tokens": 17101,
-        "completion_tokens": 249,
-        "tokens": 17350,
-        "estimated_cost_usd": 0.00181,
-        "duration_ms": 12651.38,
+        "trace_id": "9cbba750160744e6b7e64cf3afe8edd1",
+        "run_id": "run_ea47146b769c",
+        "prompt_tokens": 20022,
+        "completion_tokens": 387,
+        "tokens": 20409,
+        "estimated_cost_usd": 0.002157,
+        "duration_ms": 289840.83,
         "error": "",
-        "emitted": [],
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "werkzeug/routing.py",
+            "line": 1644,
+            "title": "NameError: MultiDict is not defined in routing.py",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 1/4 claims supported. 3 neutral",
+            "faithfulness": 0.7975,
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ],
         "quarantined": []
       },
       "plain_baseline": {
@@ -1049,10 +947,10 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 5315,
-        "completion_tokens": 10,
-        "tokens": 5325,
-        "estimated_cost_usd": 0.000535,
-        "duration_ms": 5060.09,
+        "completion_tokens": 5,
+        "tokens": 5320,
+        "estimated_cost_usd": 0.000534,
+        "duration_ms": 2710.28,
         "error": "",
         "emitted": []
       }
@@ -1080,32 +978,20 @@
       },
       "ground_truth_validated": true,
       "veripr": {
-        "found_bug": true,
+        "found_bug": false,
         "false_alarms": 0,
-        "found_adjudicated_bug": true,
+        "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "bf478da12bfe4cd7ba92e7f20f334aa8",
-        "run_id": "run_acc206533695",
-        "prompt_tokens": 10874,
-        "completion_tokens": 1487,
-        "tokens": 12361,
-        "estimated_cost_usd": 0.001682,
-        "duration_ms": 18111.25,
+        "trace_id": "7b7eef90833741cea7cc9f89833f0c8c",
+        "run_id": "run_ddd0735d81b7",
+        "prompt_tokens": 8845,
+        "completion_tokens": 304,
+        "tokens": 9149,
+        "estimated_cost_usd": 0.001006,
+        "duration_ms": 4361.2,
         "error": "",
-        "emitted": [
-          {
-            "id": "f-001",
-            "path": "src/werkzeug/debug/tbtools.py",
-            "line": 247,
-            "title": "Traceback cycle detection logic review",
-            "check_label": "local fallback",
-            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 3/29 claims supported. 12 neutral. 14 unsupported",
-            "faithfulness": 0.4593,
-            "matched_known_bug": true,
-            "matched_adjudicated_bug": true
-          }
-        ],
+        "emitted": [],
         "quarantined": []
       },
       "plain_baseline": {
@@ -1114,10 +1000,10 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 5258,
-        "completion_tokens": 10,
-        "tokens": 5268,
-        "estimated_cost_usd": 0.00053,
-        "duration_ms": 1504.84,
+        "completion_tokens": 5,
+        "tokens": 5263,
+        "estimated_cost_usd": 0.000528,
+        "duration_ms": 11326.94,
         "error": "",
         "emitted": []
       }
@@ -1149,38 +1035,38 @@
         "false_alarms": 0,
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
-        "quarantined_count": 1,
-        "trace_id": "be13fc4c5bdd40178519e299cf6c99cd",
-        "run_id": "run_1121679cf941",
-        "prompt_tokens": 14197,
-        "completion_tokens": 585,
-        "tokens": 14782,
-        "estimated_cost_usd": 0.001654,
-        "duration_ms": 11242.75,
+        "quarantined_count": 0,
+        "trace_id": "867c3c5077aa4a9bbf9d8d76801603b5",
+        "run_id": "run_cd4fd679c941",
+        "prompt_tokens": 3461,
+        "completion_tokens": 274,
+        "tokens": 3735,
+        "estimated_cost_usd": 0.000456,
+        "duration_ms": 1889.67,
         "error": "",
         "emitted": [],
-        "quarantined": [
-          {
-            "id": "f-001",
-            "title": "Fish shell completion script loops over words instead of multi-line completion items",
-            "status": "quarantined_fact_check",
-            "check_label": "local fallback",
-            "filter_reason": "The diff explicitly shows that string split is updated to use newlines: `set -l metadata (string split \\n $completion);`, which directly disproves the finding's claim that it splits on spaces by default."
-          }
-        ]
+        "quarantined": []
       },
       "plain_baseline": {
-        "found_bug": false,
+        "found_bug": true,
         "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 6307,
-        "completion_tokens": 10,
-        "tokens": 6317,
-        "estimated_cost_usd": 0.000635,
-        "duration_ms": 4721.33,
+        "completion_tokens": 114,
+        "tokens": 6421,
+        "estimated_cost_usd": 0.000676,
+        "duration_ms": 1773.3,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "src/click/shell_completion.py",
+            "line": 182,
+            "title": "Incorrect Fish shell loop iteration",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -1207,53 +1093,33 @@
       "ground_truth_validated": true,
       "veripr": {
         "found_bug": false,
-        "false_alarms": 1,
+        "false_alarms": 0,
         "found_adjudicated_bug": false,
-        "adjudicated_false_alarms": 1,
+        "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "a19dd8657ee74cf7b132aac02cabe45f",
-        "run_id": "run_740ae1096bcd",
-        "prompt_tokens": 31548,
-        "completion_tokens": 965,
-        "tokens": 32513,
-        "estimated_cost_usd": 0.003541,
-        "duration_ms": 22185.96,
+        "trace_id": "f898460e820941aa8347c592f6987c01",
+        "run_id": "run_323f731a0a30",
+        "prompt_tokens": 15841,
+        "completion_tokens": 307,
+        "tokens": 16148,
+        "estimated_cost_usd": 0.001707,
+        "duration_ms": 10062.41,
         "error": "",
-        "emitted": [
-          {
-            "id": "f-001",
-            "path": "src/blackd/middlewares.py",
-            "line": 20,
-            "title": "CORS middleware rejects valid preflight requests and fails to populate CORS headers on preflight responses",
-            "check_label": "local fallback",
-            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/5 claims supported. 4 neutral. 1 unsupported",
-            "faithfulness": 0.5085,
-            "matched_known_bug": false,
-            "matched_adjudicated_bug": false
-          }
-        ],
+        "emitted": [],
         "quarantined": []
       },
       "plain_baseline": {
         "found_bug": false,
-        "false_alarms": 1,
+        "false_alarms": 0,
         "found_adjudicated_bug": false,
-        "adjudicated_false_alarms": 1,
+        "adjudicated_false_alarms": 0,
         "prompt_tokens": 8907,
-        "completion_tokens": 70,
-        "tokens": 8977,
-        "estimated_cost_usd": 0.000919,
-        "duration_ms": 1643.24,
+        "completion_tokens": 5,
+        "tokens": 8912,
+        "estimated_cost_usd": 0.000893,
+        "duration_ms": 2377.75,
         "error": "",
-        "emitted": [
-          {
-            "path": "tests/test_blackd.py",
-            "line": 341,
-            "title": "Truncated / incomplete test class definition",
-            "matched_known_bug": false,
-            "matched_adjudicated_bug": false
-          }
-        ]
+        "emitted": []
       }
     },
     {
@@ -1284,13 +1150,13 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "f5d8e25f0ab249ebb7f53196ed99ef4c",
-        "run_id": "run_717c8c649a53",
-        "prompt_tokens": 11370,
-        "completion_tokens": 92,
-        "tokens": 11462,
-        "estimated_cost_usd": 0.001174,
-        "duration_ms": 11657.7,
+        "trace_id": "a54140224c5a44bcb7dd6950d5fd9755",
+        "run_id": "run_b0a58a03ba13",
+        "prompt_tokens": 22688,
+        "completion_tokens": 305,
+        "tokens": 22993,
+        "estimated_cost_usd": 0.002391,
+        "duration_ms": 29513.96,
         "error": "",
         "emitted": [],
         "quarantined": []
@@ -1301,10 +1167,10 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 8451,
-        "completion_tokens": 10,
-        "tokens": 8461,
-        "estimated_cost_usd": 0.000849,
-        "duration_ms": 2583.01,
+        "completion_tokens": 5,
+        "tokens": 8456,
+        "estimated_cost_usd": 0.000847,
+        "duration_ms": 1852.33,
         "error": "",
         "emitted": []
       }
@@ -1337,29 +1203,37 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "64e2186421b145058a8d9820f2ac23a4",
-        "run_id": "run_68924effddd5",
-        "prompt_tokens": 5576,
-        "completion_tokens": 98,
-        "tokens": 5674,
-        "estimated_cost_usd": 0.000597,
-        "duration_ms": 2215.36,
+        "trace_id": "f1d74f7cf2e0442db05f0c2a2c8d5501",
+        "run_id": "run_08bf427d74b7",
+        "prompt_tokens": 7877,
+        "completion_tokens": 305,
+        "tokens": 8182,
+        "estimated_cost_usd": 0.00091,
+        "duration_ms": 37400.76,
         "error": "",
         "emitted": [],
         "quarantined": []
       },
       "plain_baseline": {
-        "found_bug": false,
+        "found_bug": true,
         "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 7607,
-        "completion_tokens": 10,
-        "tokens": 7617,
-        "estimated_cost_usd": 0.000765,
-        "duration_ms": 1515.23,
+        "completion_tokens": 182,
+        "tokens": 7789,
+        "estimated_cost_usd": 0.000834,
+        "duration_ms": 5057.06,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "src/black/linegen.py",
+            "line": 293,
+            "title": "Incorrect node child indexing",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -1390,13 +1264,13 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "f6e68c564941438296257965cbaea7d0",
-        "run_id": "run_031c9a3c7933",
-        "prompt_tokens": 7580,
-        "completion_tokens": 153,
-        "tokens": 7733,
-        "estimated_cost_usd": 0.000819,
-        "duration_ms": 9677.06,
+        "trace_id": "c9bbc23888b64a82837af891324aac49",
+        "run_id": "run_3d2cc0d3e8df",
+        "prompt_tokens": 14349,
+        "completion_tokens": 271,
+        "tokens": 14620,
+        "estimated_cost_usd": 0.001543,
+        "duration_ms": 245866.76,
         "error": "",
         "emitted": [],
         "quarantined": []
@@ -1407,10 +1281,10 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 5026,
-        "completion_tokens": 10,
-        "tokens": 5036,
-        "estimated_cost_usd": 0.000507,
-        "duration_ms": 1023.7,
+        "completion_tokens": 5,
+        "tokens": 5031,
+        "estimated_cost_usd": 0.000505,
+        "duration_ms": 1060.56,
         "error": "",
         "emitted": []
       }
@@ -1443,29 +1317,37 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "4cc0c70fdd514127bb7e563f6cb78ebb",
-        "run_id": "run_92f8d2a8f5a5",
-        "prompt_tokens": 19527,
-        "completion_tokens": 163,
-        "tokens": 19690,
-        "estimated_cost_usd": 0.002018,
-        "duration_ms": 4558.26,
+        "trace_id": "36916158802043f1a1fefab788b510fe",
+        "run_id": "run_4a0148478038",
+        "prompt_tokens": 8636,
+        "completion_tokens": 186,
+        "tokens": 8822,
+        "estimated_cost_usd": 0.000938,
+        "duration_ms": 13966.06,
         "error": "",
         "emitted": [],
         "quarantined": []
       },
       "plain_baseline": {
         "found_bug": false,
-        "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 8654,
-        "completion_tokens": 10,
-        "tokens": 8664,
-        "estimated_cost_usd": 0.000869,
-        "duration_ms": 5083.34,
+        "completion_tokens": 126,
+        "tokens": 8780,
+        "estimated_cost_usd": 0.000916,
+        "duration_ms": 4593.56,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "sklearn/linear_model/_glm/_newton_solver.py",
+            "line": 343,
+            "title": "Potential division by zero in cubic interpolation",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -1492,33 +1374,53 @@
       "ground_truth_validated": true,
       "veripr": {
         "found_bug": false,
-        "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "a98ee0faa5084b79bf02903a0ac7d315",
-        "run_id": "run_b9138a978422",
-        "prompt_tokens": 8561,
-        "completion_tokens": 206,
-        "tokens": 8767,
-        "estimated_cost_usd": 0.000938,
-        "duration_ms": 8393.55,
+        "trace_id": "a941b3009f854a6495ecb59724226097",
+        "run_id": "run_05c29fb81456",
+        "prompt_tokens": 24063,
+        "completion_tokens": 515,
+        "tokens": 24578,
+        "estimated_cost_usd": 0.002612,
+        "duration_ms": 12723.98,
         "error": "",
-        "emitted": [],
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "sklearn/pipeline.py",
+            "line": 1810,
+            "title": "Pipeline.transform fails to pass columns to _transform_one",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/4 claims supported. 2 neutral. 2 unsupported",
+            "faithfulness": 0.64,
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ],
         "quarantined": []
       },
       "plain_baseline": {
         "found_bug": false,
-        "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 6421,
-        "completion_tokens": 10,
-        "tokens": 6431,
-        "estimated_cost_usd": 0.000646,
-        "duration_ms": 5757.9,
+        "completion_tokens": 94,
+        "tokens": 6515,
+        "estimated_cost_usd": 0.00068,
+        "duration_ms": 1820.56,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "sklearn/pipeline.py",
+            "line": 1811,
+            "title": "Missing columns argument in Parallel call",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -1544,46 +1446,61 @@
       },
       "ground_truth_validated": true,
       "veripr": {
-        "found_bug": true,
-        "false_alarms": 0,
-        "found_adjudicated_bug": true,
-        "adjudicated_false_alarms": 0,
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 1,
         "quarantined_count": 0,
-        "trace_id": "9fd6a95330384854bd0c2a913a8c3ab1",
-        "run_id": "run_517053efa836",
-        "prompt_tokens": 16642,
-        "completion_tokens": 1119,
-        "tokens": 17761,
-        "estimated_cost_usd": 0.002112,
-        "duration_ms": 19998.21,
+        "trace_id": "57a657805f434b3e8a7353a8f03f3246",
+        "run_id": "run_9174707a9ed9",
+        "prompt_tokens": 26336,
+        "completion_tokens": 460,
+        "tokens": 26796,
+        "estimated_cost_usd": 0.002818,
+        "duration_ms": 107599.48,
         "error": "",
         "emitted": [
           {
             "id": "f-001",
-            "path": "sympy/core/exprtools.py",
-            "line": 156,
-            "title": "Missing critical point / root check in non-polynomial branch of _monotonic_sign",
+            "path": "sympy/core/add.py",
+            "line": 54,
+            "title": "Improper use of _new_rawargs in _ca_terms",
             "check_label": "local fallback",
-            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/3 claims supported. 3 neutral",
-            "faithfulness": 0.5157,
-            "matched_known_bug": true,
-            "matched_adjudicated_bug": true
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 1/5 claims supported. 2 neutral. 2 unsupported",
+            "faithfulness": 0.6984,
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": false
           }
         ],
         "quarantined": []
       },
       "plain_baseline": {
-        "found_bug": false,
-        "false_alarms": 0,
-        "found_adjudicated_bug": false,
-        "adjudicated_false_alarms": 0,
+        "found_bug": true,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 1,
         "prompt_tokens": 6427,
-        "completion_tokens": 10,
-        "tokens": 6437,
-        "estimated_cost_usd": 0.000647,
-        "duration_ms": 1262.78,
+        "completion_tokens": 213,
+        "tokens": 6640,
+        "estimated_cost_usd": 0.000728,
+        "duration_ms": 10795.4,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "sympy/core/add.py",
+            "line": 54,
+            "title": "Incorrect usage of _new_rawargs",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": false
+          },
+          {
+            "path": "sympy/core/exprtools.py",
+            "line": 160,
+            "title": "Potential infinite recursion in _monotonic_sign",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -1609,34 +1526,54 @@
       },
       "ground_truth_validated": true,
       "veripr": {
-        "found_bug": false,
+        "found_bug": true,
         "false_alarms": 0,
-        "found_adjudicated_bug": false,
+        "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "f89c937d61f14104bc0bdb7f335180aa",
-        "run_id": "run_468e0eec74ce",
-        "prompt_tokens": 8269,
-        "completion_tokens": 197,
-        "tokens": 8466,
-        "estimated_cost_usd": 0.000906,
-        "duration_ms": 8238.41,
+        "trace_id": "1bc198bcba654a78bf9c94e557780762",
+        "run_id": "run_c4f974c5bc9d",
+        "prompt_tokens": 12265,
+        "completion_tokens": 703,
+        "tokens": 12968,
+        "estimated_cost_usd": 0.001508,
+        "duration_ms": 243353.59,
         "error": "",
-        "emitted": [],
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "celery/canvas.py",
+            "line": 1228,
+            "title": "Potential IndexError or incorrect state update in canvas.py chain preparation",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/8 claims supported. 7 neutral. 1 unsupported",
+            "faithfulness": 0.6984,
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ],
         "quarantined": []
       },
       "plain_baseline": {
         "found_bug": false,
-        "false_alarms": 0,
+        "false_alarms": 1,
         "found_adjudicated_bug": false,
-        "adjudicated_false_alarms": 0,
+        "adjudicated_false_alarms": 1,
         "prompt_tokens": 5458,
-        "completion_tokens": 10,
-        "tokens": 5468,
-        "estimated_cost_usd": 0.00055,
-        "duration_ms": 1718.46,
+        "completion_tokens": 116,
+        "tokens": 5574,
+        "estimated_cost_usd": 0.000592,
+        "duration_ms": 7279.25,
         "error": "",
-        "emitted": []
+        "emitted": [
+          {
+            "path": "celery/canvas.py",
+            "line": 1228,
+            "title": "Potential IndexError on empty tasks list",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": false
+          }
+        ]
       }
     },
     {
@@ -1662,33 +1599,29 @@
       },
       "ground_truth_validated": true,
       "veripr": {
-        "found_bug": true,
+        "found_bug": false,
         "false_alarms": 0,
-        "found_adjudicated_bug": true,
+        "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
-        "quarantined_count": 0,
-        "trace_id": "274abb2186444ddcaeb689ca80d7436c",
-        "run_id": "run_becec7d95fbc",
-        "prompt_tokens": 11945,
-        "completion_tokens": 1107,
-        "tokens": 13052,
-        "estimated_cost_usd": 0.001637,
-        "duration_ms": 26023.71,
+        "quarantined_count": 1,
+        "trace_id": "5f9905389e2c42329e52aced59b824fb",
+        "run_id": "run_dbcb5b6560e7",
+        "prompt_tokens": 17910,
+        "completion_tokens": 748,
+        "tokens": 18658,
+        "estimated_cost_usd": 0.00209,
+        "duration_ms": 325340.68,
         "error": "",
-        "emitted": [
+        "emitted": [],
+        "quarantined": [
           {
             "id": "f-001",
-            "path": "celery/backends/dynamodb.py",
-            "line": 200,
-            "title": "Race condition and unhandled ResourceInUseException in DynamoDB table creation/check",
+            "title": "Potential race condition in DynamoDB table creation",
+            "status": "quarantined_fact_check",
             "check_label": "local fallback",
-            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 1/8 claims supported. 7 neutral",
-            "faithfulness": 0.5209,
-            "matched_known_bug": true,
-            "matched_adjudicated_bug": true
+            "filter_reason": "The finding claims the implementation only handles ResourceNotFoundException and fails to handle ResourceInUseException. However, the diff shows that the code now attempts `describe_table` first, which inherently handles the case where the table already exists (regardless of whether it is in 'CREATING' or 'ACTIVE' status), and the logic is designed to succeed if the table exists, thus avoiding the race condition described."
           }
-        ],
-        "quarantined": []
+        ]
       },
       "plain_baseline": {
         "found_bug": false,
@@ -1696,10 +1629,10 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 5463,
-        "completion_tokens": 10,
-        "tokens": 5473,
-        "estimated_cost_usd": 0.00055,
-        "duration_ms": 1051.58,
+        "completion_tokens": 5,
+        "tokens": 5468,
+        "estimated_cost_usd": 0.000548,
+        "duration_ms": 42942.78,
         "error": "",
         "emitted": []
       }
@@ -1727,46 +1660,42 @@
       },
       "ground_truth_validated": true,
       "veripr": {
-        "found_bug": true,
-        "false_alarms": 0,
-        "found_adjudicated_bug": true,
-        "adjudicated_false_alarms": 0,
-        "quarantined_count": 0,
-        "trace_id": "a984a24a34ce45258c025d060e287e00",
-        "run_id": "run_4f99bbb0ae70",
-        "prompt_tokens": 22153,
-        "completion_tokens": 578,
-        "tokens": 22731,
-        "estimated_cost_usd": 0.002446,
-        "duration_ms": 24305.2,
-        "error": "",
-        "emitted": [
-          {
-            "id": "f-001",
-            "path": "celery/utils/time.py",
-            "line": 243,
-            "title": "Passing ffwd to delta_resolution in remaining() causes AttributeError",
-            "check_label": "local fallback",
-            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/4 claims supported. 3 neutral. 1 unsupported",
-            "faithfulness": 0.5085,
-            "matched_known_bug": true,
-            "matched_adjudicated_bug": true
-          }
-        ],
-        "quarantined": []
-      },
-      "plain_baseline": {
         "found_bug": false,
         "false_alarms": 0,
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
-        "prompt_tokens": 5459,
-        "completion_tokens": 10,
-        "tokens": 5469,
-        "estimated_cost_usd": 0.00055,
-        "duration_ms": 5656.68,
+        "quarantined_count": 0,
+        "trace_id": "4e17cfaa165b4d47ab8de8915dc47e21",
+        "run_id": "run_8aba4426ea96",
+        "prompt_tokens": 17786,
+        "completion_tokens": 317,
+        "tokens": 18103,
+        "estimated_cost_usd": 0.001905,
+        "duration_ms": 26843.63,
         "error": "",
-        "emitted": []
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 5459,
+        "completion_tokens": 133,
+        "tokens": 5592,
+        "estimated_cost_usd": 0.000599,
+        "duration_ms": 39722.93,
+        "error": "",
+        "emitted": [
+          {
+            "path": "celery/utils/time.py",
+            "line": 244,
+            "title": "AttributeError on ffwd objects",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ]
       }
     },
     {
@@ -1797,23 +1726,23 @@
         "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "51916386e29b4d87ad6782261e96600a",
-        "run_id": "run_fc4b437655e1",
-        "prompt_tokens": 16793,
-        "completion_tokens": 500,
-        "tokens": 17293,
-        "estimated_cost_usd": 0.001879,
-        "duration_ms": 15517.38,
+        "trace_id": "e7aa3204407a45c682f95f5c6c39b85d",
+        "run_id": "run_8c05e331d8fa",
+        "prompt_tokens": 18456,
+        "completion_tokens": 456,
+        "tokens": 18912,
+        "estimated_cost_usd": 0.002028,
+        "duration_ms": 184534.12,
         "error": "",
         "emitted": [
           {
             "id": "f-001",
             "path": "src/marshmallow/schema.py",
             "line": 1033,
-            "title": "Memory leak due to @lru_cache on Schema method instance",
+            "title": "Issue",
             "check_label": "local fallback",
-            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/3 claims supported. 3 neutral",
-            "faithfulness": 0.48,
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/4 claims supported. 3 neutral. 1 unsupported",
+            "faithfulness": 0.685,
             "matched_known_bug": false,
             "matched_adjudicated_bug": true
           }
@@ -1826,16 +1755,16 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 1,
         "prompt_tokens": 5140,
-        "completion_tokens": 103,
-        "tokens": 5243,
-        "estimated_cost_usd": 0.000555,
-        "duration_ms": 1278.08,
+        "completion_tokens": 141,
+        "tokens": 5281,
+        "estimated_cost_usd": 0.00057,
+        "duration_ms": 1890.0,
         "error": "",
         "emitted": [
           {
             "path": "src/marshmallow/schema.py",
             "line": 496,
-            "title": "Use of class attribute dict_class instead of parameter",
+            "title": "NameError in _serialize",
             "matched_known_bug": false,
             "matched_adjudicated_bug": false
           }
@@ -1870,13 +1799,13 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 0,
-        "trace_id": "bd3d2d8b2082466bbec79a2200bb0280",
-        "run_id": "run_3098e89dfb9c",
-        "prompt_tokens": 4340,
-        "completion_tokens": 82,
-        "tokens": 4422,
-        "estimated_cost_usd": 0.000467,
-        "duration_ms": 1658.44,
+        "trace_id": "be1a4ca507d84716aa481afd622f512a",
+        "run_id": "run_cb9721ff7446",
+        "prompt_tokens": 4377,
+        "completion_tokens": 158,
+        "tokens": 4535,
+        "estimated_cost_usd": 0.000501,
+        "duration_ms": 23792.89,
         "error": "",
         "emitted": [],
         "quarantined": []
@@ -1887,10 +1816,10 @@
         "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 6921,
-        "completion_tokens": 10,
-        "tokens": 6931,
-        "estimated_cost_usd": 0.000696,
-        "duration_ms": 5356.52,
+        "completion_tokens": 5,
+        "tokens": 6926,
+        "estimated_cost_usd": 0.000694,
+        "duration_ms": 9427.76,
         "error": "",
         "emitted": []
       }
@@ -1919,64 +1848,45 @@
       "ground_truth_validated": true,
       "veripr": {
         "found_bug": false,
-        "false_alarms": 1,
-        "found_adjudicated_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
         "adjudicated_false_alarms": 0,
         "quarantined_count": 1,
-        "trace_id": "f1918142ece54bd59b5437db18d3f426",
-        "run_id": "run_d14a41d6ab9b",
-        "prompt_tokens": 39295,
-        "completion_tokens": 538,
-        "tokens": 39833,
-        "estimated_cost_usd": 0.004145,
-        "duration_ms": 30795.48,
+        "trace_id": "b8d0b362f6cd42379780c77d84f53dfe",
+        "run_id": "run_b53f7eaceced",
+        "prompt_tokens": 27157,
+        "completion_tokens": 701,
+        "tokens": 27858,
+        "estimated_cost_usd": 0.002996,
+        "duration_ms": 152052.61,
         "error": "",
-        "emitted": [
-          {
-            "id": "f-002",
-            "path": "dateutil/parser.py",
-            "line": 513,
-            "title": "Use of dictionary method iteritems() causes AttributeError in Python 3",
-            "check_label": "local fallback",
-            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/2 claims supported. 2 neutral",
-            "faithfulness": 0.5024,
-            "matched_known_bug": false,
-            "matched_adjudicated_bug": true
-          }
-        ],
+        "emitted": [],
         "quarantined": [
           {
             "id": "f-001",
-            "title": "Invalid keyword argument 'months' passed to datetime.timedelta",
-            "status": "quarantined_eval",
+            "title": "Incorrect fallback logic for invalid days when day is provided in input",
+            "status": "quarantined_fact_check",
             "check_label": "local fallback",
-            "filter_reason": "faithfulness 0.40 < threshold 0.45"
+            "filter_reason": "The diff explicitly implements the logic: `cday = default.day if res.day is None else res.day`. This correctly prioritizes the user-provided day (`res.day`) if it exists, and only falls back to `default.day` if `res.day` is missing. The finding claims it incorrectly uses `default.day` when `res.day` is provided, which is contradicted by the ternary operator in the diff."
           }
         ]
       },
       "plain_baseline": {
         "found_bug": false,
-        "false_alarms": 2,
+        "false_alarms": 1,
         "found_adjudicated_bug": true,
         "adjudicated_false_alarms": 0,
         "prompt_tokens": 8911,
-        "completion_tokens": 162,
-        "tokens": 9073,
-        "estimated_cost_usd": 0.000956,
-        "duration_ms": 7164.72,
+        "completion_tokens": 99,
+        "tokens": 9010,
+        "estimated_cost_usd": 0.000931,
+        "duration_ms": 4239.71,
         "error": "",
         "emitted": [
           {
             "path": "dateutil/parser.py",
-            "line": 507,
-            "title": "Invalid timedelta keyword argument",
-            "matched_known_bug": false,
-            "matched_adjudicated_bug": true
-          },
-          {
-            "path": "dateutil/parser.py",
-            "line": 516,
-            "title": "Dict iteritems on Python 3",
+            "line": 515,
+            "title": "Invalid dictionary method usage",
             "matched_known_bug": false,
             "matched_adjudicated_bug": true
           }
