@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import keyword
 import os
 import re
 import threading
@@ -17,10 +18,16 @@ _OMISSION_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 _LOCAL_EVAL_LOCK = threading.Lock()
-_LANG_BUILTINS = set(dir(builtins)) | {
-    "Error", "TypeError", "SyntaxError", "ReferenceError", "Promise", "Response", "Request",
-    "true", "false", "null", "undefined", "void", "string", "number", "boolean",
-}
+_LANG_BUILTINS = (
+    set(dir(builtins))
+    | set(keyword.kwlist)
+    | {
+        "Error", "TypeError", "SyntaxError", "ReferenceError", "Promise", "Response", "Request",
+        "true", "false", "null", "undefined", "void", "string", "number", "boolean",
+        "const", "let", "var", "function", "throw", "catch", "finally", "switch", "case",
+        "defer", "func", "go", "chan", "struct", "interface", "package", "select",
+    }
+)
 
 
 def _extract_code_identifiers(text: str) -> set[str]:

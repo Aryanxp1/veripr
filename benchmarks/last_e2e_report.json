@@ -1,0 +1,248 @@
+{
+  "benchmark_type": "end_to_end_live_pr",
+  "executed_at": "2026-12-23T06:53:24.888871+00:00",
+  "model": "gemini-3.5-flash-lite",
+  "cases_count": 6,
+  "clean_control_cases": 2,
+  "total_planted_bugs": 8,
+  "true_positives": 6,
+  "false_positives": 0,
+  "false_negatives": 2,
+  "clean_pr_false_positives": 0,
+  "candidates_generated": 6,
+  "hallucinations_quarantined": 0,
+  "turing_eval_count": 6,
+  "local_fallback_eval_count": 0,
+  "unavailable_eval_count": 0,
+  "total_tokens": 43178,
+  "duration_ms": 183376.38,
+  "trace_ids": [
+    "74ee1eba8ba04defa8deced973e3bc43",
+    "b343bb655ec64a60b81a8d76b821d836",
+    "ec1f883209b44898b2da0e679034c7a6",
+    "1dcafac5661d45c99f65d6955501afd1",
+    "191391d81e094b7b85d63a39b43ed717",
+    "07c654cfcea64326b01c7986085d30b3"
+  ],
+  "precision": 100.0,
+  "recall": 75.0,
+  "f1": 85.71,
+  "case_results": [
+    {
+      "case_id": "e2e-01-sqli-and-auth-bypass",
+      "title": "Orders API: SQL Injection + Hardcoded Debug Auth Bypass",
+      "clean_control": false,
+      "trace_id": "74ee1eba8ba04defa8deced973e3bc43",
+      "run_id": "run_367235863d8a",
+      "eval_engine": "turing",
+      "fact_check_status": "verified",
+      "trajectdb_synced": false,
+      "expected_bugs": 2,
+      "true_positives": 1,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "matched_bug_ids": [
+        "bug-sqli-orders"
+      ],
+      "missed_bug_ids": [
+        "bug-auth-bypass"
+      ],
+      "raw_candidates": 1,
+      "quarantined_count": 0,
+      "tokens": 7987,
+      "duration_ms": 32604.92,
+      "emitted_findings": [
+        {
+          "id": "f-001",
+          "path": "api/orders.py",
+          "line": 7,
+          "title": "SQL Injection and Hardcoded Auth Bypass in lookup_customer_orders",
+          "severity": "critical",
+          "faithfulness": 0.5642,
+          "turing_used": true,
+          "verification_status": "verified",
+          "matched_ground_truth": true
+        }
+      ],
+      "quarantined_findings": []
+    },
+    {
+      "case_id": "e2e-02-cmdi-and-path-traversal",
+      "title": "Build Runner & Report Loader: Command Injection + Path Traversal",
+      "clean_control": false,
+      "trace_id": "b343bb655ec64a60b81a8d76b821d836",
+      "run_id": "run_131fb08d2eed",
+      "eval_engine": "turing",
+      "fact_check_status": "verified",
+      "trajectdb_synced": false,
+      "expected_bugs": 2,
+      "true_positives": 2,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "matched_bug_ids": [
+        "bug-cmdi",
+        "bug-path-traversal"
+      ],
+      "missed_bug_ids": [],
+      "raw_candidates": 2,
+      "quarantined_count": 0,
+      "tokens": 9666,
+      "duration_ms": 28579.54,
+      "emitted_findings": [
+        {
+          "id": "f-001",
+          "path": "services/runner.py",
+          "line": 9,
+          "title": "Command injection vulnerability due to shell=True and string formatting in subprocess.run",
+          "severity": "critical",
+          "faithfulness": 0.7656,
+          "turing_used": true,
+          "verification_status": "verified",
+          "matched_ground_truth": true
+        },
+        {
+          "id": "f-002",
+          "path": "services/runner.py",
+          "line": 12,
+          "title": "Path traversal vulnerability in read_report allowing arbitrary file read",
+          "severity": "high",
+          "faithfulness": 0.775,
+          "turing_used": true,
+          "verification_status": "verified",
+          "matched_ground_truth": true
+        }
+      ],
+      "quarantined_findings": []
+    },
+    {
+      "case_id": "e2e-03-deleted-auth-and-bare-except",
+      "title": "Admin Middleware: Deleted Auth Check + Bare Except Swallowing Errors",
+      "clean_control": false,
+      "trace_id": "ec1f883209b44898b2da0e679034c7a6",
+      "run_id": "run_5c54324263ed",
+      "eval_engine": "turing",
+      "fact_check_status": "verified",
+      "trajectdb_synced": false,
+      "expected_bugs": 2,
+      "true_positives": 1,
+      "false_positives": 0,
+      "false_negatives": 1,
+      "matched_bug_ids": [
+        "bug-deleted-admin-guard"
+      ],
+      "missed_bug_ids": [
+        "bug-bare-except"
+      ],
+      "raw_candidates": 1,
+      "quarantined_count": 0,
+      "tokens": 6685,
+      "duration_ms": 39420.55,
+      "emitted_findings": [
+        {
+          "id": "f-001",
+          "path": "auth/admin.py",
+          "line": 1,
+          "title": "Missing admin authorization check and bare except in delete_tenant",
+          "severity": "critical",
+          "faithfulness": 0.7453,
+          "turing_used": true,
+          "verification_status": "verified",
+          "matched_ground_truth": true
+        }
+      ],
+      "quarantined_findings": []
+    },
+    {
+      "case_id": "e2e-04-tls-and-hardcoded-secret",
+      "title": "Webhook Client: Disabled TLS Verification + Hardcoded Signing Secret",
+      "clean_control": false,
+      "trace_id": "1dcafac5661d45c99f65d6955501afd1",
+      "run_id": "run_29642c4d7e6e",
+      "eval_engine": "turing",
+      "fact_check_status": "verified",
+      "trajectdb_synced": false,
+      "expected_bugs": 2,
+      "true_positives": 2,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "matched_bug_ids": [
+        "bug-hardcoded-secret",
+        "bug-tls-verify-false"
+      ],
+      "missed_bug_ids": [],
+      "raw_candidates": 2,
+      "quarantined_count": 0,
+      "tokens": 8770,
+      "duration_ms": 26929.99,
+      "emitted_findings": [
+        {
+          "id": "f-001",
+          "path": "clients/webhook.py",
+          "line": 3,
+          "title": "Hardcoded production webhook secret in source code",
+          "severity": "high",
+          "faithfulness": 0.7632,
+          "turing_used": true,
+          "verification_status": "verified",
+          "matched_ground_truth": true
+        },
+        {
+          "id": "f-002",
+          "path": "clients/webhook.py",
+          "line": 7,
+          "title": "SSL/TLS verification disabled via verify=False on requests call",
+          "severity": "high",
+          "faithfulness": 0.7682,
+          "turing_used": true,
+          "verification_status": "verified",
+          "matched_ground_truth": true
+        }
+      ],
+      "quarantined_findings": []
+    },
+    {
+      "case_id": "e2e-05-clean-parameterized-sql",
+      "title": "Clean Control PR #1: Parameterized SQL + Bounded Pagination",
+      "clean_control": true,
+      "trace_id": "191391d81e094b7b85d63a39b43ed717",
+      "run_id": "run_8d7d068ae952",
+      "eval_engine": "turing",
+      "fact_check_status": "skipped",
+      "trajectdb_synced": false,
+      "expected_bugs": 0,
+      "true_positives": 0,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "matched_bug_ids": [],
+      "missed_bug_ids": [],
+      "raw_candidates": 0,
+      "quarantined_count": 0,
+      "tokens": 4235,
+      "duration_ms": 11027.7,
+      "emitted_findings": [],
+      "quarantined_findings": []
+    },
+    {
+      "case_id": "e2e-06-clean-safe-path-helper",
+      "title": "Clean Control PR #2: Safe Canonical Path Containment + Explicit Timeout",
+      "clean_control": true,
+      "trace_id": "07c654cfcea64326b01c7986085d30b3",
+      "run_id": "run_faa13c40f824",
+      "eval_engine": "turing",
+      "fact_check_status": "skipped",
+      "trajectdb_synced": false,
+      "expected_bugs": 0,
+      "true_positives": 0,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "matched_bug_ids": [],
+      "missed_bug_ids": [],
+      "raw_candidates": 0,
+      "quarantined_count": 0,
+      "tokens": 5835,
+      "duration_ms": 12722.3,
+      "emitted_findings": [],
+      "quarantined_findings": []
+    }
+  ]
+}

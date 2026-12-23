@@ -212,12 +212,12 @@ def test_viewer_replica_endpoints_compare_and_export(tmp_path: Path) -> None:
     # Unknown API routes stay 404 (not caught by SPA fallback)
     assert client.get("/api/does-not-exist").status_code == 404
 
-    # Live benchmark API executes cleanly
+    # Live verification gate benchmark API executes cleanly
     bench = client.get("/api/benchmark")
     assert bench.status_code == 200
-    assert bench.json()["veripr_true_positives_kept"] == 8
+    assert bench.json()["veripr_true_positives_kept"] == 12
     assert bench.json()["veripr_false_positives_leaked"] == 0
-    assert bench.json()["veripr_hallucinations_caught"] == 8
+    assert bench.json()["veripr_hallucinations_caught"] == 12
     assert len(bench.json()["ablation"]) == 3
 
     # Repositories grouping endpoint

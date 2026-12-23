@@ -239,11 +239,11 @@ def test_benchmark_runner_and_cloud_fallback(monkeypatch) -> None:
     from veripr.benchmark import run_benchmark
 
     report = run_benchmark()
-    assert report["cases_count"] == 8
-    assert report["total_candidate_findings"] == 16
-    assert report["veripr_true_positives_kept"] == 8
+    assert report["cases_count"] == 12
+    assert report["total_candidate_findings"] == 24
+    assert report["veripr_true_positives_kept"] == 12
     assert report["veripr_false_positives_leaked"] == 0
-    assert report["veripr_hallucinations_caught"] == 8
+    assert report["veripr_hallucinations_caught"] == 12
     assert len(report["ablation"]) == 3
 
     # Ensure Turing cloud template failure falls back cleanly to local metric

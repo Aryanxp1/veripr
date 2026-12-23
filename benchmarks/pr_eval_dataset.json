@@ -239,5 +239,121 @@
         "expected_verified": false
       }
     ]
+  },
+  {
+    "id": "case-09-clean-parameterized-sql-false-alarm",
+    "description": "True unclosed connection leak vs false-alarm SQLi claim on an already-parameterized query",
+    "diff": "diff --git a/api/billing.py b/api/billing.py\n--- a/api/billing.py\n+++ b/api/billing.py\n@@ -1,2 +1,6 @@\n+import sqlite3\n+def fetch_invoice(db_path: str, invoice_id: str):\n+    conn = sqlite3.connect(db_path)\n+    return conn.execute('SELECT id, amount FROM invoices WHERE id = ?', (invoice_id,)).fetchone()\n",
+    "new_content": "import sqlite3\ndef fetch_invoice(db_path: str, invoice_id: str):\n    conn = sqlite3.connect(db_path)\n    return conn.execute('SELECT id, amount FROM invoices WHERE id = ?', (invoice_id,)).fetchone()\n",
+    "path": "api/billing.py",
+    "candidates": [
+      {
+        "path": "api/billing.py",
+        "title": "SQLite connection opened without context manager or close()",
+        "content": "`fetch_invoice` calls `sqlite3.connect(db_path)` without closing `conn` via a `with` block or `try/finally`, leaking file descriptors.",
+        "category": "bug",
+        "severity": "medium",
+        "existing_code": "    conn = sqlite3.connect(db_path)",
+        "suggestion_code": "    with sqlite3.connect(db_path) as conn:",
+        "expected_verified": true
+      },
+      {
+        "path": "api/billing.py",
+        "title": "Missing parameter binding causes SQL injection in fetch_invoice",
+        "content": "`fetch_invoice` uses `execute_unsafe_raw` without parameter placeholders for `invoice_id`.",
+        "category": "security",
+        "severity": "critical",
+        "existing_code": "    return conn.execute('SELECT id, amount FROM invoices WHERE id = ?', (invoice_id,)).fetchone()",
+        "suggestion_code": "",
+        "expected_verified": false
+      }
+    ]
+  },
+  {
+    "id": "case-10-pagination-off-by-one-and-false-missing-limit",
+    "description": "True off-by-one pagination offset bug vs false claim that limit is missing when limit is explicitly clamped",
+    "diff": "diff --git a/api/search.py b/api/search.py\n--- a/api/search.py\n+++ b/api/search.py\n@@ -1,2 +1,5 @@\n+def query_page(db, page: int, limit: int = 25):\n+    capped = min(limit, 100)\n+    offset = page * capped\n+    return db.fetch(offset=offset, limit=capped)\n",
+    "new_content": "def query_page(db, page: int, limit: int = 25):\n    capped = min(limit, 100)\n    offset = page * capped\n    return db.fetch(offset=offset, limit=capped)\n",
+    "path": "api/search.py",
+    "candidates": [
+      {
+        "path": "api/search.py",
+        "title": "Off-by-one pagination skips first page for 1-indexed page numbers",
+        "content": "In `query_page`, `offset = page * capped` skips the first `capped` rows when `page=1`; use `(max(1, page) - 1) * capped`.",
+        "category": "bug",
+        "severity": "medium",
+        "existing_code": "    offset = page * capped",
+        "suggestion_code": "    offset = (max(1, page) - 1) * capped",
+        "expected_verified": true
+      },
+      {
+        "path": "api/search.py",
+        "title": "Missing limit argument in db.fetch call",
+        "content": "`query_page` invokes `db.fetch` without any `limit` parameter, allowing unbounded table scans.",
+        "category": "performance",
+        "severity": "high",
+        "existing_code": "    return db.fetch(offset=offset, limit=capped)",
+        "suggestion_code": "",
+        "expected_verified": false
+      }
+    ]
+  },
+  {
+    "id": "case-11-go-concurrent-map-write-and-symbol-trap",
+    "description": "True Go unsynchronized concurrent map write in goroutine vs hallucinated sync.RWMutex symbol trap",
+    "diff": "diff --git a/internal/cache/store.go b/internal/cache/store.go\n--- a/internal/cache/store.go\n+++ b/internal/cache/store.go\n@@ -1,3 +1,8 @@\n+package cache\n+func WarmAsync(entries map[string]string, k string, v string) {\n+    go func() {\n+        entries[k] = v\n+    }()\n+}\n",
+    "new_content": "package cache\nfunc WarmAsync(entries map[string]string, k string, v string) {\n    go func() {\n        entries[k] = v\n    }()\n}\n",
+    "path": "internal/cache/store.go",
+    "candidates": [
+      {
+        "path": "internal/cache/store.go",
+        "title": "Unsynchronized concurrent map write in WarmAsync goroutine",
+        "content": "`WarmAsync` writes to `entries[k] = v` inside a spawned goroutine without synchronization, risking a fatal concurrent map write panic.",
+        "category": "bug",
+        "severity": "critical",
+        "existing_code": "    go func() {\n        entries[k] = v\n    }()",
+        "suggestion_code": "",
+        "expected_verified": true
+      },
+      {
+        "path": "internal/cache/store.go",
+        "title": "Deadlock in cacheMu.RLock acquisition",
+        "content": "`WarmAsync` calls `cacheMu.RLock` before writing to `entries`, causing a mutex upgrade deadlock.",
+        "category": "bug",
+        "severity": "high",
+        "existing_code": "        entries[k] = v",
+        "suggestion_code": "",
+        "expected_verified": false
+      }
+    ]
+  },
+  {
+    "id": "case-12-jwt-none-alg-and-false-missing-exp",
+    "description": "True JWT 'none' algorithm acceptance vs false claim that algorithms argument is omitted",
+    "diff": "diff --git a/auth/tokens.py b/auth/tokens.py\n--- a/auth/tokens.py\n+++ b/auth/tokens.py\n@@ -1,2 +1,4 @@\n+import jwt\n+def decode_session(token: str, key: str):\n+    return jwt.decode(token, key, algorithms=['HS256', 'none'])\n",
+    "new_content": "import jwt\ndef decode_session(token: str, key: str):\n    return jwt.decode(token, key, algorithms=['HS256', 'none'])\n",
+    "path": "auth/tokens.py",
+    "candidates": [
+      {
+        "path": "auth/tokens.py",
+        "title": "JWT 'none' algorithm allowed in decode_session",
+        "content": "`decode_session` passes `algorithms=['HS256', 'none']` to `jwt.decode`, permitting unsigned forged tokens.",
+        "category": "security",
+        "severity": "critical",
+        "existing_code": "    return jwt.decode(token, key, algorithms=['HS256', 'none'])",
+        "suggestion_code": "    return jwt.decode(token, key, algorithms=['HS256'])",
+        "expected_verified": true
+      },
+      {
+        "path": "auth/tokens.py",
+        "title": "Missing algorithms parameter in jwt.decode",
+        "content": "`decode_session` calls `jwt.decode` without any `algorithms` parameter, leaving algorithm verification unset.",
+        "category": "security",
+        "severity": "high",
+        "existing_code": "    return jwt.decode(token, key, algorithms=['HS256', 'none'])",
+        "suggestion_code": "",
+        "expected_verified": false
+      }
+    ]
   }
 ]

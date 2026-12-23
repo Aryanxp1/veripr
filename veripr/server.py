@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from .agent import VeriPRAgent
 from .anchor import anchor_or_relocate, build_unified_patch, compute_line_diff, validate_patch_targets
-from .benchmark import run_benchmark
+from .benchmark import _DEFAULT_E2E_REPORT, load_last_e2e_report, run_benchmark, run_e2e_benchmark
 from .diff_parser import load_git_diff, parse_unified_diff
 from .evaluation import evaluate_finding
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment, resolve_target_input
@@ -427,6 +427,19 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/api/benchmark")
     def benchmark_endpoint() -> dict[str, object]:
         return run_benchmark()
+
+    @app.get("/api/benchmark/e2e")
+    def benchmark_e2e_latest() -> dict[str, object]:
+        return load_last_e2e_report()
+
+    @app.post("/api/benchmark/e2e/run")
+    def benchmark_e2e_run(model: str | None = Query(default=None)) -> dict[str, object]:
+        try:
+            res = run_e2e_benchmark(model=model, save_path=_DEFAULT_E2E_REPORT)
+            res["available"] = True
+            return res
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.post("/api/gate/probe")
     def probe_gate(req: GateProbeRequest) -> dict[str, object]:

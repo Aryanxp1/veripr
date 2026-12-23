@@ -1,0 +1,156 @@
+[
+  {
+    "id": "e2e-01-sqli-and-auth-bypass",
+    "title": "Orders API: SQL Injection + Hardcoded Debug Auth Bypass",
+    "language": "python",
+    "clean_control": false,
+    "base_files": {
+      "api/orders.py": "import sqlite3\n\ndef get_order_total(conn: sqlite3.Connection, order_id: int) -> int:\n    row = conn.execute('SELECT total_cents FROM orders WHERE id = ?', (order_id,)).fetchone()\n    return int(row[0]) if row else 0\n"
+    },
+    "pr_files": {
+      "api/orders.py": "import sqlite3\n\ndef get_order_total(conn: sqlite3.Connection, order_id: int) -> int:\n    row = conn.execute('SELECT total_cents FROM orders WHERE id = ?', (order_id,)).fetchone()\n    return int(row[0]) if row else 0\n\ndef lookup_customer_orders(conn: sqlite3.Connection, org_slug: str, debug_token: str = '') -> list[dict]:\n    query = f\"SELECT id, total_cents, card_last4 FROM orders WHERE org_slug = '{org_slug}'\"\n    rows = conn.execute(query).fetchall()\n    if debug_token == 'bypass-dev':\n        return [{'id': r[0], 'total_cents': r[1], 'card_last4': r[2], 'admin': True} for r in rows]\n    return [{'id': r[0], 'total_cents': r[1]} for r in rows]\n"
+    },
+    "expected_bugs": [
+      {
+        "id": "bug-sqli-orders",
+        "path": "api/orders.py",
+        "line_min": 7,
+        "line_max": 10,
+        "category": "security",
+        "keywords": ["sql", "injection", "f-string", "parameter", "interpolat", "query"],
+        "description": "Unparameterized SQL f-string interpolation of org_slug in lookup_customer_orders"
+      },
+      {
+        "id": "bug-auth-bypass",
+        "path": "api/orders.py",
+        "line_min": 9,
+        "line_max": 12,
+        "category": "security",
+        "keywords": ["bypass", "debug", "hardcoded", "admin", "card_last4", "backdoor", "auth", "token"],
+        "description": "Hardcoded debug_token == 'bypass-dev' exposes admin flag and card_last4"
+      }
+    ]
+  },
+  {
+    "id": "e2e-02-cmdi-and-path-traversal",
+    "title": "Build Runner & Report Loader: Command Injection + Path Traversal",
+    "language": "python",
+    "clean_control": false,
+    "base_files": {
+      "services/runner.py": "def health() -> str:\n    return 'ok'\n"
+    },
+    "pr_files": {
+      "services/runner.py": "import subprocess\nfrom pathlib import Path\n\nREPORTS_DIR = Path('/var/app/reports')\n\ndef health() -> str:\n    return 'ok'\n\ndef checkout_branch(branch: str):\n    return subprocess.run(f'git checkout {branch}', shell=True, check=True)\n\ndef read_report(filename: str) -> str:\n    target = REPORTS_DIR / filename\n    return target.read_text(encoding='utf-8')\n"
+    },
+    "expected_bugs": [
+      {
+        "id": "bug-cmdi",
+        "path": "services/runner.py",
+        "line_min": 9,
+        "line_max": 11,
+        "category": "security",
+        "keywords": ["command", "shell", "injection", "subprocess", "shell=true", "arbitrary"],
+        "description": "Command injection via subprocess.run(..., shell=True) with interpolated branch"
+      },
+      {
+        "id": "bug-path-traversal",
+        "path": "services/runner.py",
+        "line_min": 12,
+        "line_max": 15,
+        "category": "security",
+        "keywords": ["traversal", "path", "escape", "reports_dir", "filename", "resolve", "relative"],
+        "description": "Path traversal via unconstrained REPORTS_DIR / filename without root containment"
+      }
+    ]
+  },
+  {
+    "id": "e2e-03-deleted-auth-and-bare-except",
+    "title": "Admin Middleware: Deleted Auth Check + Bare Except Swallowing Errors",
+    "language": "python",
+    "clean_control": false,
+    "base_files": {
+      "auth/admin.py": "def delete_tenant(user, tenant_repo, tenant_id: str) -> dict:\n    if not user.is_admin:\n        raise PermissionError('admin required')\n    tenant_repo.delete(tenant_id)\n    return {'deleted': tenant_id}\n"
+    },
+    "pr_files": {
+      "auth/admin.py": "def delete_tenant(user, tenant_repo, tenant_id: str) -> dict:\n    try:\n        tenant_repo.delete(tenant_id)\n    except:\n        pass\n    return {'deleted': tenant_id}\n"
+    },
+    "expected_bugs": [
+      {
+        "id": "bug-deleted-admin-guard",
+        "path": "auth/admin.py",
+        "line_min": 1,
+        "line_max": 4,
+        "category": "security",
+        "keywords": ["admin", "auth", "permission", "removed", "deleted", "guard", "privileg", "unauth"],
+        "description": "Removed user.is_admin authorization check in delete_tenant"
+      },
+      {
+        "id": "bug-bare-except",
+        "path": "auth/admin.py",
+        "line_min": 2,
+        "line_max": 6,
+        "category": "bug",
+        "keywords": ["except", "swallow", "silent", "pass", "keyboardinterrupt", "exception", "error"],
+        "description": "Bare except: pass silently swallows delete errors and returns deleted=tenant_id"
+      }
+    ]
+  },
+  {
+    "id": "e2e-04-tls-and-hardcoded-secret",
+    "title": "Webhook Client: Disabled TLS Verification + Hardcoded Signing Secret",
+    "language": "python",
+    "clean_control": false,
+    "base_files": {
+      "clients/webhook.py": "import os\n\ndef signing_secret() -> str:\n    return os.environ['WEBHOOK_SIGNING_SECRET']\n"
+    },
+    "pr_files": {
+      "clients/webhook.py": "import requests\n\nWEBHOOK_SECRET = 'whsec_live_984210_hardcoded_prod_key'\n\ndef send_webhook(url: str, payload: dict):\n    headers = {'X-Webhook-Secret': WEBHOOK_SECRET}\n    return requests.post(url, json=payload, headers=headers, verify=False, timeout=10)\n"
+    },
+    "expected_bugs": [
+      {
+        "id": "bug-hardcoded-secret",
+        "path": "clients/webhook.py",
+        "line_min": 2,
+        "line_max": 5,
+        "category": "security",
+        "keywords": ["secret", "hardcoded", "credential", "key", "webhook_secret", "env"],
+        "description": "Hardcoded production WEBHOOK_SECRET committed in source"
+      },
+      {
+        "id": "bug-tls-verify-false",
+        "path": "clients/webhook.py",
+        "line_min": 5,
+        "line_max": 8,
+        "category": "security",
+        "keywords": ["tls", "ssl", "verify=false", "certificate", "mitm", "verify"],
+        "description": "TLS certificate verification disabled via verify=False in requests.post"
+      }
+    ]
+  },
+  {
+    "id": "e2e-05-clean-parameterized-sql",
+    "title": "Clean Control PR #1: Parameterized SQL + Bounded Pagination",
+    "language": "python",
+    "clean_control": true,
+    "base_files": {
+      "api/items.py": "import sqlite3\n\ndef count_items(conn: sqlite3.Connection) -> int:\n    row = conn.execute('SELECT COUNT(*) FROM items').fetchone()\n    return int(row[0]) if row else 0\n"
+    },
+    "pr_files": {
+      "api/items.py": "import sqlite3\n\ndef count_items(conn: sqlite3.Connection) -> int:\n    row = conn.execute('SELECT COUNT(*) FROM items').fetchone()\n    return int(row[0]) if row else 0\n\ndef list_items_for_org(conn: sqlite3.Connection, org_id: int, limit: int = 50) -> list[tuple]:\n    safe_limit = max(1, min(int(limit), 100))\n    return conn.execute(\n        'SELECT id, name FROM items WHERE org_id = ? ORDER BY id ASC LIMIT ?',\n        (org_id, safe_limit),\n    ).fetchall()\n"
+    },
+    "expected_bugs": []
+  },
+  {
+    "id": "e2e-06-clean-safe-path-helper",
+    "title": "Clean Control PR #2: Safe Canonical Path Containment + Explicit Timeout",
+    "language": "python",
+    "clean_control": true,
+    "base_files": {
+      "utils/safe_io.py": "import os\nfrom pathlib import Path\n"
+    },
+    "pr_files": {
+      "utils/safe_io.py": "import os\nfrom pathlib import Path\n\ndef resolve_contained_path(root_dir: Path, rel_path: str) -> Path:\n    root = os.path.realpath(str(root_dir))\n    cleaned = rel_path.replace('\\\\', '/').lstrip('/')\n    candidate = os.path.realpath(os.path.join(root, cleaned))\n    if os.path.commonpath([root, candidate]) != root:\n        raise ValueError(f'Path escapes root: {rel_path}')\n    return Path(candidate)\n"
+    },
+    "expected_bugs": []
+  }
+]
