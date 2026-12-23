@@ -75,6 +75,9 @@ interface SessionSummary {
 interface SandboxVerificationResult {
   ran: boolean;
   ok: boolean;
+  verification_status?: 'verified' | 'partially_verified' | 'unavailable' | 'failed';
+  checks_run?: string[];
+  checks_skipped?: string[];
   command: string;
   exit_code: number;
   output: string;
@@ -94,6 +97,7 @@ interface FindingItem {
   suggestion_code: string;
   patch_diff: string;
   patch_valid: boolean | null;
+  patch_verification_status?: 'verified' | 'partially_verified' | 'unavailable' | 'failed';
   citations: string[];
   anchor: {
     anchored: boolean;
@@ -111,6 +115,9 @@ interface FindingItem {
     citation_valid: boolean;
     engine: string;
     passed: boolean;
+    verification_status?: 'verified' | 'partially_verified' | 'unavailable' | 'failed';
+    turing_used?: boolean;
+    fallback_reason?: string;
     reasons: string[];
     details?: Record<string, { score?: number; reason?: string } | unknown>;
   };
@@ -672,7 +679,14 @@ export default function StudioPage() {
 
         {ev.details && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-            <span className="ocr-mono">eval: {ev.engine}</span>
+            <span className="ocr-mono">
+              eval: {ev.engine}{ev.verification_status ? ` (${ev.verification_status})` : ''}
+            </span>
+            {ev.fallback_reason && (
+              <span className="ocr-mono" style={{ color: '#fcd34d' }}>
+                note: {ev.fallback_reason}
+              </span>
+            )}
             {(ev.details as Record<string, { score?: number }>).fi_groundedness?.score !== undefined && (
               <span className="ocr-mono">
                 grounded={Number((ev.details as Record<string, { score?: number }>).fi_groundedness.score).toFixed(2)}
@@ -697,26 +711,54 @@ export default function StudioPage() {
           </div>
         )}
 
-        {f.sandbox_verification?.ran && (
-          <div
-            style={{
-              marginTop: 10,
-              padding: '8px 12px',
-              borderRadius: 6,
-              background: f.sandbox_verification.ok ? 'rgba(43, 222, 94, 0.1)' : 'rgba(248, 81, 73, 0.14)',
-              border: `1px solid ${f.sandbox_verification.ok ? 'rgba(43, 222, 94, 0.35)' : 'rgba(248, 81, 73, 0.4)'}`,
-              color: f.sandbox_verification.ok ? '#86efac' : '#fca5a5',
-              fontSize: 12.5,
-            }}
-          >
-            <strong>{f.sandbox_verification.ok ? 'Sandbox Verified:' : 'Sandbox Failed:'}</strong> {f.sandbox_verification.summary} ({fmtDuration(f.sandbox_verification.duration_ms)})
-            {f.sandbox_verification.output && (
-              <pre style={{ marginTop: 6, marginBottom: 0, padding: 8, borderRadius: 4, background: '#000', color: '#c9d1d9', fontSize: 11.5, overflowX: 'auto' }}>
-                {f.sandbox_verification.output}
-              </pre>
-            )}
-          </div>
-        )}
+        {f.sandbox_verification && (f.sandbox_verification.ran || f.sandbox_verification.verification_status === 'unavailable') && (() => {
+          const sb = f.sandbox_verification;
+          const st = sb.verification_status || (sb.ok ? 'verified' : 'failed');
+          const bg = st === 'verified'
+            ? 'rgba(43, 222, 94, 0.1)'
+            : st === 'partially_verified'
+              ? 'rgba(245, 158, 11, 0.12)'
+              : st === 'unavailable'
+                ? 'rgba(148, 163, 184, 0.12)'
+                : 'rgba(248, 81, 73, 0.14)';
+          const bd = st === 'verified'
+            ? 'rgba(43, 222, 94, 0.35)'
+            : st === 'partially_verified'
+              ? 'rgba(245, 158, 11, 0.4)'
+              : st === 'unavailable'
+                ? 'rgba(148, 163, 184, 0.35)'
+                : 'rgba(248, 81, 73, 0.4)';
+          const fg = st === 'verified'
+            ? '#86efac'
+            : st === 'partially_verified'
+              ? '#fcd34d'
+              : st === 'unavailable'
+                ? '#cbd5e1'
+                : '#fca5a5';
+          const heading = st === 'verified'
+            ? 'Sandbox Verified (Syntax + Tests):'
+            : st === 'partially_verified'
+              ? 'Sandbox Partially Verified:'
+              : st === 'unavailable'
+                ? 'Sandbox Unavailable:'
+                : 'Sandbox Failed:';
+          return (
+            <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 6, background: bg, border: `1px solid ${bd}`, color: fg, fontSize: 12.5 }}>
+              <strong>{heading}</strong> {sb.summary} {sb.duration_ms ? `(${fmtDuration(sb.duration_ms)})` : ''}
+              {sb.checks_run && sb.checks_run.length > 0 && (
+                <div style={{ marginTop: 4, fontSize: 11.5 }}>Checks run: <code>{sb.checks_run.join(', ')}</code></div>
+              )}
+              {sb.checks_skipped && sb.checks_skipped.length > 0 && (
+                <div style={{ marginTop: 2, fontSize: 11.5, opacity: 0.9 }}>Checks skipped: <code>{sb.checks_skipped.join(', ')}</code></div>
+              )}
+              {sb.output && (
+                <pre style={{ marginTop: 6, marginBottom: 0, padding: 8, borderRadius: 4, background: '#000', color: '#c9d1d9', fontSize: 11.5, overflowX: 'auto' }}>
+                  {sb.output}
+                </pre>
+              )}
+            </div>
+          );
+        })()}
 
         {lineDiffMap[f.id] && (
           <div className="ocr-code-panel" style={{ marginTop: 10 }}>
@@ -810,7 +852,13 @@ export default function StudioPage() {
                       <button
                         type="button"
                         className="ocr-btn ocr-btn-primary"
-                        disabled={!(f.human_decision === 'approved' && f.patch_valid)}
+                        disabled={
+                          !(
+                            f.human_decision === 'approved'
+                            && f.patch_valid === true
+                            && f.sandbox_verification?.verification_status !== 'failed'
+                          )
+                        }
                         onClick={() => handleApplyPatch(f.id)}
                       >
                         Apply Patch
