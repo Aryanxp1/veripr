@@ -187,6 +187,21 @@ def _principal_owner_id(request: Request) -> str:
     return "local"
 
 
+def _require_trajectdb_admin(request: Request, action: str) -> AuthPrincipal:
+    principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+    if principal is None:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    if not principal.is_admin:
+        scope = "public/multi-tenant deployments" if is_public_deployment() else "multi-tenant deployments"
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Forbidden: {action} is admin-only on {scope} until owner-scoped trace access is enforced."
+            ),
+        )
+    return principal
+
+
 def _rate_limit_key(request: Request, principal: AuthPrincipal | None) -> str:
     if principal is not None:
         return f"user:{principal.user_id}"
@@ -395,7 +410,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return st
 
     @app.post("/api/trajectdb/start")
-    def trajectdb_start() -> dict[str, object]:
+    def trajectdb_start(request: Request) -> dict[str, object]:
+        _require_trajectdb_admin(request, "POST /api/trajectdb/start")
         if is_host_mutation_blocked():
             raise HTTPException(
                 status_code=403,
@@ -408,16 +424,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return res
 
     @app.post("/api/trajectdb/sync")
-    def trajectdb_sync() -> dict[str, object]:
+    def trajectdb_sync(request: Request) -> dict[str, object]:
+        principal = _require_trajectdb_admin(request, "POST /api/trajectdb/sync")
         layer = VeriPRTrajectLayer(timeout=2.5)
         st = layer.status()
         _invalidate_tdb_cache()
         if not st.get("reachable"):
             raise HTTPException(status_code=503, detail=st.get("error") or "TrajectDB server is offline")
-        return layer.sync_all_runs(memory)
+        return layer.sync_all_runs(memory, owner_id=None if principal.is_admin else principal.user_id)
 
     @app.post("/api/trajectdb/query")
-    def trajectdb_query(req: TrajectQueryRequest) -> dict[str, object]:
+    def trajectdb_query(req: TrajectQueryRequest, request: Request) -> dict[str, object]:
+        _require_trajectdb_admin(request, "POST /api/trajectdb/query")
         layer = VeriPRTrajectLayer(timeout=5.0)
         try:
             return layer.query_sql(req.sql)
@@ -997,6 +1015,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.api_route("/api/v1/{subpath:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
     async def proxy_trajectdb_v1(subpath: str, request: Request):
         clean_sub = subpath.strip("/")
+        _require_trajectdb_admin(request, f"{request.method.upper()} /api/v1/{clean_sub}")
         if ".." in clean_sub.split("/"):
             raise HTTPException(status_code=403, detail="Path traversal is forbidden.")
 

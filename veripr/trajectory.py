@@ -1078,13 +1078,13 @@ class VeriPRTrajectLayer:
             "cow_branch_diff": cow_branch_diff,
         }
 
-    def sync_all_runs(self, memory: VeriPRMemoryStore) -> dict[str, Any]:
-        runs = memory.list_runs(limit=100)
+    def sync_all_runs(self, memory: VeriPRMemoryStore, *, owner_id: str | None = None) -> dict[str, Any]:
+        runs = memory.list_runs(limit=100, owner_id=owner_id)
         synced = 0
         failed = 0
         last_err = ""
         for entry in reversed(runs):
-            run = memory.get_run(str(entry["run_id"]))
+            run = memory.get_run(str(entry["run_id"]), owner_id=owner_id)
             if run is None:
                 continue
             ok, err = self.record_run(run)
