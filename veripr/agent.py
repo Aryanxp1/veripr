@@ -44,6 +44,126 @@ class ChatBackend(Protocol):
     ) -> Any: ...
 
 
+def _sanitize_messages_for_gemini(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure assistant tool_calls carry Google's thought_signature field on Gemini OpenAI-compat endpoints."""
+    sanitized: list[dict[str, Any]] = []
+    for msg in messages:
+        tool_calls = msg.get("tool_calls")
+        if msg.get("role") != "assistant" or not isinstance(tool_calls, list) or not tool_calls:
+            sanitized.append(msg)
+            continue
+        new_tcs: list[dict[str, Any]] = []
+        changed = False
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                new_tcs.append(tc)
+                continue
+            extra = tc.get("extra_content")
+            google_meta = extra.get("google") if isinstance(extra, dict) else None
+            has_sig = isinstance(google_meta, dict) and bool(google_meta.get("thought_signature"))
+            if has_sig:
+                new_tcs.append(tc)
+                continue
+            copied_tc = dict(tc)
+            copied_extra = dict(extra) if isinstance(extra, dict) else {}
+            copied_google = dict(google_meta) if isinstance(google_meta, dict) else {}
+            copied_google["thought_signature"] = "skip_thought_signature_validator"
+            copied_extra["google"] = copied_google
+            copied_tc["extra_content"] = copied_extra
+            new_tcs.append(copied_tc)
+            changed = True
+        if changed:
+            copied_msg = dict(msg)
+            copied_msg["tool_calls"] = new_tcs
+            sanitized.append(copied_msg)
+        else:
+            sanitized.append(msg)
+    return sanitized
+
+
+def _extract_tool_call_extra_content(tc: Any) -> dict[str, Any] | None:
+    extra = getattr(tc, "extra_content", None)
+    if isinstance(extra, dict) and extra:
+        return extra
+    model_extra = getattr(tc, "model_extra", None)
+    if isinstance(model_extra, dict):
+        nested = model_extra.get("extra_content")
+        if isinstance(nested, dict) and nested:
+            return nested
+    return None
+
+
+_CANONICAL_CATEGORIES = {
+    "bug",
+    "security",
+    "performance",
+    "maintainability",
+    "test",
+    "style",
+    "documentation",
+    "other",
+}
+_CATEGORY_SYNONYMS = {
+    "correctness": "bug",
+    "logic": "bug",
+    "reliability": "bug",
+    "robustness": "bug",
+    "error_handling": "bug",
+    "crash": "bug",
+    "defect": "bug",
+    "regression": "bug",
+    "exception": "bug",
+    "perf": "performance",
+    "efficiency": "performance",
+    "memory": "performance",
+    "leak": "performance",
+    "sec": "security",
+    "vulnerability": "security",
+    "auth": "security",
+    "docs": "documentation",
+    "doc": "documentation",
+    "testing": "test",
+    "tests": "test",
+    "refactor": "maintainability",
+    "readability": "maintainability",
+    "cleanup": "maintainability",
+}
+_CANONICAL_SEVERITIES = {"critical", "high", "medium", "low"}
+_SEVERITY_SYNONYMS = {
+    "blocker": "critical",
+    "p0": "critical",
+    "sev0": "critical",
+    "error": "high",
+    "major": "high",
+    "severe": "high",
+    "p1": "high",
+    "warning": "medium",
+    "warn": "medium",
+    "moderate": "medium",
+    "p2": "medium",
+    "info": "low",
+    "informational": "low",
+    "minor": "low",
+    "nit": "low",
+    "suggestion": "low",
+    "p3": "low",
+}
+
+
+def _normalize_category(raw: Any) -> str:
+    val = str(raw or "bug").strip().lower().replace("-", "_").replace(" ", "_")
+    if val in _CANONICAL_CATEGORIES:
+        return val
+    return _CATEGORY_SYNONYMS.get(val, "other")
+
+
+def _normalize_severity(raw: Any) -> str:
+    val = str(raw or "medium").strip().lower()
+    if val in _CANONICAL_SEVERITIES:
+        return val
+    return _SEVERITY_SYNONYMS.get(val, "medium")
+
+
 class OpenAIChatBackend:
     """OpenAI-compatible client automatically traced by traceai-openai, with cross-provider failover."""
 
@@ -104,6 +224,9 @@ class OpenAIChatBackend:
 
         primary_client = self._fallback_client if self._prefers_fallback_client(model) else self._client
         assert primary_client is not None
+        active_url = self._fallback_url if primary_client is self._fallback_client else self._base_url
+        if "googleapis.com" in active_url.lower() or "gemini" in model.lower():
+            kwargs["messages"] = _sanitize_messages_for_gemini(messages)
 
         def _is_transient(exc: Exception) -> bool:
             if isinstance(exc, RateLimitError):
@@ -137,7 +260,13 @@ class OpenAIChatBackend:
                 last_err = free_exc
 
         if primary_client is self._client and self._fallback_client is not None:
-            fb_kwargs = dict(kwargs, model=self._fallback_model or model)
+            fb_model = self._fallback_model or model
+            fb_messages = (
+                _sanitize_messages_for_gemini(messages)
+                if ("googleapis.com" in self._fallback_url.lower() or "gemini" in fb_model.lower())
+                else messages
+            )
+            fb_kwargs = dict(kwargs, model=fb_model, messages=fb_messages)
             try:
                 return self._fallback_client.chat.completions.create(**fb_kwargs)
             except Exception as fb_exc:
@@ -599,10 +728,14 @@ class VeriPRAgent:
                 if tool_calls:
                     serialized_calls: list[dict[str, Any]] = []
                     for tc in tool_calls:
+                        extra = _extract_tool_call_extra_content(tc)
                         if hasattr(tc, "model_dump"):
-                            serialized_calls.append(tc.model_dump(exclude_none=True))
+                            entry = tc.model_dump(exclude_none=True)
+                            if extra and "extra_content" not in entry:
+                                entry["extra_content"] = extra
+                            serialized_calls.append(entry)
                         else:
-                            entry: dict[str, Any] = {
+                            entry = {
                                 "id": tc.id,
                                 "type": "function",
                                 "function": {
@@ -610,7 +743,6 @@ class VeriPRAgent:
                                     "arguments": tc.function.arguments,
                                 },
                             }
-                            extra = getattr(tc, "extra_content", None) or getattr(tc, "model_extra", None)
                             if extra:
                                 entry["extra_content"] = extra
                             serialized_calls.append(entry)
@@ -688,24 +820,41 @@ class VeriPRAgent:
                         elif name == "inspect_python_symbols":
                             out = toolchain.inspect_python_symbols(str(args.get("path", "")))
                         elif name == "submit_finding":
-                            fid = f"f-{len(candidates) + 1:03d}"
                             f_path = str(args.get("path", "")).replace("\\", "/").lstrip("/")
-                            raw_cites = args.get("citations") or []
-                            cites = [str(c).strip("[]") for c in raw_cites if str(c).strip()]
-                            finding = Finding(
-                                id=fid,
-                                path=f_path,
-                                title=str(args.get("title", "Issue")),
-                                content=str(args.get("content", "")),
-                                category=str(args.get("category", "bug")),  # type: ignore[arg-type]
-                                severity=str(args.get("severity", "medium")),  # type: ignore[arg-type]
-                                rule_matched=rule_preset or rules_matched.get(f_path, rules_engine.default_rule_name),
-                                existing_code=str(args.get("existing_code", "")),
-                                suggestion_code=str(args.get("suggestion_code", "")),
-                                citations=cites,
+                            f_title = str(args.get("title", "Issue")).strip() or "Issue"
+                            f_existing = str(args.get("existing_code", ""))
+                            dup_key = (f_path, f_existing.strip(), f_title.lower())
+                            existing_match = next(
+                                (
+                                    c
+                                    for c in candidates
+                                    if (c.path, c.existing_code.strip(), c.title.strip().lower()) == dup_key
+                                ),
+                                None,
                             )
-                            candidates.append(finding)
-                            out = f"Recorded candidate finding {fid} for verification."
+                            if existing_match is not None:
+                                out = f"Duplicate finding skipped (already recorded as {existing_match.id})."
+                            else:
+                                fid = f"f-{len(candidates) + 1:03d}"
+                                raw_cites = args.get("citations") or []
+                                cites = [str(c).strip("[]") for c in raw_cites if str(c).strip()]
+                                try:
+                                    finding = Finding(
+                                        id=fid,
+                                        path=f_path,
+                                        title=f_title,
+                                        content=str(args.get("content", "")),
+                                        category=_normalize_category(args.get("category", "bug")),  # type: ignore[arg-type]
+                                        severity=_normalize_severity(args.get("severity", "medium")),  # type: ignore[arg-type]
+                                        rule_matched=rule_preset or rules_matched.get(f_path, rules_engine.default_rule_name),
+                                        existing_code=f_existing,
+                                        suggestion_code=str(args.get("suggestion_code", "")),
+                                        citations=cites,
+                                    )
+                                    candidates.append(finding)
+                                    out = f"Recorded candidate finding {fid} for verification."
+                                except Exception as exc:
+                                    out = f"Error recording finding: {exc}"
                         elif name == "task_done":
                             summary_markdown = str(args.get("summary_markdown", ""))
                             out = "Review finalized."
