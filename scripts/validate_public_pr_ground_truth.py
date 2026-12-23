@@ -42,8 +42,14 @@ def _fetch_fix_diff(repo: str, fix_pr_number: int) -> str:
     return resp.text
 
 
+_FIXTURE_DIRS = {"data", "fixtures", "cases", "testdata", "samples", "mocks", "snapshots"}
+
+
 def _is_test_path(path: str) -> bool:
     p = path.lower().replace("\\", "/")
+    parts = set(p.split("/"))
+    if parts & _FIXTURE_DIRS:
+        return False
     name = p.rsplit("/", 1)[-1]
     return (
         "/tests/" in f"/{p}"
@@ -54,9 +60,15 @@ def _is_test_path(path: str) -> bool:
     )
 
 
+def _is_fixture_path(path: str) -> bool:
+    parts = {seg.lower() for seg in path.replace("\\", "/").split("/")}
+    return bool(parts & _FIXTURE_DIRS)
+
+
 def _extract_fix_ground_truth(raw_diff: str) -> dict[str, Any]:
     changed_files: list[str] = []
     test_files: list[str] = []
+    fixture_files: list[str] = []
     functions: set[str] = set()
     line_ranges: dict[str, list[list[int]]] = {}
 
@@ -64,7 +76,10 @@ def _extract_fix_ground_truth(raw_diff: str) -> dict[str, Any]:
     for line in raw_diff.splitlines():
         if line.startswith("+++ b/"):
             current_path = line[6:].strip()
-            if _is_test_path(current_path):
+            if _is_fixture_path(current_path):
+                if current_path not in fixture_files:
+                    fixture_files.append(current_path)
+            elif _is_test_path(current_path):
                 if current_path not in test_files:
                     test_files.append(current_path)
             else:
@@ -79,13 +94,19 @@ def _extract_fix_ground_truth(raw_diff: str) -> dict[str, Any]:
             old_start = int(m.group(1))
             old_count = int(m.group(2)) if m.group(2) is not None else 1
             header_ctx = (m.group(5) or "").strip()
-            if not _is_test_path(current_path):
+            if not _is_test_path(current_path) and not _is_fixture_path(current_path):
                 old_end = old_start + max(0, old_count - 1)
                 line_ranges.setdefault(current_path, []).append([old_start, old_end])
                 if dm := _DEF_RE.match(header_ctx):
                     functions.add(dm.group(1))
             continue
-        if current_path and not _is_test_path(current_path) and line.startswith(("+", "-")) and not line.startswith(("+++", "---")):
+        if (
+            current_path
+            and not _is_test_path(current_path)
+            and not _is_fixture_path(current_path)
+            and line.startswith(("+", "-"))
+            and not line.startswith(("+++", "---"))
+        ):
             if dm := _DEF_RE.match(line[1:]):
                 functions.add(dm.group(1))
 
@@ -94,6 +115,7 @@ def _extract_fix_ground_truth(raw_diff: str) -> dict[str, Any]:
         "fix_changed_functions": sorted(functions),
         "fix_changed_line_ranges": line_ranges,
         "fix_test_files": test_files,
+        "fix_fixture_files_excluded": fixture_files,
     }
 
 
@@ -118,6 +140,13 @@ def main() -> int:
             case["fix_diff_file"] = f"benchmarks/real_public_prs_fix_diffs/{cid}.fix.diff"
             case["fix_diff_bytes"] = len(raw_diff.encode("utf-8"))
             case.update(extracted)
+            case["auto_extracted_fix_metadata"] = {
+                "method": "fix_pr_diff_hunk_extraction",
+                "source_diff": case["fix_diff_file"],
+                "validated": bool(extracted["fix_changed_files"]),
+            }
+            case.setdefault("adjudication_status", "unadjudicated")
+            case.setdefault("adjudicated_bug_label", None)
             case["ground_truth_validated"] = bool(extracted["fix_changed_files"])
             case["validation_method"] = "fix_pr_diff_hunk_extraction"
             if case["ground_truth_validated"]:

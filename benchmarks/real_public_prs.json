@@ -49,7 +49,15 @@
       "tests/test_schema.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/pydantic__pydantic_pr2364_fix3819.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "DataDog__integrations-core_pr21294_fix24807",
@@ -104,7 +112,15 @@
       "clickhouse/tests/test_utils.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/DataDog__integrations-core_pr21294_fix24807.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "vllm-project__vllm_pr47058_fix50137",
@@ -163,7 +179,15 @@
       "tests/kernels/moe/test_moe_weight_loading_padded.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/vllm-project__vllm_pr47058_fix50137.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "Hardonian__Foundry_pr18_fix20",
@@ -207,7 +231,15 @@
     },
     "fix_test_files": [],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/Hardonian__Foundry_pr18_fix20.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "vllm-project__vllm_pr51695_fix54573",
@@ -261,7 +293,15 @@
       "tests/model_executor/layers/test_fused_shared_expert.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/vllm-project__vllm_pr51695_fix54573.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "urllib3__urllib3_pr5095_fix5260",
@@ -350,7 +390,15 @@
       "test/test_util.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/urllib3__urllib3_pr5095_fix5260.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "pallets__flask_pr2256_fix2737",
@@ -391,7 +439,15 @@
     },
     "fix_test_files": [],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/pallets__flask_pr2256_fix2737.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "pallets__werkzeug_pr892_fix1097",
@@ -452,7 +508,15 @@
     },
     "fix_test_files": [],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/pallets__werkzeug_pr892_fix1097.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "pallets__werkzeug_pr660_fix667",
@@ -495,7 +559,15 @@
       "tests/test_routing.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/pallets__werkzeug_pr660_fix667.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "pallets__werkzeug_pr1540_fix1542",
@@ -539,7 +611,15 @@
       "tests/test_debug.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/pallets__werkzeug_pr1540_fix1542.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "pallets__click_pr3126_fix3504",
@@ -591,7 +671,15 @@
       "tests/test_shell_completion.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/pallets__click_pr3126_fix3504.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "psf__black_pr5039_fix5667",
@@ -662,7 +750,15 @@
       "tests/test_blackd.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/psf__black_pr5039_fix5667.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "psf__black_pr5237_fix5650",
@@ -714,7 +810,15 @@
       "tests/test_black.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/psf__black_pr5237_fix5650.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "psf__black_pr5627_fix5710",
@@ -762,11 +866,19 @@
         ]
       ]
     },
-    "fix_test_files": [
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [
       "tests/data/cases/preview_long_dict_values.py"
     ],
-    "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/psf__black_pr5627_fix5710.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "scikit-learn__scikit-learn_pr31177_fix35736",
@@ -827,7 +939,15 @@
     },
     "fix_test_files": [],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/scikit-learn__scikit-learn_pr31177_fix35736.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "scikit-learn__scikit-learn_pr34157_fix35489",
@@ -896,7 +1016,15 @@
       "sklearn/linear_model/_glm/tests/test_newton_solver.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/scikit-learn__scikit-learn_pr34157_fix35489.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "scikit-learn__scikit-learn_pr28822_fix29330",
@@ -976,7 +1104,15 @@
     },
     "fix_test_files": [],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/scikit-learn__scikit-learn_pr28822_fix29330.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "sympy__sympy_pr30882_fix30986",
@@ -1062,7 +1198,15 @@
       "sympy/solvers/tests/test_solveset.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/sympy__sympy_pr30882_fix30986.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "celery__celery_pr8903_fix10408",
@@ -1110,7 +1254,15 @@
       "t/unit/tasks/test_canvas.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/celery__celery_pr8903_fix10408.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "celery__celery_pr7734_fix11106",
@@ -1156,7 +1308,15 @@
       "t/unit/backends/test_dynamodb.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/celery__celery_pr7734_fix11106.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "celery__celery_pr10769_fix10818",
@@ -1229,7 +1389,15 @@
       "t/unit/app/test_schedules.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/celery__celery_pr10769_fix10818.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "marshmallow-code__marshmallow_pr1309_fix2277",
@@ -1292,7 +1460,15 @@
     },
     "fix_test_files": [],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/marshmallow-code__marshmallow_pr1309_fix2277.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "python-attrs__attrs_pr1401_fix1417",
@@ -1337,7 +1513,15 @@
       "tests/test_hooks.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/python-attrs__attrs_pr1401_fix1417.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   },
   {
     "id": "dateutil__dateutil_pr30_fix191",
@@ -1410,6 +1594,14 @@
       "dateutil/test/test.py"
     ],
     "ground_truth_validated": true,
-    "validation_method": "fix_pr_diff_hunk_extraction"
+    "validation_method": "fix_pr_diff_hunk_extraction",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "method": "fix_pr_diff_hunk_extraction",
+      "source_diff": "benchmarks/real_public_prs_fix_diffs/dateutil__dateutil_pr30_fix191.fix.diff",
+      "validated": true
+    },
+    "adjudication_status": "unadjudicated",
+    "adjudicated_bug_label": null
   }
 ]

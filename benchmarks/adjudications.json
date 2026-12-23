@@ -1,0 +1,37 @@
+{
+  "_comment": "Manual adjudication ledger kept strictly separate from auto-extracted fix-PR diff metadata in benchmarks/real_public_prs.json. Unlisted PRs remain adjudication_status='unadjudicated'.",
+  "adjudicated_at": "2026-12-23",
+  "adjudicator": "VeriPR Engineering Audit (inspected saved fix diffs + Run 2 traces)",
+  "cases": {
+    "marshmallow-code__marshmallow_pr1309_fix2277": {
+      "adjudication_status": "adjudicated",
+      "adjudicated_bug_label": "Using functools.lru_cache on Schema._bind_field instance method retains self and leaks memory.",
+      "false_negative_category": "scorer_line_drift_and_keyword_mismatch",
+      "evidence": "Both VeriPR (line 1033) and Plain Baseline (line 1033) detected the exact @lru_cache bug; fix PR #2277 removed it at lines 1056-1062 (23 lines later after commit drift, outside ±15 tolerance)."
+    },
+    "Hardonian__Foundry_pr18_fix20": {
+      "adjudication_status": "adjudicated",
+      "adjudicated_bug_label": "_sanitize_for_json_output globally redacts public_key_hex/signature_hex/trusted_keys, breaking CLI verification outputs.",
+      "false_negative_category": "local_fallback_contradiction_fp",
+      "evidence": "VeriPR anchored the exact bug at src/hardonian_foundry/cli.py:44-56; local contradiction_detection returned 0.00 during Future AGI Turing HTTP 429 cooldown."
+    },
+    "dateutil__dateutil_pr30_fix191": {
+      "adjudication_status": "adjudicated",
+      "adjudicated_bug_label": "PR #30 introduced smart_defaults/fallback_on_invalid_dates regressions in dateutil/parser.py later rolled back in PR #191.",
+      "false_negative_category": "agent_combined_citation_parsing",
+      "evidence": "VeriPR emitted f-001 citing '[[obs-000003]], [[obs-000004]], [[obs-000005]]' in one list element, causing quarantined_citation."
+    },
+    "DataDog__integrations-core_pr21294_fix24807": {
+      "adjudication_status": "adjudicated",
+      "adjudicated_bug_label": "parse_version casts dot-split segments directly with int(), crashing on non-numeric suffixes.",
+      "false_negative_category": "llm_stochastic_miss",
+      "evidence": "Caught by VeriPR in 3a5145a diff-stub run (trace 081838a5ea1541f087285648323e518c), missed in both full-checkout runs on gemini-3.5-flash-lite."
+    },
+    "vllm-project__vllm_pr51695_fix54573": {
+      "adjudication_status": "adjudicated",
+      "adjudicated_bug_label": "FSE compatibility detection fails on Quark-produced model configs lacking expected attributes/keys.",
+      "false_negative_category": "llm_stochastic_miss",
+      "evidence": "Missed by VeriPR in both full-checkout runs; plain baseline raised a related assertion-message issue on line 108."
+    }
+  }
+}
