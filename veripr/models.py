@@ -170,7 +170,10 @@ class ReviewMetrics(BaseModel):
     local_fallback_eval_count: int = 0
     unavailable_eval_count: int = 0
     llm_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
     total_tokens: int = 0
+    estimated_cost_usd: float = 0.0
     duration_ms: float = 0.0
 
 

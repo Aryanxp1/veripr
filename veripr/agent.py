@@ -44,6 +44,37 @@ class ChatBackend(Protocol):
     ) -> Any: ...
 
 
+_PUBLISHED_RATES_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.0-flash": (0.10, 0.40),
+    "gpt-4o-mini": (0.15, 0.60),
+    "gpt-4o": (2.50, 10.00),
+}
+
+
+def estimate_llm_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    """Estimate USD cost from published per-1M token rates (fallback $0.10/$0.40)."""
+    norm = (model or "").strip().lower()
+    in_rate, out_rate = (0.10, 0.40)
+    for prefix, rates in _PUBLISHED_RATES_PER_1M.items():
+        if prefix in norm:
+            in_rate, out_rate = rates
+            break
+    cost = (max(0, prompt_tokens) * in_rate + max(0, completion_tokens) * out_rate) / 1_000_000.0
+    return round(cost, 6)
+
+
+def _usage_counts(usage: Any) -> tuple[int, int, int]:
+    if usage is None:
+        return 0, 0, 0
+    prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
+    completion = int(getattr(usage, "completion_tokens", 0) or 0)
+    total = int(getattr(usage, "total_tokens", 0) or 0) or (prompt + completion)
+    return prompt, completion, total
+
+
 def _sanitize_messages_for_gemini(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Ensure assistant tool_calls carry Google's thought_signature field on Gemini OpenAI-compat endpoints."""
     sanitized: list[dict[str, Any]] = []
@@ -587,6 +618,8 @@ class VeriPRAgent:
         toolchain = RepoToolchain(repo_dir, diff_files, rules_engine, ledger)
         warnings: list[str] = []
         llm_calls = 0
+        prompt_tokens = 0
+        completion_tokens = 0
         total_tokens = 0
         checkpoints: list[TrajectoryStepCheckpoint] = list(preserved_checkpoints or [])
         next_step_idx = (checkpoints[-1].step_index + 1) if checkpoints else 0
@@ -724,7 +757,9 @@ class VeriPRAgent:
                     llm_calls += 1
                     usage = getattr(resp, "usage", None)
                     if usage is not None:
-                        round_tokens = int(getattr(usage, "total_tokens", 0) or 0)
+                        p_tok, c_tok, round_tokens = _usage_counts(usage)
+                        prompt_tokens += p_tok
+                        completion_tokens += c_tok
                         total_tokens += round_tokens
 
                 msg = resp.choices[0].message
@@ -926,8 +961,10 @@ class VeriPRAgent:
                     if not anchor.anchored:
                         df = diff_by_path.get(finding.path)
                         if df is not None:
-                            reloc_snippet, used_tokens = self._relocate_quote_with_llm(finding, df)
+                            reloc_snippet, used_p, used_c, used_tokens = self._relocate_quote_with_llm(finding, df)
                             llm_calls += 1 if reloc_snippet is not None else 0
+                            prompt_tokens += used_p
+                            completion_tokens += used_c
                             total_tokens += used_tokens
                             if reloc_snippet:
                                 retry_anchor = anchor_or_relocate(reloc_snippet, finding.path, diff_files)
@@ -1042,8 +1079,10 @@ class VeriPRAgent:
             fact_check_status = "skipped"
             if self.enable_fact_check and verified_candidates:
                 fc_started = time.perf_counter()
-                drops, fc_tokens, fc_ok, fc_err = self._fact_check_findings(verified_candidates, diff_files)
+                drops, fc_p, fc_c, fc_tokens, fc_ok, fc_err = self._fact_check_findings(verified_candidates, diff_files)
                 llm_calls += 1
+                prompt_tokens += fc_p
+                completion_tokens += fc_c
                 total_tokens += fc_tokens
                 if fc_ok:
                     fact_check_status = "verified"
@@ -1120,13 +1159,20 @@ class VeriPRAgent:
                     1 for f in candidates if f.eval_verdict.check_label == "unverified"
                 ),
                 llm_calls=llm_calls,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
+                estimated_cost_usd=estimate_llm_cost_usd(self.model, prompt_tokens, completion_tokens),
                 duration_ms=round((time.perf_counter() - started) * 1000, 2),
             )
             root_span.set_attribute("veripr.verified_count", metrics.verified_count)
             root_span.set_attribute("veripr.quarantined_total", metrics.total_candidates - metrics.verified_count)
             root_span.set_attribute("veripr.turing_eval_count", metrics.turing_eval_count)
             root_span.set_attribute("veripr.fact_check_status", fact_check_status)
+            root_span.set_attribute("veripr.prompt_tokens", metrics.prompt_tokens)
+            root_span.set_attribute("veripr.completion_tokens", metrics.completion_tokens)
+            root_span.set_attribute("veripr.total_tokens", metrics.total_tokens)
+            root_span.set_attribute("veripr.estimated_cost_usd", metrics.estimated_cost_usd)
 
         flush_telemetry()
         spans = get_recorder().spans_for_trace(trace_id)
@@ -1173,7 +1219,7 @@ class VeriPRAgent:
         self.memory.save_run(run)
         return run
 
-    def _relocate_quote_with_llm(self, finding: Finding, diff_file: DiffFile) -> tuple[str | None, int]:
+    def _relocate_quote_with_llm(self, finding: Finding, diff_file: DiffFile) -> tuple[str | None, int, int, int]:
         try:
             with trace_span("anchor.llm_relocate", {"finding.id": finding.id}):
                 resp = self.backend.create_completion(
@@ -1190,15 +1236,15 @@ class VeriPRAgent:
                         },
                     ],
                 )
-                tokens = int(getattr(getattr(resp, "usage", None), "total_tokens", 0) or 0)
+                p_tok, c_tok, tokens = _usage_counts(getattr(resp, "usage", None))
                 block = _extract_code_block(resp.choices[0].message.content or "")
-                return (block or None), tokens
+                return (block or None), p_tok, c_tok, tokens
         except Exception:
-            return None, 0
+            return None, 0, 0, 0
 
     def _fact_check_findings(
         self, findings: list[Finding], diff_files: list[DiffFile]
-    ) -> tuple[dict[str, str], int, bool, str]:
+    ) -> tuple[dict[str, str], int, int, int, bool, str]:
         try:
             with trace_span("fact_check.execute", {"candidates": len(findings)}):
                 combined_diff = "\n\n".join(df.raw_diff for df in diff_files)[:16000]
@@ -1223,15 +1269,15 @@ class VeriPRAgent:
                         },
                     ],
                 )
-                tokens = int(getattr(getattr(resp, "usage", None), "total_tokens", 0) or 0)
+                p_tok, c_tok, tokens = _usage_counts(getattr(resp, "usage", None))
                 raw_text = resp.choices[0].message.content or ""
                 data = _parse_json_object(raw_text)
                 if "drop" not in data or not isinstance(data.get("drop"), list):
-                    return {}, tokens, False, "fact-checker response missing JSON 'drop' list"
+                    return {}, p_tok, c_tok, tokens, False, "fact-checker response missing JSON 'drop' list"
                 drops: dict[str, str] = {}
                 for item in data.get("drop", []):
                     if isinstance(item, dict) and item.get("id") and item.get("reason"):
                         drops[str(item["id"])] = str(item["reason"])
-                return drops, tokens, True, ""
+                return drops, p_tok, c_tok, tokens, True, ""
         except Exception as exc:
-            return {}, 0, False, f"{type(exc).__name__}: {exc}"
+            return {}, 0, 0, 0, False, f"{type(exc).__name__}: {exc}"

@@ -1,0 +1,42 @@
+diff --git a/clickhouse/changelog.d/24807.fixed b/clickhouse/changelog.d/24807.fixed
+new file mode 100644
+index 0000000000000..858276001d7cb
+--- /dev/null
++++ b/clickhouse/changelog.d/24807.fixed
+@@ -0,0 +1 @@
++Fix a crash on Altinity FIPS builds whose version string includes a non-numeric suffix (e.g. ``25.3.8.30001.altinityfips``).
+diff --git a/clickhouse/datadog_checks/clickhouse/utils.py b/clickhouse/datadog_checks/clickhouse/utils.py
+index b94fd9b6d876b..a41ae4515d870 100644
+--- a/clickhouse/datadog_checks/clickhouse/utils.py
++++ b/clickhouse/datadog_checks/clickhouse/utils.py
+@@ -108,5 +108,15 @@ def cluster_aware_query(base: dict) -> dict:
+     }
+ 
+ 
++LEADING_DIGITS = re.compile(r'\d+')
++
++
+ def parse_version(version: str) -> list[int]:
+-    return [int(v) for v in version.split('.')]
++    parts = []
++    for segment in version.split('.'):
++        match = LEADING_DIGITS.match(segment)
++        # do not include non-numeric version segments (e.g. Altinity's `altinityfips` suffix)
++        if match is None:
++            break
++        parts.append(int(match.group()))
++    return parts
+diff --git a/clickhouse/tests/test_utils.py b/clickhouse/tests/test_utils.py
+index 206d158c83d70..b3b472d680576 100644
+--- a/clickhouse/tests/test_utils.py
++++ b/clickhouse/tests/test_utils.py
+@@ -30,7 +30,8 @@ def test_scrub_no_password(self):
+         ('25.1', [25, 1]),
+         ('25.1.2', [25, 1, 2]),
+         ('25.1.2.3', [25, 1, 2, 3]),
++        ('25.3.8.30001.altinityfips', [25, 3, 8, 30001]),
+     ],
+ )
+ def test_parse_version(version: str, expected: list[int]):
+-    expected == utils.parse_version(version)
++    assert utils.parse_version(version) == expected

@@ -547,6 +547,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
             save_path=save_target,
             limit=getattr(args, "limit", None),
             case_ids=case_ids,
+            runs=max(1, int(getattr(args, "runs", 1) or 1)),
+            checkout_repos=bool(getattr(args, "checkout_repos", False)),
+            run_original_tests=bool(getattr(args, "run_original_tests", False)),
             progress=not bool(getattr(args, "json", False)),
         )
         print(json.dumps(report, indent=2))
@@ -829,6 +832,9 @@ def main(argv: list[str] | None = None) -> int:
     p_ev.add_argument("--e2e", action="store_true", help="Run real end-to-end VeriPRAgent reviews on 6 labelled git PRs")
     p_ev.add_argument("--public-prs", action="store_true", help="Run head-to-head VeriPR vs plain single-prompt baseline across 20+ real public GitHub PRs")
     p_ev.add_argument("--limit", type=int, default=None, help="Optional cap on number of PRs for --public-prs")
+    p_ev.add_argument("--runs", type=int, default=1, help="Number of repeated runs for --public-prs mean/std/pass@k")
+    p_ev.add_argument("--checkout-repos", action="store_true", help="Checkout full repos at exact bug_commit_sha via cached bare clones")
+    p_ev.add_argument("--run-original-tests", action="store_true", help="Run original fix test files inside --network=none Docker where practical")
     p_ev.add_argument("--model", default=None, help="Override LLM model for --e2e / --public-prs run")
     p_ev.add_argument("--cases", default=None, help="Comma-separated case IDs subset")
     p_ev.add_argument("--save-report", nargs="?", const="__default__", default=None, help="Save JSON report to disk")

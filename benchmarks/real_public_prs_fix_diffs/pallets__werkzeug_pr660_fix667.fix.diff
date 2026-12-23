@@ -1,0 +1,39 @@
+diff --git a/tests/test_routing.py b/tests/test_routing.py
+index 5be16a6cb..10ea4ab7d 100644
+--- a/tests/test_routing.py
++++ b/tests/test_routing.py
+@@ -439,6 +439,16 @@ def test_build_append_multiple():
+     assert a == 'http://example.org/bar/0.815'
+     assert set(b.split('&')) == set('pof=2.0&bif=1.0&bif=3.0'.split('&'))
+ 
++    params = {
++        'bazf': 0.815,
++        'bif': [1.0, 3.0],
++        'pof': 2.0,
++    }
++    a, b = adapter.build('barf', params).split('?')
++    assert a == 'http://example.org/bar/0.815'
++    assert set(b.split('&')) == set('pof=2.0&bif=1.0&bif=3.0'.split('&'))
++
++
+ def test_method_fallback():
+     map = r.Map([
+         r.Rule('/', endpoint='index', methods=['GET']),
+diff --git a/werkzeug/routing.py b/werkzeug/routing.py
+index ba400bd49..0b6f6b405 100644
+--- a/werkzeug/routing.py
++++ b/werkzeug/routing.py
+@@ -1637,10 +1637,9 @@ def build(self, endpoint, values=None, method=None, force_external=False,
+         """
+         self.map.update()
+         if values:
+-            if isinstance(values, MultiDict):
+-                valueiter = iteritems(values, multi=True)
+-            else:
+-                valueiter = iteritems(values)
++            if isinstance(values, dict):
++                values = MultiDict(values)
++            valueiter = iteritems(values, multi=True)
+             values = MultiDict((k, v) for k, v in valueiter if v is not None)
+         else:
+             values = {}

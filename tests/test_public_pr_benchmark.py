@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from veripr.benchmark import load_public_pr_results, run_public_pr_benchmark
+from veripr.benchmark import _finding_matches_public_pr, load_public_pr_results, run_public_pr_benchmark
 
 
 @dataclass
@@ -55,6 +55,28 @@ def test_real_public_prs_dataset_schema_and_files_present() -> None:
         assert c["target_paths"]
         assert c["bug_keywords"]
         assert (repo_root / c["diff_file"]).is_file()
+        assert c.get("ground_truth_validated") is True
+        assert c.get("fix_changed_files")
+        assert c.get("fix_changed_functions")
+        assert (repo_root / c["fix_diff_file"]).is_file()
+
+
+def test_fair_symmetric_matcher_uses_fix_diff_ground_truth() -> None:
+    case = {
+        "target_paths": ["pkg/util.py"],
+        "fix_changed_files": ["pkg/util.py"],
+        "fix_changed_functions": ["parse_version"],
+        "fix_changed_line_ranges": {"pkg/util.py": [[30, 34]]},
+        "bug_keywords": ["parse_version", "suffixes", "numeric"],
+    }
+    # Function + near line range -> match
+    assert _finding_matches_public_pr("pkg/util.py", "Crash in parse_version", "Raises ValueError", case, line=32) is True
+    # >=2 keywords on target file -> match
+    assert _finding_matches_public_pr("pkg/util.py", "Version parsing error", "Fails on non-numeric suffixes", case, line=0) is True
+    # Unrelated finding on same file -> non-match
+    assert _finding_matches_public_pr("pkg/util.py", "Style nit", "Use single quotes", case, line=120) is False
+    # Wrong file -> non-match
+    assert _finding_matches_public_pr("pkg/other.py", "Crash in parse_version", "Non-numeric suffixes", case, line=32) is False
 
 
 def test_public_pr_benchmark_head_to_head_scoring(tmp_path: Path, monkeypatch) -> None:
@@ -192,13 +214,21 @@ def test_public_pr_benchmark_head_to_head_scoring(tmp_path: Path, monkeypatch) -
             model="stub-model",
             backend=_CleanBackend(),
             save_path=out_report,
+            runs=2,
         )
         assert report["cases_evaluated"] == 1
+        assert report["runs_completed"] == 2
         assert report["veripr"]["bugs_found"] == 1
         assert report["veripr"]["bugs_missed"] == 0
         assert report["veripr"]["false_alarms"] == 0
         assert report["plain_baseline"]["bugs_found"] == 1
         assert report["plain_baseline"]["false_alarms"] == 1
+        assert report["aggregate"]["veripr"]["pass_at_k"] == 1
+        assert report["aggregate"]["veripr"]["consistent_bugs_found"] == 1
+        assert "mean" in report["aggregate"]["veripr"]["recall_pct"]
+        assert "std" in report["aggregate"]["veripr"]["recall_pct"]
+        assert report["aggregate"]["veripr"]["total_tokens"] > 0
+        assert "total_estimated_cost_usd" in report["aggregate"]["veripr"]
         loaded = load_public_pr_results(out_report)
         assert loaded["available"] is True
         assert loaded["model"] == "stub-model"

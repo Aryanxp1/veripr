@@ -1,0 +1,48 @@
+diff --git a/AUTHORS b/AUTHORS
+index b746c2967..bc0180e93 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -36,6 +36,7 @@ Project Leader / Developer:
+ - Lars Holm Nielsen
+ - Joël Charles
+ - Benjamin Dopplinger
++- Nils Steinger
+ 
+ Contributors of code for werkzeug/examples are:
+ 
+diff --git a/CHANGES b/CHANGES
+index 4bad588f8..267196f7e 100644
+--- a/CHANGES
++++ b/CHANGES
+@@ -1,6 +1,15 @@
+ Werkzeug Changelog
+ ==================
+ 
++Version 0.12.2
++------------
++
++yet to be released
++
++- Fix regression: Pull request ``#892`` prevented Werkzeug from correctly
++  logging the IP of a remote client behind a reverse proxy, even when using
++  `ProxyFix`.
++
+ Version 0.12.1
+ --------------
+ 
+diff --git a/werkzeug/serving.py b/werkzeug/serving.py
+index 4ddb74ba6..6a9546551 100644
+--- a/werkzeug/serving.py
++++ b/werkzeug/serving.py
+@@ -279,7 +279,10 @@ def version_string(self):
+         return BaseHTTPRequestHandler.version_string(self).strip()
+ 
+     def address_string(self):
+-        return self.client_address[0]
++        if getattr(self, 'environ', None):
++            return self.environ['REMOTE_ADDR']
++        else:
++            return self.client_address[0]
+ 
+     def port_integer(self):
+         return self.client_address[1]

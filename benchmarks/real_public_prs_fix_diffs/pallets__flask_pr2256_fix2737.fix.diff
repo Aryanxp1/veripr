@@ -1,0 +1,13 @@
+diff --git a/flask/app.py b/flask/app.py
+index c482484b52..2de526e2aa 100644
+--- a/flask/app.py
++++ b/flask/app.py
+@@ -1923,7 +1923,7 @@ def make_response(self, rv):
+         status = headers = None
+ 
+         # unpack tuple returns
+-        if isinstance(rv, (tuple, list)):
++        if isinstance(rv, tuple):
+             len_rv = len(rv)
+ 
+             # a 3-tuple is unpacked directly

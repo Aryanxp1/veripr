@@ -1,0 +1,103 @@
+diff --git a/CHANGES.md b/CHANGES.md
+index e60294883e8..659d84b3066 100644
+--- a/CHANGES.md
++++ b/CHANGES.md
+@@ -126,6 +126,9 @@
+ 
+ <!-- Changes to how Black can be configured -->
+ 
++- Stop disregarding leading blank lines, which shifted the lines selected by
++  `--line-ranges`, reported the wrong line number in parse errors, and removed form
++  feeds on the first line (#5650)
+ - Enable the cache when using `--diff` to skip unmodified files and record unmodified
+   files as well-formatted (#5499)
+ - Respect `--skip-source-first-line` when formatting code passed through stdin (#5580)
+diff --git a/src/black/__init__.py b/src/black/__init__.py
+index f886d70647c..8d38bb795b9 100644
+--- a/src/black/__init__.py
++++ b/src/black/__init__.py
+@@ -1473,9 +1473,7 @@ def _format_str_once(
+         src_contents.encode("utf-8"), mode, encoding_overwrite="utf-8"
+     )
+ 
+-    src_node = lib2to3_parse(
+-        normalized_contents.lstrip(), target_versions=mode.target_versions
+-    )
++    src_node = lib2to3_parse(normalized_contents, target_versions=mode.target_versions)
+ 
+     dst_blocks: list[LinesBlock] = []
+     if mode.target_versions:
+diff --git a/tests/test_black.py b/tests/test_black.py
+index 913234d3669..e3bec41932a 100644
+--- a/tests/test_black.py
++++ b/tests/test_black.py
+@@ -219,6 +219,34 @@ def test_invalid_input_error_includes_path_location(tmp_path: Path) -> None:
+     assert f"error: cannot parse: {second_source}:1:6\n" in result.stderr
+ 
+ 
++def test_invalid_input_error_line_number_with_leading_blank_lines(
++    tmp_path: Path,
++) -> None:
++    source = tmp_path / "leading_blank.py"
++    source.write_text("\n\n\ndef f(:\n    pass\n", encoding="utf8")
++
++    result = BlackRunner().invoke(
++        black.main, ["--config", str(THIS_DIR / "empty.toml"), str(source)]
++    )
++
++    assert result.exit_code == 123
++    assert (
++        f"error: cannot parse: {source}:4:6\n"
++        "    def f(:\n"
++        "         ^\n"
++        "ParseError: bad input\n"
++        in result.stderr
++    )
++
++
++def test_form_feed_on_first_line_is_retained() -> None:
++    # The parse tree keeps line 1, so a standalone form feed there survives (#4021).
++    source = "\f\n\nprint ( 'a' )\n"
++    expected = '\f\nprint("a")\n'
++
++    assert_format(source, expected)
++
++
+ class BlackTestCase(BlackBaseTestCase):
+     invokeBlack = staticmethod(invokeBlack)
+ 
+@@ -2641,6 +2669,34 @@ def test_line_ranges_removed_at_start_of_file_stay_unformatted(self) -> None:
+             black.format_str(source, mode=black.FileMode(), lines=[(2, 2)]) == expected
+         )
+ 
++    def test_line_ranges_after_leading_blank_lines_target_the_right_lines(self) -> None:
++        # The parse tree must carry the file's real line numbers, so a range
++        # selects the same line it would select without the leading blank
++        # lines. It used to be off by the number of stripped leading lines,
++        # silently reformatting an unrelated line further down the file.
++        source = (
++            "\n\n\n"
++            'print ( "a" )\n'
++            'print ( "b" )\n'
++            'print ( "c" )\n'
++            'print ( "d" )\n'
++            'print ( "e" )\n'
++            'print ( "f" )\n'
++        )
++
++        expected = (
++            'print ( "a" )\n'
++            'print("b")\n'
++            'print ( "c" )\n'
++            'print ( "d" )\n'
++            'print ( "e" )\n'
++            'print ( "f" )\n'
++        )
++
++        assert (
++            black.format_str(source, mode=black.FileMode(), lines=[(5, 5)]) == expected
++        )
++
+     def test_line_ranges_fmt_off_prefix_comment_indentation_is_stable(self) -> None:
+         expected = textwrap.dedent("""\
+             def f():

@@ -21,7 +21,35 @@
       "get_flat_models_from_field",
       "nested",
       "dataclasses"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/pydantic__pydantic_pr2364_fix3819.fix.diff",
+    "fix_diff_bytes": 2403,
+    "fix_changed_files": [
+      "changes/3819-himbeles.md",
+      "pydantic/schema.py"
+    ],
+    "fix_changed_functions": [
+      "get_flat_models_from_field"
+    ],
+    "fix_changed_line_ranges": {
+      "changes/3819-himbeles.md": [
+        [
+          0,
+          0
+        ]
+      ],
+      "pydantic/schema.py": [
+        [
+          419,
+          428
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_schema.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "DataDog__integrations-core_pr21294_fix24807",
@@ -48,7 +76,35 @@
       "suffixes",
       "clickhouse",
       "parsing"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/DataDog__integrations-core_pr21294_fix24807.fix.diff",
+    "fix_diff_bytes": 1680,
+    "fix_changed_files": [
+      "clickhouse/changelog.d/24807.fixed",
+      "clickhouse/datadog_checks/clickhouse/utils.py"
+    ],
+    "fix_changed_functions": [
+      "cluster_aware_query"
+    ],
+    "fix_changed_line_ranges": {
+      "clickhouse/changelog.d/24807.fixed": [
+        [
+          0,
+          0
+        ]
+      ],
+      "clickhouse/datadog_checks/clickhouse/utils.py": [
+        [
+          108,
+          112
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "clickhouse/tests/test_utils.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "vllm-project__vllm_pr47058_fix50137",
@@ -76,7 +132,38 @@
       "scales",
       "routedexperts",
       "load_weights"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/vllm-project__vllm_pr47058_fix50137.fix.diff",
+    "fix_diff_bytes": 6006,
+    "fix_changed_files": [
+      "vllm/model_executor/layers/fused_moe/routed_experts.py"
+    ],
+    "fix_changed_functions": [
+      "_get_hidden_dim",
+      "_orient_fused_weight",
+      "load_weights"
+    ],
+    "fix_changed_line_ranges": {
+      "vllm/model_executor/layers/fused_moe/routed_experts.py": [
+        [
+          422,
+          427
+        ],
+        [
+          900,
+          906
+        ],
+        [
+          919,
+          935
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/kernels/moe/test_moe_weight_loading_padded.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "Hardonian__Foundry_pr18_fix20",
@@ -101,7 +188,26 @@
       "redacting",
       "signature",
       "artifacts"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/Hardonian__Foundry_pr18_fix20.fix.diff",
+    "fix_diff_bytes": 1069,
+    "fix_changed_files": [
+      "src/hardonian_foundry/cli.py"
+    ],
+    "fix_changed_functions": [
+      "_load_json_file"
+    ],
+    "fix_changed_line_ranges": {
+      "src/hardonian_foundry/cli.py": [
+        [
+          42,
+          48
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "vllm-project__vllm_pr51695_fix54573",
@@ -126,7 +232,36 @@
       "compatibility",
       "detection",
       "quark"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/vllm-project__vllm_pr51695_fix54573.fix.diff",
+    "fix_diff_bytes": 7109,
+    "fix_changed_files": [
+      "vllm/model_executor/layers/fused_moe/utils.py",
+      "vllm/model_executor/layers/quantization/utils/config_utils.py"
+    ],
+    "fix_changed_functions": [
+      "is_shared_expert_quant_fse_compatible",
+      "resolve_layer_fused_shared_expert"
+    ],
+    "fix_changed_line_ranges": {
+      "vllm/model_executor/layers/fused_moe/utils.py": [
+        [
+          86,
+          92
+        ]
+      ],
+      "vllm/model_executor/layers/quantization/utils/config_utils.py": [
+        [
+          138,
+          152
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/model_executor/layers/test_fused_shared_expert.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "urllib3__urllib3_pr5095_fix5260",
@@ -151,7 +286,71 @@
       "httpsconnectionpool",
       "ipv6",
       "zone"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/urllib3__urllib3_pr5095_fix5260.fix.diff",
+    "fix_diff_bytes": 13896,
+    "fix_changed_files": [
+      "changelog/5260.bugfix.rst",
+      "src/urllib3/connectionpool.py",
+      "src/urllib3/poolmanager.py",
+      "src/urllib3/util/url.py"
+    ],
+    "fix_changed_functions": [
+      "__init__",
+      "_default_key_normalizer",
+      "_normalize_host",
+      "urlopen"
+    ],
+    "fix_changed_line_ranges": {
+      "changelog/5260.bugfix.rst": [
+        [
+          0,
+          0
+        ]
+      ],
+      "src/urllib3/connectionpool.py": [
+        [
+          90,
+          96
+        ],
+        [
+          708,
+          713
+        ],
+        [
+          885,
+          891
+        ],
+        [
+          973,
+          979
+        ]
+      ],
+      "src/urllib3/poolmanager.py": [
+        [
+          119,
+          125
+        ],
+        [
+          454,
+          460
+        ]
+      ],
+      "src/urllib3/util/url.py": [
+        [
+          391,
+          396
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "test/test_connectionpool.py",
+      "test/test_poolmanager.py",
+      "test/test_proxymanager.py",
+      "test/test_util.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "pallets__flask_pr2256_fix2737",
@@ -173,7 +372,26 @@
     "bug_summary": "fix #2736 - remove explicit check for list as a return value in make_response",
     "bug_keywords": [
       "make_response"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/pallets__flask_pr2256_fix2737.fix.diff",
+    "fix_diff_bytes": 389,
+    "fix_changed_files": [
+      "flask/app.py"
+    ],
+    "fix_changed_functions": [
+      "make_response"
+    ],
+    "fix_changed_line_ranges": {
+      "flask/app.py": [
+        [
+          1923,
+          1929
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "pallets__werkzeug_pr892_fix1097",
@@ -201,7 +419,40 @@
       "behind",
       "reverse",
       "proxy"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/pallets__werkzeug_pr892_fix1097.fix.diff",
+    "fix_diff_bytes": 1227,
+    "fix_changed_files": [
+      "AUTHORS",
+      "CHANGES",
+      "werkzeug/serving.py"
+    ],
+    "fix_changed_functions": [
+      "version_string"
+    ],
+    "fix_changed_line_ranges": {
+      "AUTHORS": [
+        [
+          36,
+          41
+        ]
+      ],
+      "CHANGES": [
+        [
+          1,
+          6
+        ]
+      ],
+      "werkzeug/serving.py": [
+        [
+          279,
+          285
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "pallets__werkzeug_pr660_fix667",
@@ -223,7 +474,28 @@
     "bug_summary": "Fix regression from #660",
     "bug_keywords": [
       "url_for"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/pallets__werkzeug_pr660_fix667.fix.diff",
+    "fix_diff_bytes": 1440,
+    "fix_changed_files": [
+      "werkzeug/routing.py"
+    ],
+    "fix_changed_functions": [
+      "build"
+    ],
+    "fix_changed_line_ranges": {
+      "werkzeug/routing.py": [
+        [
+          1637,
+          1646
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_routing.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "pallets__werkzeug_pr1540_fix1542",
@@ -246,7 +518,28 @@
     "bug_keywords": [
       "unhashable",
       "exception"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/pallets__werkzeug_pr1540_fix1542.fix.diff",
+    "fix_diff_bytes": 1397,
+    "fix_changed_files": [
+      "src/werkzeug/debug/tbtools.py"
+    ],
+    "fix_changed_functions": [
+      "__init__"
+    ],
+    "fix_changed_line_ranges": {
+      "src/werkzeug/debug/tbtools.py": [
+        [
+          248,
+          258
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_debug.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "pallets__click_pr3126_fix3504",
@@ -272,7 +565,33 @@
       "string",
       "fish",
       "completion"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/pallets__click_pr3126_fix3504.fix.diff",
+    "fix_diff_bytes": 5120,
+    "fix_changed_files": [
+      "src/click/shell_completion.py"
+    ],
+    "fix_changed_functions": [
+      "__getattr__",
+      "format_completion"
+    ],
+    "fix_changed_line_ranges": {
+      "src/click/shell_completion.py": [
+        [
+          181,
+          198
+        ],
+        [
+          427,
+          441
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_shell_completion.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "psf__black_pr5039_fix5667",
@@ -298,7 +617,52 @@
       "windows",
       "logical",
       "cpus"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/psf__black_pr5039_fix5667.fix.diff",
+    "fix_diff_bytes": 3676,
+    "fix_changed_files": [
+      "CHANGES.md",
+      "src/black/concurrency.py",
+      "src/blackd/__init__.py"
+    ],
+    "fix_changed_functions": [
+      "cap_process_pool_workers",
+      "reformat_many",
+      "shutdown"
+    ],
+    "fix_changed_line_ranges": {
+      "CHANGES.md": [
+        [
+          184,
+          189
+        ]
+      ],
+      "src/black/concurrency.py": [
+        [
+          76,
+          81
+        ],
+        [
+          108,
+          116
+        ]
+      ],
+      "src/blackd/__init__.py": [
+        [
+          22,
+          28
+        ],
+        [
+          57,
+          63
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_blackd.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "psf__black_pr5237_fix5650",
@@ -322,7 +686,35 @@
       "parse",
       "ranges",
       "blank"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/psf__black_pr5237_fix5650.fix.diff",
+    "fix_diff_bytes": 3693,
+    "fix_changed_files": [
+      "CHANGES.md",
+      "src/black/__init__.py"
+    ],
+    "fix_changed_functions": [
+      "_format_str_once"
+    ],
+    "fix_changed_line_ranges": {
+      "CHANGES.md": [
+        [
+          126,
+          131
+        ]
+      ],
+      "src/black/__init__.py": [
+        [
+          1473,
+          1481
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_black.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "psf__black_pr5627_fix5710",
@@ -346,7 +738,35 @@
       "wrap_long_dict_values_in_parens",
       "dict",
       "parens"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/psf__black_pr5627_fix5710.fix.diff",
+    "fix_diff_bytes": 2424,
+    "fix_changed_files": [
+      "CHANGES.md",
+      "src/black/linegen.py"
+    ],
+    "fix_changed_functions": [
+      "visit_dictsetmaker"
+    ],
+    "fix_changed_line_ranges": {
+      "CHANGES.md": [
+        [
+          159,
+          164
+        ]
+      ],
+      "src/black/linegen.py": [
+        [
+          298,
+          303
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/data/cases/preview_long_dict_values.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "scikit-learn__scikit-learn_pr31177_fix35736",
@@ -373,7 +793,41 @@
       "sgdoneclasssvm",
       "sparse",
       "sparsify"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/scikit-learn__scikit-learn_pr31177_fix35736.fix.diff",
+    "fix_diff_bytes": 1872,
+    "fix_changed_files": [
+      "doc/whats_new/upcoming_changes/sklearn.linear_model/35736.fix.rst",
+      "sklearn/linear_model/_base.py",
+      "sklearn/utils/estimator_checks.py"
+    ],
+    "fix_changed_functions": [
+      "check_sparsify_coefficients",
+      "sparsify"
+    ],
+    "fix_changed_line_ranges": {
+      "doc/whats_new/upcoming_changes/sklearn.linear_model/35736.fix.rst": [
+        [
+          0,
+          0
+        ]
+      ],
+      "sklearn/linear_model/_base.py": [
+        [
+          512,
+          518
+        ]
+      ],
+      "sklearn/utils/estimator_checks.py": [
+        [
+          3909,
+          3914
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "scikit-learn__scikit-learn_pr34157_fix35489",
@@ -401,7 +855,48 @@
       "newton",
       "search",
       "polynomial"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/scikit-learn__scikit-learn_pr34157_fix35489.fix.diff",
+    "fix_diff_bytes": 23756,
+    "fix_changed_files": [
+      "doc/whats_new/upcoming_changes/sklearn.linear_model/35489.fix.rst",
+      "sklearn/linear_model/_glm/_newton_solver.py"
+    ],
+    "fix_changed_functions": [
+      "line_search"
+    ],
+    "fix_changed_line_ranges": {
+      "doc/whats_new/upcoming_changes/sklearn.linear_model/35489.fix.rst": [
+        [
+          0,
+          0
+        ]
+      ],
+      "sklearn/linear_model/_glm/_newton_solver.py": [
+        [
+          5,
+          11
+        ],
+        [
+          344,
+          389
+        ],
+        [
+          441,
+          505
+        ],
+        [
+          512,
+          517
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "sklearn/linear_model/_glm/tests/test_glm.py",
+      "sklearn/linear_model/_glm/tests/test_newton_solver.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "scikit-learn__scikit-learn_pr28822_fix29330",
@@ -425,7 +920,63 @@
     "bug_keywords": [
       "performance",
       "columntransformer"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/scikit-learn__scikit-learn_pr28822_fix29330.fix.diff",
+    "fix_diff_bytes": 4231,
+    "fix_changed_files": [
+      "doc/whats_new/v1.5.rst",
+      "sklearn/compose/_column_transformer.py",
+      "sklearn/pipeline.py"
+    ],
+    "fix_changed_functions": [
+      "_call_func_on_transformers",
+      "_fit_transform_one",
+      "_transform_one",
+      "make_pipeline"
+    ],
+    "fix_changed_line_ranges": {
+      "doc/whats_new/v1.5.rst": [
+        [
+          33,
+          38
+        ]
+      ],
+      "sklearn/compose/_column_transformer.py": [
+        [
+          19,
+          25
+        ],
+        [
+          873,
+          882
+        ]
+      ],
+      "sklearn/pipeline.py": [
+        [
+          12,
+          18
+        ],
+        [
+          1261,
+          1267
+        ],
+        [
+          1278,
+          1294
+        ],
+        [
+          1297,
+          1310
+        ],
+        [
+          1313,
+          1321
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "sympy__sympy_pr30882_fix30986",
@@ -447,7 +998,71 @@
     "bug_summary": "fix regression in `monotonic_sign`",
     "bug_keywords": [
       "monotonic_sign"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/sympy__sympy_pr30882_fix30986.fix.diff",
+    "fix_diff_bytes": 20702,
+    "fix_changed_files": [
+      "sympy/core/exprtools.py",
+      "sympy/logic/boolalg.py",
+      "sympy/solvers/solveset.py"
+    ],
+    "fix_changed_functions": [
+      "NonlinearError",
+      "_eval_subs",
+      "_monotonic_sign",
+      "linear_coeffs",
+      "solvify"
+    ],
+    "fix_changed_line_ranges": {
+      "sympy/core/exprtools.py": [
+        [
+          8,
+          14
+        ],
+        [
+          26,
+          31
+        ],
+        [
+          46,
+          53
+        ],
+        [
+          155,
+          188
+        ]
+      ],
+      "sympy/logic/boolalg.py": [
+        [
+          670,
+          676
+        ]
+      ],
+      "sympy/solvers/solveset.py": [
+        [
+          12,
+          19
+        ],
+        [
+          25,
+          30
+        ],
+        [
+          59,
+          76
+        ],
+        [
+          2686,
+          2782
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "sympy/core/tests/test_exprtools.py",
+      "sympy/solvers/tests/test_solveset.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "celery__celery_pr8903_fix10408",
@@ -474,7 +1089,28 @@
       "restore",
       "chain",
       "as_tuple"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/celery__celery_pr8903_fix10408.fix.diff",
+    "fix_diff_bytes": 4231,
+    "fix_changed_files": [
+      "celery/canvas.py"
+    ],
+    "fix_changed_functions": [
+      "prepare_steps"
+    ],
+    "fix_changed_line_ranges": {
+      "celery/canvas.py": [
+        [
+          1233,
+          1244
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "t/unit/tasks/test_canvas.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "celery__celery_pr7734_fix11106",
@@ -499,7 +1135,28 @@
       "create_table",
       "dynamodb",
       "tolerate"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/celery__celery_pr7734_fix11106.fix.diff",
+    "fix_diff_bytes": 4651,
+    "fix_changed_files": [
+      "celery/backends/dynamodb.py"
+    ],
+    "fix_changed_functions": [
+      "_get_or_create_table"
+    ],
+    "fix_changed_line_ranges": {
+      "celery/backends/dynamodb.py": [
+        [
+          223,
+          229
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "t/unit/backends/test_dynamodb.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "celery__celery_pr10769_fix10818",
@@ -524,7 +1181,55 @@
       "beat",
       "relative",
       "rounding"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/celery__celery_pr10769_fix10818.fix.diff",
+    "fix_diff_bytes": 24974,
+    "fix_changed_files": [
+      "celery/schedules.py",
+      "celery/utils/time.py",
+      "docs/userguide/periodic-tasks.rst"
+    ],
+    "fix_changed_functions": [
+      "_relative_end_dates",
+      "delta_resolution",
+      "is_due",
+      "remaining"
+    ],
+    "fix_changed_line_ranges": {
+      "celery/schedules.py": [
+        [
+          177,
+          183
+        ]
+      ],
+      "celery/utils/time.py": [
+        [
+          217,
+          222
+        ],
+        [
+          224,
+          229
+        ],
+        [
+          237,
+          248
+        ]
+      ],
+      "docs/userguide/periodic-tasks.rst": [
+        [
+          257,
+          262
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "t/integration/test_beat.py",
+      "t/unit/app/test_beat.py",
+      "t/unit/app/test_schedules.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "marshmallow-code__marshmallow_pr1309_fix2277",
@@ -550,7 +1255,44 @@
       "myschema",
       "leaky",
       "lru_cache"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/marshmallow-code__marshmallow_pr1309_fix2277.fix.diff",
+    "fix_diff_bytes": 1624,
+    "fix_changed_files": [
+      "AUTHORS.rst",
+      "CHANGELOG.rst",
+      "src/marshmallow/schema.py"
+    ],
+    "fix_changed_functions": [
+      "_bind_field"
+    ],
+    "fix_changed_line_ranges": {
+      "AUTHORS.rst": [
+        [
+          174,
+          176
+        ]
+      ],
+      "CHANGELOG.rst": [
+        [
+          1,
+          6
+        ]
+      ],
+      "src/marshmallow/schema.py": [
+        [
+          13,
+          19
+        ],
+        [
+          1056,
+          1062
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "python-attrs__attrs_pr1401_fix1417",
@@ -574,7 +1316,28 @@
       "field_transformer",
       "cope",
       "generator"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/python-attrs__attrs_pr1401_fix1417.fix.diff",
+    "fix_diff_bytes": 1256,
+    "fix_changed_files": [
+      "src/attr/_make.py"
+    ],
+    "fix_changed_functions": [
+      "_transform_attrs"
+    ],
+    "fix_changed_line_ranges": {
+      "src/attr/_make.py": [
+        [
+          448,
+          454
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_hooks.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   },
   {
     "id": "dateutil__dateutil_pr30_fix191",
@@ -599,6 +1362,54 @@
       "fallback_on_invalid_date",
       "fallback_on_invalid_dates",
       "parser"
-    ]
+    ],
+    "fix_diff_file": "benchmarks/real_public_prs_fix_diffs/dateutil__dateutil_pr30_fix191.fix.diff",
+    "fix_diff_bytes": 18882,
+    "fix_changed_files": [
+      "dateutil/parser.py"
+    ],
+    "fix_changed_functions": [
+      "__init__",
+      "parse",
+      "parser",
+      "parserinfo"
+    ],
+    "fix_changed_line_ranges": {
+      "dateutil/parser.py": [
+        [
+          13,
+          34
+        ],
+        [
+          290,
+          296
+        ],
+        [
+          301,
+          307
+        ],
+        [
+          494,
+          502
+        ],
+        [
+          506,
+          541
+        ],
+        [
+          585,
+          593
+        ],
+        [
+          610,
+          681
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "dateutil/test/test.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "fix_pr_diff_hunk_extraction"
   }
 ]

@@ -1,0 +1,322 @@
+diff --git a/changelog/5260.bugfix.rst b/changelog/5260.bugfix.rst
+new file mode 100644
+index 0000000000..684a1a4d82
+--- /dev/null
++++ b/changelog/5260.bugfix.rst
+@@ -0,0 +1,9 @@
++Fixed a regression where unbracketed scoped IPv6 addresses passed to
++``HTTPConnectionPool`` or ``HTTPSConnectionPool`` were rejected or incorrectly
++normalized. Preserved the case of IPv6 zone identifiers so distinct interface
++names use distinct connection pools and are compared as different hosts.
++Fixed a regression where repeated normalization of IPv6 zone identifiers in
++``ProxyManager`` caused the forwarded request target to disagree with the
++``Host`` header.
++Fixed repeated normalization of IPv6 zone identifiers when retrying requests
++after connection errors or retryable responses.
+diff --git a/src/urllib3/connectionpool.py b/src/urllib3/connectionpool.py
+index 5ed9444df6..7556b50f6d 100644
+--- a/src/urllib3/connectionpool.py
++++ b/src/urllib3/connectionpool.py
+@@ -90,7 +90,7 @@ def __init__(self, host: str, port: int | None = None) -> None:
+         # to avoid removing square braces around IPv6 addresses.
+         # This value is sent to `HTTPConnection.set_tunnel()` if called
+         # because square braces are required for HTTP CONNECT tunneling.
+-        self._tunnel_host = normalize_host(host, scheme=self.scheme).lower()
++        self._tunnel_host = normalize_host(host, scheme=self.scheme)
+ 
+     def __str__(self) -> str:
+         return f"{type(self).__name__}(host={self.host!r}, port={self.port!r})"
+@@ -708,6 +708,10 @@ def urlopen(  # type: ignore[override]
+             redirect. Typically this won't need to be set because urllib3 will
+             auto-populate the value when needed.
+         """
++        # Preserve the input for retries so that IPv6 zone identifiers aren't
++        # decoded again when urlopen() normalizes the URL on the next attempt.
++        original_url = url
++
+         # Ensure that the URL we're connecting to is properly encoded
+         if url.startswith("/"):
+             # URLs starting with / are inherently schemeless.
+@@ -885,7 +889,7 @@ def urlopen(  # type: ignore[override]
+             )
+             return self.urlopen(
+                 method,
+-                url,
++                original_url,
+                 body,
+                 headers,
+                 retries,
+@@ -973,7 +977,7 @@ def urlopen(  # type: ignore[override]
+             log.debug("Retry: %s", url)
+             return self.urlopen(
+                 method,
+-                url,
++                original_url,
+                 body,
+                 headers,
+                 retries=retries,
+diff --git a/src/urllib3/poolmanager.py b/src/urllib3/poolmanager.py
+index df7cff936c..007b31dcfe 100644
+--- a/src/urllib3/poolmanager.py
++++ b/src/urllib3/poolmanager.py
+@@ -119,7 +119,12 @@ def _default_key_normalizer(
+     # Since we mutate the dictionary, make a copy first
+     context = request_context.copy()
+     context["scheme"] = context["scheme"].lower()
+-    context["host"] = context["host"].lower()
++    # Only the address portion of a scoped IPv6 host is case-insensitive.
++    address, separator, zone = context["host"].partition("%")
++    if separator and ":" in address:
++        context["host"] = f"{address.lower()}{separator}{zone}"
++    else:
++        context["host"] = context["host"].lower()
+ 
+     # These are both dictionaries and need to be transformed into frozensets
+     for key in ("headers", "_proxy_headers", "_socks_options"):
+@@ -454,7 +459,9 @@ def urlopen(  # type: ignore[override]
+             kw["headers"] = self.headers
+ 
+         if self._proxy_requires_url_absolute_form(u):
+-            response = conn.urlopen(method, u._replace(fragment=None).url, **kw)
++            # Strip the fragment here but let the connection pool normalize the URL
++            # to avoid decoding IPv6 zone identifiers twice.
++            response = conn.urlopen(method, url.split("#", 1)[0], **kw)
+         else:
+             response = conn.urlopen(method, u.request_uri, **kw)
+ 
+diff --git a/src/urllib3/util/url.py b/src/urllib3/util/url.py
+index 8a9f714684..58a3ffd773 100644
+--- a/src/urllib3/util/url.py
++++ b/src/urllib3/util/url.py
+@@ -391,6 +391,10 @@ def _normalize_host(host: str | None, scheme: str | None) -> str | None:
+                     return host.lower()
+             elif not _IPV4_RE.match(host):
+                 if "%" in host:
++                    address, separator, zone = host.partition("%")
++                    if ":" in address and host.isascii() and _IPV6_RE.match(address):
++                        # Native IPv6 zone names may be case-sensitive.
++                        return f"{address.lower()}{separator}{zone}"
+                     host = _HOST_PERCENT_RE.sub(_normalize_host_percent_encoding, host)
+                 return to_str(
+                     b".".join([_idna_encode(label) for label in host.split(".")]),
+diff --git a/test/test_connectionpool.py b/test/test_connectionpool.py
+index d4e239ed72..e8b3f49d1c 100644
+--- a/test/test_connectionpool.py
++++ b/test/test_connectionpool.py
+@@ -164,6 +164,9 @@ def test_same_host_no_port_https(self, a: str, b: str) -> None:
+             "127.0.0.1 ",
+             "::1\n",
+             "[::1]\n",
++            "::1%eth\n0",
++            "::1%eth 0",
++            "::1%eth\x7f0",
+         ],
+     )
+     def test_control_characters_in_host_raise(self, host: str) -> None:
+@@ -175,6 +178,47 @@ def test_malformed_percent_escapes_in_host_raise(self, host: str) -> None:
+         with pytest.raises(LocationParseError):
+             HTTPConnectionPool(host)
+ 
++    @pytest.mark.parametrize("pool_cls", [HTTPConnectionPool, HTTPSConnectionPool])
++    @pytest.mark.parametrize(
++        "zone, expected_zone",
++        [
++            ("", ""),
++            ("1", "1"),
++            ("25", "25"),
++            ("31", "31"),
++            ("251", "251"),
++            ("0d", "0d"),
++            ("AB", "AB"),
++            ("FF", "FF"),
++            ("eth0", "eth0"),
++            ("etH0", "etH0"),
++            ("et%61", "et%61"),
++            ("eth%0d", "eth%0d"),
++            ("eth%7F", "eth%7F"),
++            ("et%FF", "et%FF"),
++            ("25eth+Foo", "25eth+Foo"),
++            ("l\u00ado0", None),
++            ("l\u200co0", None),
++            ("eté", None),
++        ],
++    )
++    def test_unbracketed_scoped_ipv6(
++        self, pool_cls: type[HTTPConnectionPool], zone: str, expected_zone: str | None
++    ) -> None:
++        if expected_zone is None:
++            with pytest.raises(LocationParseError):
++                pool_cls(f"FE80::1%{zone}", port=8080)
++            return
++        with pool_cls(f"FE80::1%{zone}", port=8080) as pool:
++            assert pool.host == f"fe80::1%{expected_zone}"
++            assert pool._tunnel_host == f"fe80::1%{expected_zone}"
++            assert pool._new_conn().host == f"fe80::1%{expected_zone}"
++
++    def test_scoped_ipv6_zone_case_changes_host_identity(self) -> None:
++        with HTTPConnectionPool("FE80::1%ethA", port=8080) as pool:
++            assert pool.is_same_host("http://[fe80::1%25ethA]:8080/")
++            assert not pool.is_same_host("http://[fe80::1%25etha]:8080/")
++
+     @pytest.mark.parametrize(
+         "host, expected_host, expected_tunnel_host",
+         [
+@@ -821,3 +865,41 @@ def test_absolute_redirect_request_target_strips_fragment(self) -> None:
+ 
+         assert response.status == 200
+         assert requested_urls == ["/", "http://localhost/next?x=1"]
++
++    @pytest.mark.parametrize("retry_kind", ["status", "connection"])
++    def test_scoped_ipv6_redirect_target_preserved_on_retry(
++        self, retry_kind: str
++    ) -> None:
++        redirect_response = HTTPResponse(
++            status=302,
++            headers={"location": "http://[FE80::1%25251]:8080/next?x=%23#fragment"},
++        )
++        retry_response: HTTPResponse | Exception
++        if retry_kind == "status":
++            retry_response = HTTPResponse(status=503)
++        else:
++            retry_response = OSError("connection reset")
++
++        with HTTPConnectionPool(host="localhost", port=80) as pool:
++            with patch.object(
++                pool,
++                "_make_request",
++                side_effect=[
++                    redirect_response,
++                    retry_response,
++                    HTTPResponse(status=200),
++                ],
++            ) as request:
++                response = pool.urlopen(
++                    "GET",
++                    "/",
++                    assert_same_host=False,
++                    retries=Retry(total=2, status_forcelist=[503]),
++                )
++
++        assert response.status == 200
++        assert [call.args[2] for call in request.call_args_list] == [
++            "/",
++            "http://[fe80::1%251]:8080/next?x=%23",
++            "http://[fe80::1%251]:8080/next?x=%23",
++        ]
+diff --git a/test/test_poolmanager.py b/test/test_poolmanager.py
+index e828c79c5e..fefab2f32e 100644
+--- a/test/test_poolmanager.py
++++ b/test/test_poolmanager.py
+@@ -22,6 +22,32 @@
+ 
+ 
+ class TestPoolManager:
++    @pytest.mark.parametrize("scheme", ["http", "https"])
++    def test_scoped_ipv6_zone_case_separates_pools(self, scheme: str) -> None:
++        with PoolManager(2) as manager:
++            upper = manager.connection_from_host("FE80::1%ethA", scheme=scheme)
++            lower = manager.connection_from_host("fe80::1%etha", scheme=scheme)
++
++            assert upper is not lower
++            assert manager.connection_from_host("fe80::1%ethA", scheme=scheme) is upper
++            assert upper.host == "fe80::1%ethA"
++            assert lower.host == "fe80::1%etha"
++            assert {key.key_host for key in manager.pools.keys()} == {
++                "fe80::1%ethA",
++                "fe80::1%etha",
++            }
++
++    @pytest.mark.parametrize("scheme", ["http", "https"])
++    def test_scoped_ipv6_url_zone_case_separates_pools(self, scheme: str) -> None:
++        with PoolManager(2) as manager:
++            upper = manager.connection_from_url(f"{scheme}://[FE80::1%25ethA]/")
++            lower = manager.connection_from_url(f"{scheme}://[fe80::1%25etha]/")
++
++            assert upper is not lower
++            assert upper.host == "fe80::1%ethA"
++            assert lower.host == "fe80::1%etha"
++            assert manager.connection_from_url(f"{scheme}://[fe80::1%25ethA]/") is upper
++
+     @resolvesLocalhostFQDN()
+     def test_same_url(self) -> None:
+         # Convince ourselves that normally we don't get the same object
+diff --git a/test/test_proxymanager.py b/test/test_proxymanager.py
+index d20a8fdf14..9bdd9bab8e 100644
+--- a/test/test_proxymanager.py
++++ b/test/test_proxymanager.py
+@@ -1,7 +1,10 @@
+ from __future__ import annotations
+ 
++from unittest.mock import patch
++
+ import pytest
+ 
++from urllib3.connectionpool import HTTPConnectionPool
+ from urllib3.exceptions import (
+     LocationParseError,
+     MaxRetryError,
+@@ -17,6 +20,42 @@
+ 
+ 
+ class TestProxyManager:
++    @pytest.mark.parametrize(
++        "proxy_scheme, scheme",
++        [("http", "http"), ("https", "http"), ("https", "https")],
++    )
++    @pytest.mark.parametrize("zone", ["1", "25", "251", "25ethA", "et%61"])
++    @pytest.mark.parametrize("retry_kind", [None, "status", "connection"])
++    def test_scoped_ipv6_request_target_matches_host(
++        self, proxy_scheme: str, scheme: str, zone: str, retry_kind: str | None
++    ) -> None:
++        responses: list[HTTPResponse | Exception] = []
++        if retry_kind == "status":
++            responses.extend([HTTPResponse(status=503), HTTPResponse(status=503)])
++        elif retry_kind == "connection":
++            responses.extend([OSError("connection reset"), OSError("connection reset")])
++        responses.append(HTTPResponse(status=200))
++
++        with ProxyManager(
++            f"{proxy_scheme}://proxy:8080", use_forwarding_for_https=True
++        ) as manager:
++            with patch.object(
++                HTTPConnectionPool,
++                "_make_request",
++                side_effect=responses,
++            ) as request:
++                response = manager.urlopen(
++                    "GET",
++                    f"{scheme}://[FE80::1%25{zone}]:8080/path?x=%23#fragment",
++                    retries=Retry(total=2, status_forcelist=[503]),
++                )
++
++        assert response.status == 200
++        assert request.call_count == len(responses)
++        for call in request.call_args_list:
++            assert call.args[2] == f"{scheme}://[fe80::1%{zone}]:8080/path?x=%23"
++            assert call.kwargs["headers"]["Host"] == f"[fe80::1%{zone}]:8080"
++
+     @pytest.mark.parametrize("proxy_scheme", ["http", "https"])
+     def test_proxy_headers(self, proxy_scheme: str) -> None:
+         url = "http://pypi.org/project/urllib3/"
+diff --git a/test/test_util.py b/test/test_util.py
+index 34e6e12592..db9f85ff42 100644
+--- a/test/test_util.py
++++ b/test/test_util.py
+@@ -110,6 +110,8 @@ class TestUtil:
+         # Scoped IPv6 (with ZoneID), both RFC 6874 compliant and not.
+         ("http://[a::b%25zone]", ("http", "[a::b%zone]", None)),
+         ("http://[a::b%zone]", ("http", "[a::b%zone]", None)),
++        ("http://[fe80::1%2525]", ("http", "[fe80::1%25]", None)),
++        ("http://[fe80::1%25251]", ("http", "[fe80::1%251]", None)),
+         # Hosts
+         ("HTTP://GOOGLE.COM/mail/", ("http", "google.com", None)),
+         ("GOogle.COM/mail", ("http", "google.com", None)),
+@@ -243,6 +245,8 @@ def test_invalid_url(self, url: str) -> None:
+             ("[::1%25zone]", "[::1%zone]"),
+             ("[::1%0d]", "[::1%0d]"),
+             ("[::1%25]", "[::1%25]"),
++            ("[::1%2525]", "[::1%25]"),
++            ("[::1%25251]", "[::1%251]"),
+             ("[::Ff%etH0%Ff]/%ab%Af", "[::ff%etH0%FF]/%AB%AF"),
+             (
+                 "http://user:pass@[AaAa::Ff%25etH0%Ff]/%ab%Af",

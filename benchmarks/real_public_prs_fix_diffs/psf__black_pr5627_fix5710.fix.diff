@@ -1,0 +1,60 @@
+diff --git a/CHANGES.md b/CHANGES.md
+index ca38cff40de..f293f70c7da 100644
+--- a/CHANGES.md
++++ b/CHANGES.md
+@@ -159,6 +159,8 @@
+   sets when the line length is very small or the code is deeply nested, by not wrapping
+   them in parentheses when the wrapped line would still be too long (#5521)
+ - Don't add or remove parens around long dict values unless they have delimiters (#5627)
++- Fix crash when the key of a dict has an operator and its value needs its parentheses,
++  such as a tuple, walrus or `yield` (#5710)
+ - Correctly indent `# fmt: off` comments inside brackets, such as function calls, and
+   fix a crash when one comes right before a lone name, number or string (#5643)
+ - Remove redundant parentheses around a `yield` of a tuple, such as `(yield a, b)`
+diff --git a/src/black/linegen.py b/src/black/linegen.py
+index 1ef1d55a499..2e098be79d4 100644
+--- a/src/black/linegen.py
++++ b/src/black/linegen.py
+@@ -298,6 +298,9 @@ def visit_dictsetmaker(self, node: Node) -> Iterator[Line]:
+                         and len(child.children) == 3
+                         and is_lpar_token(child.children[0])
+                         and is_rpar_token(child.children[-1])
++                        # Only look through invisible parens; visible ones here
++                        # are required (e.g. around a tuple, walrus or `yield`)
++                        and not child.children[0].value
+                     ):
+                         child = child.children[1]
+ 
+diff --git a/tests/data/cases/preview_long_dict_values.py b/tests/data/cases/preview_long_dict_values.py
+index 870b16c6cbf..8f2e3a1c1af 100644
+--- a/tests/data/cases/preview_long_dict_values.py
++++ b/tests/data/cases/preview_long_dict_values.py
+@@ -189,6 +189,15 @@ def __init__(self) -> None:
+         )
+ 
+ 
++# Parentheses the value needs are kept when the key has delimiters
++ranges = {name + "_range": (lo, hi)}
++result = {key + suffix: (n := compute())}
++
++
++def gen():
++    sent = {a + b: (yield)}
++
++
+ # output
+ x = {
+     "xx_xxxxx_xxxxxxxxxx_xxxxxxxxx_xx": "xx:xxxxxxxxxxxxxxxxx_xxxxx_xxxxxxx_xxxxxxxxxxx{xx}xxx_xxxxx_xxxxxxxxx_xxxxxxxxxxxx_xxxx"
+@@ -400,3 +409,12 @@ def __init__(self) -> None:
+                 },
+             )
+         )
++
++
++# Parentheses the value needs are kept when the key has delimiters
++ranges = {name + "_range": (lo, hi)}
++result = {key + suffix: (n := compute())}
++
++
++def gen():
++    sent = {a + b: (yield)}

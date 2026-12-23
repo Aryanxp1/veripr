@@ -1,0 +1,104 @@
+diff --git a/CHANGES.md b/CHANGES.md
+index 3a6e22fd972..1421a72cdb6 100644
+--- a/CHANGES.md
++++ b/CHANGES.md
+@@ -184,6 +184,7 @@
+ - Keep the first line skipped with `X-Skip-Source-First-Line` inside the patch returned
+   for a `X-Diff` request, instead of prepending it as raw text in front of the diff
+   (#5573)
++- Fix blackd startup on Windows with more than 61 logical CPUs (#5667)
+ 
+ ### Integrations
+ 
+diff --git a/src/black/concurrency.py b/src/black/concurrency.py
+index 558d6546300..8de06c1a4b0 100644
+--- a/src/black/concurrency.py
++++ b/src/black/concurrency.py
+@@ -76,6 +76,13 @@ def shutdown(loop: asyncio.AbstractEventLoop) -> None:
+         loop.close()
+ 
+ 
++def cap_process_pool_workers(workers: int) -> int:
++    if sys.platform == "win32":
++        # Work around https://bugs.python.org/issue26903
++        workers = min(workers, 60)
++    return workers
++
++
+ # diff-shades depends on being to monkeypatch this function to operate. I know it's
+ # not ideal, but this shouldn't cause any issues ... hopefully. ~ichard26
+ @mypyc_attr(patchable=True)
+@@ -108,9 +115,7 @@ def reformat_many(
+                 )
+         else:
+             workers = os.cpu_count() or 1
+-    if sys.platform == "win32":
+-        # Work around https://bugs.python.org/issue26903
+-        workers = min(workers, 60)
++    workers = cap_process_pool_workers(workers)
+     if getattr(sys, "frozen", False):
+         # In frozen builds (e.g. PyInstaller), avoid spawning worker processes (i.e.
+         # avoid using ProcessPoolExecutor) to prevent shutdown errors when workers
+diff --git a/src/blackd/__init__.py b/src/blackd/__init__.py
+index 262e97bdd23..a60cd6776ef 100644
+--- a/src/blackd/__init__.py
++++ b/src/blackd/__init__.py
+@@ -22,7 +22,7 @@
+ 
+ import black
+ from _black_version import version as __version__
+-from black.concurrency import maybe_use_uvloop
++from black.concurrency import cap_process_pool_workers, maybe_use_uvloop
+ 
+ # This is used internally by tests to shut down the server prematurely
+ _stop_signal = asyncio.Event()
+@@ -57,7 +57,7 @@
+ # Response headers
+ BLACK_VERSION_HEADER = "X-Black-Version"
+ DEFAULT_MAX_BODY_SIZE = 5 * 1024 * 1024
+-DEFAULT_WORKERS = os.cpu_count() or 1
++DEFAULT_WORKERS = cap_process_pool_workers(os.cpu_count() or 1)
+ 
+ 
+ class HeaderError(Exception):
+diff --git a/tests/test_blackd.py b/tests/test_blackd.py
+index c87981c73ca..53c1e6fa26a 100644
+--- a/tests/test_blackd.py
++++ b/tests/test_blackd.py
+@@ -1,6 +1,8 @@
+ import asyncio
+ import gc
+ import re
++import subprocess
++import sys
+ from concurrent.futures import ThreadPoolExecutor
+ from datetime import datetime, timezone
+ from threading import Event
+@@ -21,6 +23,27 @@
+     raise RuntimeError("Please install Black with the 'd' extra") from e
+ 
+ import black
++from black.concurrency import cap_process_pool_workers
++
++
++@pytest.mark.parametrize("platform, expected", [("win32", 60), ("linux", 64)])
++def test_cap_process_pool_workers(platform: str, expected: int) -> None:
++    with patch("sys.platform", platform):
++        assert cap_process_pool_workers(64) == expected
++
++
++@pytest.mark.blackd
++@pytest.mark.skipif(sys.platform != "win32", reason="Windows process pool worker limit")
++def test_blackd_startup_on_windows_with_many_cpus() -> None:
++    # A fresh interpreter ensures the CPU count is patched before importing blackd.
++    script = (
++        "from unittest.mock import patch\n"
++        "with patch('os.cpu_count', return_value=64):\n"
++        "    import blackd\n"
++        "    blackd.make_app()\n"
++        "    blackd.executor().shutdown()\n"
++    )
++    subprocess.run([sys.executable, "-c", script], check=True, timeout=120)
+ 
+ 
+ @pytest.mark.blackd

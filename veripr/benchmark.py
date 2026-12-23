@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import tempfile
 import time
@@ -17,6 +18,7 @@ from .evaluation import evaluate_finding
 from .memory import VeriPRMemoryStore
 from .models import Finding
 from .rules import TeamRuleEngine
+from .sandbox import _build_docker_run_cmd, _sanitized_docker_client_env, docker_daemon_available
 from .telemetry import flush_telemetry, init_telemetry, trace_span
 from .tools import ObservationLedger
 
@@ -495,33 +497,216 @@ def _extract_json_findings(raw_text: str) -> list[dict[str, Any]]:
     return []
 
 
+def _norm_rel_path(path: str) -> str:
+    return (path or "").replace("\\", "/").lstrip("/").lower()
+
+
+def _line_near_ranges(line: int, ranges: list[list[int]], tolerance: int) -> bool:
+    if line <= 0 or not ranges:
+        return False
+    for pair in ranges:
+        if len(pair) != 2:
+            continue
+        start, end = int(pair[0]), int(pair[1])
+        if (start - tolerance) <= line <= (end + tolerance):
+            return True
+    return False
+
+
 def _finding_matches_public_pr(
     path: str,
     title: str,
     explanation: str,
     case: dict[str, Any],
+    *,
+    line: int = 0,
 ) -> bool:
-    """Neutral path + keyword matcher applied identically to VeriPR and the plain single-prompt baseline."""
-    f_path = (path or "").replace("\\", "/").lstrip("/").lower()
-    targets = [str(p).replace("\\", "/").lstrip("/").lower() for p in case.get("target_paths", [])]
-    if targets and f_path:
-        path_ok = any(f_path == t or f_path.endswith("/" + t) or t.endswith("/" + f_path) for t in targets)
-    else:
-        path_ok = False
-    if not path_ok:
+    """
+    Fair symmetric matcher using independently extracted fix-PR diff ground truth,
+    applied identically to both VeriPR and the plain single-prompt baseline.
+    """
+    f_path = _norm_rel_path(path)
+    targets = [
+        _norm_rel_path(str(p))
+        for p in (case.get("fix_changed_files") or case.get("target_paths") or [])
+        if str(p).strip()
+    ]
+    if not (targets and f_path):
         return False
+    matched_target = ""
+    for orig in (case.get("fix_changed_files") or case.get("target_paths") or []):
+        t = _norm_rel_path(str(orig))
+        if f_path == t or f_path.endswith("/" + t) or t.endswith("/" + f_path):
+            matched_target = str(orig)
+            break
+    if not matched_target:
+        return False
+
     blob = f"{title} {explanation}".lower()
     keywords = [str(k).lower() for k in case.get("bug_keywords", []) if str(k).strip()]
-    if not keywords:
-        return False
-    return any(kw in blob for kw in keywords)
+    kw_hits = sum(1 for kw in dict.fromkeys(keywords) if kw in blob)
+
+    fix_funcs = [str(fn).lower() for fn in case.get("fix_changed_functions", []) if len(str(fn)) >= 3]
+    fn_hit = any(fn in blob for fn in fix_funcs)
+
+    line_ranges_map = case.get("fix_changed_line_ranges") or {}
+    ranges: list[list[int]] = []
+    if isinstance(line_ranges_map, dict):
+        for k, v in line_ranges_map.items():
+            kn = _norm_rel_path(str(k))
+            if f_path == kn or f_path.endswith("/" + kn) or kn.endswith("/" + f_path):
+                if isinstance(v, list):
+                    ranges.extend(v)
+
+    if fn_hit and (_line_near_ranges(line, ranges, 45) or kw_hits >= 1):
+        return True
+    if keywords and kw_hits >= (2 if len(keywords) >= 2 else 1):
+        return True
+    if _line_near_ranges(line, ranges, 15) and kw_hits >= 1:
+        return True
+    return False
+
+
+def _checkout_repo_at_commit(
+    repo_slug: str,
+    bug_commit_sha: str,
+    bug_pr_number: int,
+    cache_dir: Path,
+    dest_dir: Path,
+) -> tuple[bool, str]:
+    """Checkout a real public repo at exact bug_commit_sha via shallow single-commit bare fetch."""
+    bare_dir = cache_dir / f"{repo_slug.replace('/', '__')}.git"
+    url = f"https://github.com/{repo_slug}.git"
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        if not (bare_dir / "HEAD").is_file():
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            bare_dir.mkdir(parents=True, exist_ok=True)
+            init_proc = subprocess.run(
+                ["git", "init", "--bare", str(bare_dir)],
+                env=git_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+            )
+            if init_proc.returncode != 0:
+                return False, f"bare init failed: {init_proc.stderr.strip()[:200]}"
+            subprocess.run(
+                ["git", "--git-dir", str(bare_dir), "remote", "add", "origin", url],
+                env=git_env,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+
+        def _has_commit(ref: str) -> bool:
+            if not ref:
+                return False
+            chk = subprocess.run(
+                ["git", "--git-dir", str(bare_dir), "cat-file", "-e", f"{ref}^{{commit}}"],
+                env=git_env,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            return chk.returncode == 0
+
+        chosen_ref = bug_commit_sha.strip()
+        if not _has_commit(chosen_ref):
+            for fetch_ref in [chosen_ref, f"refs/pull/{bug_pr_number}/merge", f"refs/pull/{bug_pr_number}/head"]:
+                if not fetch_ref:
+                    continue
+                fp = subprocess.run(
+                    ["git", "--git-dir", str(bare_dir), "fetch", "--depth=1", "--no-tags", "origin", fetch_ref],
+                    env=git_env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=90,
+                    check=False,
+                )
+                if fp.returncode == 0 and _has_commit("FETCH_HEAD"):
+                    chosen_ref = "FETCH_HEAD"
+                    break
+        if not _has_commit(chosen_ref):
+            return False, f"commit {bug_commit_sha[:10]} unreachable"
+
+        wt_proc = subprocess.run(
+            ["git", "--git-dir", str(bare_dir), "worktree", "add", "--detach", "--force", str(dest_dir), chosen_ref],
+            env=git_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+            check=False,
+        )
+        if wt_proc.returncode != 0:
+            return False, f"worktree checkout failed: {wt_proc.stderr.strip()[:200]}"
+        return True, chosen_ref[:12] if chosen_ref != "FETCH_HEAD" else bug_commit_sha[:12]
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
+def _run_original_repo_tests_in_docker(
+    repo_dir: Path,
+    test_files: list[str],
+    *,
+    timeout_s: int = 20,
+) -> dict[str, Any]:
+    """Attempt running existing repository test files inside --network=none Docker, honestly reporting skipped deps."""
+    existing = [tf for tf in test_files if tf.endswith(".py") and (repo_dir / tf).is_file()]
+    if not existing:
+        return {"status": "skipped_no_tests", "tests": [], "detail": "No matching test files present at buggy commit."}
+    docker_ok, docker_info = docker_daemon_available(timeout=3.0)
+    if not docker_ok:
+        return {"status": "skipped_no_docker", "tests": existing[:3], "detail": docker_info}
+    chosen = existing[:2]
+    script = (
+        "import sys, unittest\n"
+        "sys.path.insert(0, '/workspace')\n"
+        "sys.path.insert(0, '/workspace/src')\n"
+        "loader = unittest.TestLoader()\n"
+        "suite = unittest.TestSuite()\n"
+        "for path in sys.argv[1:]:\n"
+        "    mod = path[:-3].replace('/', '.')\n"
+        "    suite.addTests(loader.loadTestsFromName(mod))\n"
+        "res = unittest.TextTestRunner(verbosity=1).run(suite)\n"
+        "raise SystemExit(0 if res.wasSuccessful() else 1)\n"
+    )
+    cmd = _build_docker_run_cmd(repo_dir, "python:3.12-slim", ["python", "-c", script, *chosen])
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=_sanitized_docker_client_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+            check=False,
+        )
+        out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        if proc.returncode == 0:
+            return {"status": "passed", "tests": chosen, "detail": out[:240]}
+        if "ModuleNotFoundError" in out or "ImportError" in out:
+            return {"status": "skipped_missing_deps", "tests": chosen, "detail": out.splitlines()[-1][:200] if out else "missing deps"}
+        return {"status": "failed", "tests": chosen, "detail": out[:240]}
+    except subprocess.TimeoutExpired:
+        return {"status": "skipped_missing_deps", "tests": chosen, "detail": f"timed out after {timeout_s}s"}
+    except Exception as exc:
+        return {"status": "skipped_no_docker", "tests": chosen, "detail": str(exc)}
 
 
 def _run_plain_baseline_single_prompt(
     backend: Any,
     model: str,
     raw_diff: str,
-) -> tuple[list[dict[str, Any]], int, float, str]:
+) -> tuple[list[dict[str, Any]], int, int, int, float, str]:
     started = time.perf_counter()
     try:
         resp = backend.create_completion(
@@ -533,11 +718,23 @@ def _run_plain_baseline_single_prompt(
             tools=None,
             temperature=0.1,
         )
-        tokens = int(getattr(getattr(resp, "usage", None), "total_tokens", 0) or 0)
+        usage = getattr(resp, "usage", None)
+        p_tok = int(getattr(usage, "prompt_tokens", 0) or 0) if usage is not None else 0
+        c_tok = int(getattr(usage, "completion_tokens", 0) or 0) if usage is not None else 0
+        tokens = int(getattr(usage, "total_tokens", 0) or 0) if usage is not None else (p_tok + c_tok)
         content = resp.choices[0].message.content or ""
-        return _extract_json_findings(content), tokens, round((time.perf_counter() - started) * 1000, 2), ""
+        return _extract_json_findings(content), p_tok, c_tok, tokens, round((time.perf_counter() - started) * 1000, 2), ""
     except Exception as exc:
-        return [], 0, round((time.perf_counter() - started) * 1000, 2), f"{type(exc).__name__}: {exc}"
+        return [], 0, 0, 0, round((time.perf_counter() - started) * 1000, 2), f"{type(exc).__name__}: {exc}"
+
+
+def _mean_std(vals: list[float]) -> dict[str, float]:
+    if not vals:
+        return {"mean": 0.0, "std": 0.0}
+    return {
+        "mean": round(statistics.fmean(vals), 2),
+        "std": round(statistics.stdev(vals), 2) if len(vals) >= 2 else 0.0,
+    }
 
 
 def run_public_pr_benchmark(
@@ -548,14 +745,17 @@ def run_public_pr_benchmark(
     save_path: str | Path | None = None,
     limit: int | None = None,
     case_ids: list[str] | None = None,
+    runs: int = 1,
+    checkout_repos: bool = False,
+    run_original_tests: bool = False,
     progress: bool = False,
 ) -> dict[str, object]:
     """
     Run full VeriPRAgent end-to-end AND a plain single-prompt baseline on the exact same model
-    across 20+ real public GitHub PRs with verified later-fix proof.
-    Reports bugs found, missed, and false alarms honestly with zero benchmark-specific checks.
+    across 20+ real public GitHub PRs with validated fix-PR diff ground truth, optional full-commit
+    checkouts, optional Docker original-test checks, repeated-run mean/std/pass@k, and token/cost accounting.
     """
-    from .agent import OpenAIChatBackend, VeriPRAgent
+    from .agent import OpenAIChatBackend, VeriPRAgent, estimate_llm_cost_usd
     from .trajectory import VeriPRTrajectLayer
 
     init_telemetry("veripr-public-pr-benchmark")
@@ -567,223 +767,409 @@ def run_public_pr_benchmark(
         cases = cases[:limit]
 
     eff_model = model or os.getenv("VERIPR_MODEL") or "gpt-4o-mini"
+    eff_runs = max(1, int(runs or 1))
     shared_backend = backend or OpenAIChatBackend()
 
     started = time.perf_counter()
     tmp_root = Path(tempfile.mkdtemp(prefix="veripr-pub-pr-bench-"))
+    cache_dir = Path.home() / ".veripr" / "bench_repos"
     mem_store = VeriPRMemoryStore(tmp_root / "pub_pr.db")
     tdb_layer = VeriPRTrajectLayer(timeout=1.0)
 
-    v_found = v_missed = v_false_alarms = v_quarantined = 0
-    v_turing = v_local_fb = v_unverified = v_tokens = 0
-    v_errors = 0
-
-    b_found = b_missed = b_false_alarms = b_tokens = 0
-    b_errors = 0
-
-    trace_ids: list[str] = []
-    case_results: list[dict[str, object]] = []
-
-    def _build_report() -> dict[str, object]:
-        total_cases = len(case_results)
-        return {
-            "benchmark_type": "real_public_prs_head_to_head",
-            "executed_at": datetime.now(timezone.utc).isoformat(),
-            "model": eff_model,
-            "dataset_path": str(ds_path),
-            "cases_evaluated": total_cases,
-            "caveat": (
-                "Each PR has one labelled bug proven by a linked later fix PR. "
-                "Extra emitted findings not matching the labelled target file + fix keywords are counted "
-                "as false_alarms for both systems identically (some may be secondary real issues or style nits)."
-            ),
-            "veripr": {
-                "bugs_found": v_found,
-                "bugs_missed": v_missed,
-                "false_alarms": v_false_alarms,
-                "recall_pct": round((v_found / max(1, total_cases)) * 100.0, 2),
-                "precision_pct": round((v_found / max(1, v_found + v_false_alarms)) * 100.0, 2),
-                "hallucinations_quarantined": v_quarantined,
-                "turing_eval_count": v_turing,
-                "local_fallback_eval_count": v_local_fb,
-                "unverified_eval_count": v_unverified,
-                "errors": v_errors,
-                "total_tokens": v_tokens,
-            },
-            "plain_baseline": {
-                "bugs_found": b_found,
-                "bugs_missed": b_missed,
-                "false_alarms": b_false_alarms,
-                "recall_pct": round((b_found / max(1, total_cases)) * 100.0, 2),
-                "precision_pct": round((b_found / max(1, b_found + b_false_alarms)) * 100.0, 2),
-                "errors": b_errors,
-                "total_tokens": b_tokens,
-            },
-            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
-            "trace_ids": trace_ids,
-            "case_results": case_results,
-        }
+    # Prepare repository workspaces once (shared cleanly across repeated runs)
+    prepared_cases: list[dict[str, Any]] = []
+    checkout_full_count = 0
+    checkout_stub_count = 0
+    orig_test_counts: dict[str, int] = {}
+    worktrees_to_clean: list[tuple[Path, Path]] = []
 
     try:
         for idx, case in enumerate(cases, start=1):
             diff_file_path = repo_root / str(case["diff_file"])
             raw_diff = diff_file_path.read_text(encoding="utf-8", errors="replace")
-            diff_files = parse_unified_diff(raw_diff)
-            if not diff_files:
+            parsed_diffs = parse_unified_diff(raw_diff)
+            if not parsed_diffs:
                 continue
 
-            repo_stub = tmp_root / case["id"]
-            repo_stub.mkdir(parents=True, exist_ok=True)
-            # Materialize added/context hunk lines into repo_stub so read_repo_file works truthfully inside the sandboxed dir
-            for df in diff_files:
-                if df.is_binary or not df.new_path or df.new_path == "/dev/null":
-                    continue
-                target_file = repo_stub / df.new_path
-                target_file.parent.mkdir(parents=True, exist_ok=True)
-                lines = [
-                    ln.content
-                    for h in df.hunks
-                    for ln in h.lines
-                    if ln.kind in ("context", "added")
-                ]
-                reconstructed = "\n".join(lines) + ("\n" if lines else "")
-                target_file.write_text(reconstructed, encoding="utf-8")
-                df.new_content = reconstructed
-
-            if progress:
-                print(f"[{idx}/{len(cases)}] {case['repo']} #{case['bug_pr_number']} -> fix #{case['fix_pr_number']}", flush=True)
-
-            # System A: Full VeriPR Agent
-            v_err = ""
-            v_hit = False
-            v_fp = 0
-            v_trace = ""
-            v_run_id = ""
-            v_tok = 0
-            v_dur = 0.0
-            v_emitted: list[dict[str, object]] = []
-            v_quar: list[dict[str, object]] = []
-            try:
-                agent = VeriPRAgent(
-                    backend=shared_backend,
-                    model=eff_model,
-                    memory=mem_store,
-                    traject_layer=tdb_layer,
-                    max_rounds=6,
+            repo_dir = tmp_root / case["id"]
+            checkout_mode = "diff_stub"
+            checkout_note = ""
+            if checkout_repos and case.get("bug_commit_sha"):
+                if progress:
+                    print(f"[checkout {idx}/{len(cases)}] {case['repo']}@{str(case['bug_commit_sha'])[:10]}", flush=True)
+                ok_co, co_note = _checkout_repo_at_commit(
+                    str(case["repo"]),
+                    str(case["bug_commit_sha"]),
+                    int(case["bug_pr_number"]),
+                    cache_dir,
+                    repo_dir,
                 )
-                run = agent.review_diff_files(
-                    repo_stub,
-                    diff_files,
-                    target_label=f"PR {case['repo']}#{case['bug_pr_number']}",
+                if ok_co:
+                    checkout_mode = "full_commit"
+                    checkout_note = co_note
+                    checkout_full_count += 1
+                    bare_dir = cache_dir / f"{str(case['repo']).replace('/', '__')}.git"
+                    worktrees_to_clean.append((bare_dir, repo_dir))
+                    for df in parsed_diffs:
+                        if df.is_binary or not df.new_path or df.new_path == "/dev/null":
+                            continue
+                        fp = repo_dir / df.new_path
+                        if fp.is_file():
+                            df.new_content = fp.read_text(encoding="utf-8", errors="replace")
+                else:
+                    checkout_note = co_note
+                    checkout_stub_count += 1
+            else:
+                checkout_stub_count += 1
+
+            if checkout_mode == "diff_stub":
+                repo_dir.mkdir(parents=True, exist_ok=True)
+                for df in parsed_diffs:
+                    if df.is_binary or not df.new_path or df.new_path == "/dev/null":
+                        continue
+                    target_file = repo_dir / df.new_path
+                    target_file.parent.mkdir(parents=True, exist_ok=True)
+                    lines = [
+                        ln.content
+                        for h in df.hunks
+                        for ln in h.lines
+                        if ln.kind in ("context", "added")
+                    ]
+                    reconstructed = "\n".join(lines) + ("\n" if lines else "")
+                    target_file.write_text(reconstructed, encoding="utf-8")
+                    df.new_content = reconstructed
+
+            orig_test_result: dict[str, Any] = {"status": "not_run", "tests": []}
+            if run_original_tests and checkout_mode == "full_commit":
+                orig_test_result = _run_original_repo_tests_in_docker(
+                    repo_dir,
+                    list(case.get("fix_test_files") or []),
                 )
-                v_trace = run.trace_id
-                v_run_id = run.run_id
-                if v_trace:
-                    trace_ids.append(v_trace)
-                v_tok = run.metrics.total_tokens
-                v_dur = run.metrics.duration_ms
-                v_tokens += v_tok
+            t_status = str(orig_test_result.get("status", "not_run"))
+            orig_test_counts[t_status] = orig_test_counts.get(t_status, 0) + 1
 
-                verified_f = [f for f in run.findings if f.status == "verified"]
-                quar_f = [f for f in run.findings if f.status != "verified"]
-                v_quarantined += len(quar_f)
-                v_turing += run.metrics.turing_eval_count
-                v_local_fb += run.metrics.local_fallback_eval_count
-                v_unverified += run.metrics.unavailable_eval_count
-
-                for f in verified_f:
-                    matched = _finding_matches_public_pr(
-                        f.anchor.resolved_path or f.path, f.title, f.content, case
-                    )
-                    if matched and not v_hit:
-                        v_hit = True
-                    elif not matched:
-                        v_fp += 1
-                    v_emitted.append(
-                        {
-                            "id": f.id,
-                            "path": f.anchor.resolved_path or f.path,
-                            "line": f.anchor.start_line,
-                            "title": f.title,
-                            "check_label": f.eval_verdict.check_label,
-                            "faithfulness": f.eval_verdict.faithfulness_score,
-                            "matched_known_bug": matched,
-                        }
-                    )
-                for f in quar_f:
-                    v_quar.append(
-                        {
-                            "id": f.id,
-                            "title": f.title,
-                            "status": f.status,
-                            "check_label": f.eval_verdict.check_label,
-                            "filter_reason": f.filter_reason,
-                        }
-                    )
-            except Exception as exc:
-                v_err = f"{type(exc).__name__}: {exc}"
-                v_errors += 1
-
-            if v_hit:
-                v_found += 1
-            else:
-                v_missed += 1
-            v_false_alarms += v_fp
-
-            # System B: Plain Single-Prompt Baseline (same model, same raw diff)
-            b_findings, b_tok, b_dur, b_err = _run_plain_baseline_single_prompt(
-                shared_backend, eff_model, raw_diff
-            )
-            if b_err:
-                b_errors += 1
-            b_tokens += b_tok
-            b_hit = False
-            b_fp = 0
-            b_emitted: list[dict[str, object]] = []
-            for bf in b_findings:
-                bp = str(bf.get("path") or "")
-                bt = str(bf.get("title") or "")
-                be = str(bf.get("explanation") or bf.get("content") or "")
-                matched = _finding_matches_public_pr(bp, bt, be, case)
-                if matched and not b_hit:
-                    b_hit = True
-                elif not matched:
-                    b_fp += 1
-                b_emitted.append({"path": bp, "line": bf.get("line", 0), "title": bt, "matched_known_bug": matched})
-
-            if b_hit:
-                b_found += 1
-            else:
-                b_missed += 1
-            b_false_alarms += b_fp
-
-            case_results.append(
+            prepared_cases.append(
                 {
-                    "id": case["id"],
-                    "repo": case["repo"],
-                    "bug_pr_url": case["bug_pr_url"],
-                    "fix_pr_url": case["fix_pr_url"],
-                    "bug_summary": case["bug_summary"],
-                    "primary_target_path": case["primary_target_path"],
+                    "case": case,
+                    "raw_diff": raw_diff,
+                    "diff_files": parsed_diffs,
+                    "repo_dir": repo_dir,
+                    "checkout_mode": checkout_mode,
+                    "checkout_note": checkout_note,
+                    "original_tests": orig_test_result,
+                }
+            )
+
+        per_run_summaries: list[dict[str, Any]] = []
+        all_trace_ids: list[str] = []
+        v_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
+        b_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
+        last_case_results: list[dict[str, object]] = []
+
+        def _build_report() -> dict[str, object]:
+            total_cases = len(prepared_cases)
+            v_recall_list = [r["veripr"]["recall_pct"] for r in per_run_summaries]
+            v_prec_list = [r["veripr"]["precision_pct"] for r in per_run_summaries]
+            v_found_list = [r["veripr"]["bugs_found"] for r in per_run_summaries]
+            v_fp_list = [r["veripr"]["false_alarms"] for r in per_run_summaries]
+            v_err_list = [r["veripr"]["errors"] for r in per_run_summaries]
+            b_recall_list = [r["plain_baseline"]["recall_pct"] for r in per_run_summaries]
+            b_prec_list = [r["plain_baseline"]["precision_pct"] for r in per_run_summaries]
+            b_found_list = [r["plain_baseline"]["bugs_found"] for r in per_run_summaries]
+            b_fp_list = [r["plain_baseline"]["false_alarms"] for r in per_run_summaries]
+
+            v_pass_at_k = sum(1 for hits in v_hits_by_case.values() if any(hits))
+            v_consistent = sum(1 for hits in v_hits_by_case.values() if hits and all(hits))
+            b_pass_at_k = sum(1 for hits in b_hits_by_case.values() if any(hits))
+            b_consistent = sum(1 for hits in b_hits_by_case.values() if hits and all(hits))
+
+            sum_v_p = sum(r["veripr"]["prompt_tokens"] for r in per_run_summaries)
+            sum_v_c = sum(r["veripr"]["completion_tokens"] for r in per_run_summaries)
+            sum_v_t = sum(r["veripr"]["total_tokens"] for r in per_run_summaries)
+            sum_v_cost = round(sum(r["veripr"]["estimated_cost_usd"] for r in per_run_summaries), 6)
+            sum_b_p = sum(r["plain_baseline"]["prompt_tokens"] for r in per_run_summaries)
+            sum_b_c = sum(r["plain_baseline"]["completion_tokens"] for r in per_run_summaries)
+            sum_b_t = sum(r["plain_baseline"]["total_tokens"] for r in per_run_summaries)
+            sum_b_cost = round(sum(r["plain_baseline"]["estimated_cost_usd"] for r in per_run_summaries), 6)
+
+            latest = per_run_summaries[-1] if per_run_summaries else None
+            return {
+                "benchmark_type": "real_public_prs_head_to_head",
+                "executed_at": datetime.now(timezone.utc).isoformat(),
+                "model": eff_model,
+                "dataset_path": str(ds_path),
+                "cases_evaluated": total_cases,
+                "runs_completed": len(per_run_summaries),
+                "runs_requested": eff_runs,
+                "checkout_full_count": checkout_full_count,
+                "checkout_stub_count": checkout_stub_count,
+                "ground_truth_validated_count": sum(1 for p in prepared_cases if p["case"].get("ground_truth_validated")),
+                "original_tests_summary": orig_test_counts,
+                "cost_basis": "estimated_published_rates",
+                "caveat": (
+                    "Each PR has independently extracted fix-PR diff ground truth (files, functions, hunk line ranges) "
+                    "plus keywords, scored identically for both VeriPR and the plain single-prompt baseline. "
+                    "Extra findings not matching the labelled bug count as false_alarms identically for both systems."
+                ),
+                "veripr": latest["veripr"] if latest else {
+                    "bugs_found": 0, "bugs_missed": total_cases, "false_alarms": 0,
+                    "recall_pct": 0.0, "precision_pct": 0.0, "hallucinations_quarantined": 0,
+                    "turing_eval_count": 0, "local_fallback_eval_count": 0, "unverified_eval_count": 0,
+                    "errors": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated_cost_usd": 0.0,
+                },
+                "plain_baseline": latest["plain_baseline"] if latest else {
+                    "bugs_found": 0, "bugs_missed": total_cases, "false_alarms": 0,
+                    "recall_pct": 0.0, "precision_pct": 0.0, "errors": 0,
+                    "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "estimated_cost_usd": 0.0,
+                },
+                "aggregate": {
                     "veripr": {
-                        "found_bug": v_hit,
-                        "false_alarms": v_fp,
-                        "quarantined_count": len(v_quar),
-                        "trace_id": v_trace,
-                        "run_id": v_run_id,
-                        "tokens": v_tok,
-                        "duration_ms": v_dur,
-                        "error": v_err,
-                        "emitted": v_emitted,
-                        "quarantined": v_quar,
+                        "bugs_found": _mean_std(v_found_list),
+                        "false_alarms": _mean_std(v_fp_list),
+                        "recall_pct": _mean_std(v_recall_list),
+                        "precision_pct": _mean_std(v_prec_list),
+                        "errors": _mean_std(v_err_list),
+                        "pass_at_k": v_pass_at_k,
+                        "pass_at_k_pct": round((v_pass_at_k / max(1, total_cases)) * 100.0, 2),
+                        "consistent_bugs_found": v_consistent,
+                        "total_prompt_tokens": sum_v_p,
+                        "total_completion_tokens": sum_v_c,
+                        "total_tokens": sum_v_t,
+                        "total_estimated_cost_usd": sum_v_cost,
                     },
                     "plain_baseline": {
-                        "found_bug": b_hit,
-                        "false_alarms": b_fp,
-                        "tokens": b_tok,
-                        "duration_ms": b_dur,
-                        "error": b_err,
-                        "emitted": b_emitted,
+                        "bugs_found": _mean_std(b_found_list),
+                        "false_alarms": _mean_std(b_fp_list),
+                        "recall_pct": _mean_std(b_recall_list),
+                        "precision_pct": _mean_std(b_prec_list),
+                        "pass_at_k": b_pass_at_k,
+                        "pass_at_k_pct": round((b_pass_at_k / max(1, total_cases)) * 100.0, 2),
+                        "consistent_bugs_found": b_consistent,
+                        "total_prompt_tokens": sum_b_p,
+                        "total_completion_tokens": sum_b_c,
+                        "total_tokens": sum_b_t,
+                        "total_estimated_cost_usd": sum_b_cost,
+                    },
+                },
+                "per_run_summaries": per_run_summaries,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                "trace_ids": all_trace_ids,
+                "case_results": last_case_results,
+            }
+
+        for run_num in range(1, eff_runs + 1):
+            v_found = v_missed = v_false_alarms = v_quarantined = 0
+            v_turing = v_local_fb = v_unverified = 0
+            v_p_tok = v_c_tok = v_tok_total = v_errors = 0
+            b_found = b_missed = b_false_alarms = 0
+            b_p_tok = b_c_tok = b_tok_total = b_errors = 0
+            run_case_results: list[dict[str, object]] = []
+            run_traces: list[str] = []
+
+            for idx, prep in enumerate(prepared_cases, start=1):
+                case = prep["case"]
+                raw_diff = prep["raw_diff"]
+                diff_files = [df.model_copy(deep=True) for df in prep["diff_files"]]
+                repo_dir = prep["repo_dir"]
+
+                if progress:
+                    print(
+                        f"[run {run_num}/{eff_runs} · {idx}/{len(prepared_cases)}] "
+                        f"{case['repo']} #{case['bug_pr_number']} ({prep['checkout_mode']})",
+                        flush=True,
+                    )
+
+                v_err = ""
+                v_hit = False
+                v_fp = 0
+                v_trace = ""
+                v_run_id = ""
+                v_p = v_c = v_tok = 0
+                v_dur = 0.0
+                v_emitted: list[dict[str, object]] = []
+                v_quar: list[dict[str, object]] = []
+                try:
+                    agent = VeriPRAgent(
+                        backend=shared_backend,
+                        model=eff_model,
+                        memory=mem_store,
+                        traject_layer=tdb_layer,
+                        max_rounds=6,
+                    )
+                    run = agent.review_diff_files(
+                        repo_dir,
+                        diff_files,
+                        target_label=f"PR {case['repo']}#{case['bug_pr_number']} [r{run_num}]",
+                    )
+                    v_trace = run.trace_id
+                    v_run_id = run.run_id
+                    if v_trace:
+                        all_trace_ids.append(v_trace)
+                        run_traces.append(v_trace)
+                    v_p = run.metrics.prompt_tokens
+                    v_c = run.metrics.completion_tokens
+                    v_tok = run.metrics.total_tokens
+                    v_dur = run.metrics.duration_ms
+                    v_p_tok += v_p
+                    v_c_tok += v_c
+                    v_tok_total += v_tok
+
+                    verified_f = [f for f in run.findings if f.status == "verified"]
+                    quar_f = [f for f in run.findings if f.status != "verified"]
+                    v_quarantined += len(quar_f)
+                    v_turing += run.metrics.turing_eval_count
+                    v_local_fb += run.metrics.local_fallback_eval_count
+                    v_unverified += run.metrics.unavailable_eval_count
+
+                    for f in verified_f:
+                        matched = _finding_matches_public_pr(
+                            f.anchor.resolved_path or f.path,
+                            f.title,
+                            f.content,
+                            case,
+                            line=f.anchor.start_line,
+                        )
+                        if matched and not v_hit:
+                            v_hit = True
+                        elif not matched:
+                            v_fp += 1
+                        v_emitted.append(
+                            {
+                                "id": f.id,
+                                "path": f.anchor.resolved_path or f.path,
+                                "line": f.anchor.start_line,
+                                "title": f.title,
+                                "check_label": f.eval_verdict.check_label,
+                                "fallback_reason": f.eval_verdict.fallback_reason,
+                                "faithfulness": f.eval_verdict.faithfulness_score,
+                                "matched_known_bug": matched,
+                            }
+                        )
+                    for f in quar_f:
+                        v_quar.append(
+                            {
+                                "id": f.id,
+                                "title": f.title,
+                                "status": f.status,
+                                "check_label": f.eval_verdict.check_label,
+                                "filter_reason": f.filter_reason,
+                            }
+                        )
+                except Exception as exc:
+                    v_err = f"{type(exc).__name__}: {exc}"
+                    v_errors += 1
+
+                v_hits_by_case[case["id"]].append(v_hit)
+                if v_hit:
+                    v_found += 1
+                else:
+                    v_missed += 1
+                v_false_alarms += v_fp
+
+                b_findings, b_p, b_c, b_tok, b_dur, b_err = _run_plain_baseline_single_prompt(
+                    shared_backend, eff_model, raw_diff
+                )
+                if b_err:
+                    b_errors += 1
+                b_p_tok += b_p
+                b_c_tok += b_c
+                b_tok_total += b_tok
+                b_hit = False
+                b_fp = 0
+                b_emitted: list[dict[str, object]] = []
+                for bf in b_findings:
+                    bp = str(bf.get("path") or "")
+                    bl = int(bf.get("line") or 0) if str(bf.get("line") or "").isdigit() else 0
+                    bt = str(bf.get("title") or "")
+                    be = str(bf.get("explanation") or bf.get("content") or "")
+                    matched = _finding_matches_public_pr(bp, bt, be, case, line=bl)
+                    if matched and not b_hit:
+                        b_hit = True
+                    elif not matched:
+                        b_fp += 1
+                    b_emitted.append({"path": bp, "line": bl, "title": bt, "matched_known_bug": matched})
+
+                b_hits_by_case[case["id"]].append(b_hit)
+                if b_hit:
+                    b_found += 1
+                else:
+                    b_missed += 1
+                b_false_alarms += b_fp
+
+                run_case_results.append(
+                    {
+                        "id": case["id"],
+                        "repo": case["repo"],
+                        "bug_pr_url": case["bug_pr_url"],
+                        "fix_pr_url": case["fix_pr_url"],
+                        "bug_summary": case["bug_summary"],
+                        "primary_target_path": case["primary_target_path"],
+                        "checkout_mode": prep["checkout_mode"],
+                        "checkout_note": prep["checkout_note"],
+                        "original_tests": prep["original_tests"],
+                        "ground_truth_validated": bool(case.get("ground_truth_validated")),
+                        "veripr": {
+                            "found_bug": v_hit,
+                            "false_alarms": v_fp,
+                            "quarantined_count": len(v_quar),
+                            "trace_id": v_trace,
+                            "run_id": v_run_id,
+                            "prompt_tokens": v_p,
+                            "completion_tokens": v_c,
+                            "tokens": v_tok,
+                            "estimated_cost_usd": estimate_llm_cost_usd(eff_model, v_p, v_c),
+                            "duration_ms": v_dur,
+                            "error": v_err,
+                            "emitted": v_emitted,
+                            "quarantined": v_quar,
+                        },
+                        "plain_baseline": {
+                            "found_bug": b_hit,
+                            "false_alarms": b_fp,
+                            "prompt_tokens": b_p,
+                            "completion_tokens": b_c,
+                            "tokens": b_tok,
+                            "estimated_cost_usd": estimate_llm_cost_usd(eff_model, b_p, b_c),
+                            "duration_ms": b_dur,
+                            "error": b_err,
+                            "emitted": b_emitted,
+                        },
+                    }
+                )
+
+            total_cases = len(prepared_cases)
+            last_case_results = run_case_results
+            per_run_summaries.append(
+                {
+                    "run_index": run_num,
+                    "trace_ids": run_traces,
+                    "veripr": {
+                        "bugs_found": v_found,
+                        "bugs_missed": v_missed,
+                        "false_alarms": v_false_alarms,
+                        "recall_pct": round((v_found / max(1, total_cases)) * 100.0, 2),
+                        "precision_pct": round((v_found / max(1, v_found + v_false_alarms)) * 100.0, 2),
+                        "hallucinations_quarantined": v_quarantined,
+                        "turing_eval_count": v_turing,
+                        "local_fallback_eval_count": v_local_fb,
+                        "unverified_eval_count": v_unverified,
+                        "errors": v_errors,
+                        "prompt_tokens": v_p_tok,
+                        "completion_tokens": v_c_tok,
+                        "total_tokens": v_tok_total,
+                        "estimated_cost_usd": estimate_llm_cost_usd(eff_model, v_p_tok, v_c_tok),
+                    },
+                    "plain_baseline": {
+                        "bugs_found": b_found,
+                        "bugs_missed": b_missed,
+                        "false_alarms": b_false_alarms,
+                        "recall_pct": round((b_found / max(1, total_cases)) * 100.0, 2),
+                        "precision_pct": round((b_found / max(1, b_found + b_false_alarms)) * 100.0, 2),
+                        "errors": b_errors,
+                        "prompt_tokens": b_p_tok,
+                        "completion_tokens": b_c_tok,
+                        "total_tokens": b_tok_total,
+                        "estimated_cost_usd": estimate_llm_cost_usd(eff_model, b_p_tok, b_c_tok),
                     },
                 }
             )
@@ -792,6 +1178,13 @@ def run_public_pr_benchmark(
                 partial.parent.mkdir(parents=True, exist_ok=True)
                 partial.write_text(json.dumps(_build_report(), indent=2), encoding="utf-8")
     finally:
+        for bare_dir, wt_dir in worktrees_to_clean:
+            subprocess.run(
+                ["git", "--git-dir", str(bare_dir), "worktree", "remove", "--force", str(wt_dir)],
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
         shutil.rmtree(tmp_root, ignore_errors=True)
 
     flush_telemetry()

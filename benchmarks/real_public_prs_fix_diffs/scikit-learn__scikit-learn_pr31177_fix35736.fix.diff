@@ -1,0 +1,40 @@
+diff --git a/doc/whats_new/upcoming_changes/sklearn.linear_model/35736.fix.rst b/doc/whats_new/upcoming_changes/sklearn.linear_model/35736.fix.rst
+new file mode 100644
+index 0000000000000..052851e346fc5
+--- /dev/null
++++ b/doc/whats_new/upcoming_changes/sklearn.linear_model/35736.fix.rst
+@@ -0,0 +1,4 @@
++- :meth:`linear_model.SGDRegressor.sparsify` and
++  :meth:`linear_model.SGDOneClassSVM.sparsify` again produce a 2d `coef_`. This
++  fixes a `ValueError` in `predict` on sparse `X`, a regression in 1.9.
++  By :user:`Christian Lorentzen <lorentzenchr>`.
+diff --git a/sklearn/linear_model/_base.py b/sklearn/linear_model/_base.py
+index b58f0eb4d2d13..ccc7fbeb43cd2 100644
+--- a/sklearn/linear_model/_base.py
++++ b/sklearn/linear_model/_base.py
+@@ -512,7 +512,9 @@ def sparsify(self):
+         """
+         msg = "Estimator, %(name)s, must be fitted before sparsifying."
+         check_is_fitted(self, msg=msg)
+-        self.coef_ = _align_api_if_sparse(sp.csr_array(self.coef_))
++        # Make a 1d coef_ 2d. With a 1d sparse coef_, predict fails for sparse X.
++        coef = self.coef_ if sp.issparse(self.coef_) else np.atleast_2d(self.coef_)
++        self.coef_ = _align_api_if_sparse(sp.csr_array(coef))
+         return self
+ 
+ 
+diff --git a/sklearn/utils/estimator_checks.py b/sklearn/utils/estimator_checks.py
+index 4d2e0b13e20aa..33b6c2b3acd6d 100644
+--- a/sklearn/utils/estimator_checks.py
++++ b/sklearn/utils/estimator_checks.py
+@@ -3909,6 +3909,10 @@ def check_sparsify_coefficients(name, estimator_orig):
+     pred = est.predict(X)
+     assert_array_equal(pred, pred_orig)
+ 
++    # test sparsify with sparse inputs
++    if get_tags(est).input_tags.sparse:
++        assert_allclose(est.predict(sparse.csr_array(X)), pred_orig)
++
+     # pickle and unpickle with sparse coef_
+     est = pickle.loads(pickle.dumps(est))
+     assert sparse.issparse(est.coef_)
