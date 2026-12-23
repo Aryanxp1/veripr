@@ -317,13 +317,23 @@ def post_github_pr_comment(pr_ref: str, findings: list[Finding]) -> tuple[bool, 
 
 
 def apply_approved_patch(repo_path: str | Path, finding: Finding) -> tuple[bool, str]:
-    """Apply patch ONLY if finding is verified, human-approved, single-target-safe, and passes git apply --check."""
+    """Apply patch ONLY if finding is verified, human-approved, single-target-safe, sandbox-clean, and passes git apply --check."""
     if finding.status != "verified":
         return False, f"Refusing patch apply: finding status is {finding.status}, not verified."
     if finding.human_decision != "approved":
         return False, f"Refusing patch apply: human approval required (current={finding.human_decision})."
     if not finding.patch_diff.strip():
         return False, "Finding has no generated patch diff."
+    if finding.patch_valid is False:
+        return False, "Refusing patch apply: patch failed git apply --check validation."
+    if finding.sandbox_verification is not None and (
+        finding.sandbox_verification.verification_status == "failed"
+        or (finding.sandbox_verification.ran and not finding.sandbox_verification.ok)
+    ):
+        return False, (
+            f"Refusing patch apply: isolated sandbox verification failed "
+            f"({finding.sandbox_verification.summary or finding.sandbox_verification.command})."
+        )
 
     allowed_target = finding.anchor.resolved_path or finding.path
     ok_target, target_msg = validate_patch_targets(finding.patch_diff, allowed_path=allowed_target)
@@ -331,6 +341,8 @@ def apply_approved_patch(repo_path: str | Path, finding: Finding) -> tuple[bool,
         return False, target_msg
 
     repo_dir = Path(repo_path).resolve()
+    if not (repo_dir / ".git").exists():
+        return False, "Refusing patch apply: target path is not a git repository (cannot run git apply --check)."
     check_proc = subprocess.run(
         ["git", "apply", "--check", "-"],
         cwd=str(repo_dir),

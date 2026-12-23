@@ -268,7 +268,9 @@ def init_telemetry(project_name: str | None = None) -> dict[str, Any]:
             "openai_instrumented": _INSTRUMENTED_OPENAI,
             "trajectdb_otlp_enabled": tdb_ok,
             "trajectdb_otlp_endpoint": tdb_endpoint,
+            "trajectdb_otlp_exported_batches": _TRAJECTDB_EXPORTER.exported_batches if _TRAJECTDB_EXPORTER else 0,
             "trajectdb_otlp_error": tdb_err,
+            "recorded_span_count": len(_RECORDER._spans),
         }
 
 

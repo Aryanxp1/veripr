@@ -163,6 +163,8 @@ def evaluate_finding(
         fi_contra = 1.0
         fi_consistent: float | None = None
         effective_engine = engine if deterministic_ready else "local"
+        eval_errored = False
+        fallback_reason = ""
         try:
             fi_faith, _, faith_reason, _ = _run_fi_metric(
                 "faithfulness",
@@ -210,7 +212,12 @@ def evaluate_finding(
                 }
                 if consist_engine != "turing":
                     fi_consistent = None
+                    fallback_reason = consist_reason or ground_reason or "turing fallback to local"
+                elif effective_engine != "turing":
+                    fallback_reason = ground_reason or "turing groundedness fallback to local"
             else:
+                if deterministic_ready and engine != "turing":
+                    fallback_reason = "FI_API_KEY/FI_SECRET_KEY not configured; evaluated with local heuristics"
                 fi_ground, _, ground_reason, effective_engine = _run_fi_metric(
                     "groundedness",
                     engine="local",
@@ -224,7 +231,9 @@ def evaluate_finding(
             details["fi_groundedness"] = {"score": round(fi_ground, 4), "reason": ground_reason}
             details["fi_contradiction"] = {"score": round(fi_contra, 4), "reason": contra_reason}
         except Exception as exc:
-            reasons.append(f"ai-evaluation error: {exc}")
+            eval_errored = True
+            fallback_reason = f"ai-evaluation unavailable: {exc}"
+            reasons.append(f"ai-evaluation unavailable (fail-closed): {exc}")
             details["eval_error"] = str(exc)
 
         # Combine Future AGI metrics + deterministic code grounding without letting invalid claims pass
@@ -275,22 +284,37 @@ def evaluate_finding(
             reasons.append(f"faithfulness {composite_faith:.2f} < threshold {min_faithfulness:.2f}")
 
         passed = (
-            anchor.anchored
+            not eval_errored
+            and anchor.anchored
             and citation_valid
             and len(missing_symbols) == 0
             and not contradiction_detected
             and composite_faith >= min_faithfulness
         )
+        turing_used = effective_engine == "turing" and fi_consistent is not None
+        if eval_errored:
+            verification_status = "unavailable"
+        elif passed:
+            verification_status = "verified" if turing_used else "partially_verified"
+        else:
+            verification_status = "failed"
+
         if passed and not reasons:
             reasons.append(
                 f"grounded at {anchor.resolved_path}:{anchor.start_line}-{anchor.end_line} "
-                f"(fi={fi_signal:.2f}, composite={composite_faith:.2f})"
+                f"(fi={fi_signal:.2f}, composite={composite_faith:.2f}, status={verification_status})"
             )
 
         details["symbol_overlap_ratio"] = round(symbol_ratio, 4)
         details["missing_backticked_symbols"] = missing_symbols
+        details["verification_status"] = verification_status
+        details["turing_used"] = turing_used
+        if fallback_reason:
+            details["fallback_reason"] = fallback_reason
 
         span.set_attribute("eval.engine", effective_engine)
+        span.set_attribute("eval.verification_status", verification_status)
+        span.set_attribute("eval.turing_used", turing_used)
         span.set_attribute("eval.passed", passed)
         span.set_attribute("eval.faithfulness", round(composite_faith, 4))
         span.set_attribute("eval.fi_raw_faithfulness", round(fi_faith, 4))
@@ -299,7 +323,7 @@ def evaluate_finding(
         grounded_score = round(
             max(
                 fi_ground,
-                composite_faith if (anchor.anchored and len(missing_symbols) == 0 and not contradiction_detected) else fi_ground,
+                composite_faith if (not eval_errored and anchor.anchored and len(missing_symbols) == 0 and not contradiction_detected) else fi_ground,
             ),
             4,
         )
@@ -310,6 +334,9 @@ def evaluate_finding(
             citation_valid=citation_valid,
             engine=f"{effective_engine}+llm_judge" if augment else effective_engine,
             passed=passed,
+            verification_status=verification_status,
+            turing_used=turing_used,
+            fallback_reason=fallback_reason,
             reasons=reasons,
             details=details,
         )

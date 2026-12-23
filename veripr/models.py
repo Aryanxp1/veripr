@@ -56,6 +56,9 @@ class AnchorResult(BaseModel):
     reason: str = ""
 
 
+VerificationState = Literal["verified", "partially_verified", "unavailable", "failed"]
+
+
 class EvalVerdict(BaseModel):
     faithfulness_score: float = 0.0
     groundedness_score: float = 0.0
@@ -63,6 +66,9 @@ class EvalVerdict(BaseModel):
     citation_valid: bool = False
     engine: str = "local"
     passed: bool = False
+    verification_status: VerificationState = "failed"
+    turing_used: bool = False
+    fallback_reason: str = ""
     reasons: list[str] = Field(default_factory=list)
     details: dict[str, Any] = Field(default_factory=dict)
 
@@ -70,6 +76,9 @@ class EvalVerdict(BaseModel):
 class SandboxVerificationResult(BaseModel):
     ran: bool = False
     ok: bool = False
+    verification_status: VerificationState = "unavailable"
+    checks_run: list[str] = Field(default_factory=list)
+    checks_skipped: list[str] = Field(default_factory=list)
     command: str = ""
     exit_code: int = 0
     output: str = ""
@@ -110,6 +119,7 @@ class Finding(BaseModel):
     suggestion_code: str = ""
     patch_diff: str = ""
     patch_valid: bool | None = None
+    patch_verification_status: VerificationState = "unavailable"
     citations: list[str] = Field(default_factory=list)
     anchor: AnchorResult = Field(default_factory=AnchorResult)
     eval_verdict: EvalVerdict = Field(default_factory=EvalVerdict)
@@ -143,6 +153,9 @@ class ReviewMetrics(BaseModel):
     suppressed_memory: int = 0
     avg_faithfulness: float = 0.0
     avg_groundedness: float = 0.0
+    turing_eval_count: int = 0
+    local_fallback_eval_count: int = 0
+    unavailable_eval_count: int = 0
     llm_calls: int = 0
     total_tokens: int = 0
     duration_ms: float = 0.0
@@ -169,6 +182,7 @@ class ReviewRun(BaseModel):
     created_at: str
     model: str
     eval_engine: str = "local"
+    fact_check_status: Literal["verified", "skipped", "unavailable"] = "skipped"
     trace_id: str = ""
     parent_run_id: str | None = None
     branch_name: str = "main"

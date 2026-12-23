@@ -783,7 +783,7 @@ class VeriPRAgent:
                         finding.path = anchor.resolved_path
                         warnings.append(f"{finding.id}: relocated uniquely to {anchor.resolved_path}")
 
-                # 3C: Generate unified patch & dry-run verify if suggestion_code exists
+                # 3C: Generate unified patch & dry-run verify if suggestion_code exists (fail-closed on non-git dirs)
                 df = diff_by_path.get(finding.anchor.resolved_path or finding.path)
                 if anchor.anchored and df is not None and finding.suggestion_code.strip():
                     patch = build_unified_patch(
@@ -793,8 +793,13 @@ class VeriPRAgent:
                     if patch and (repo_dir / ".git").exists():
                         p_ok, _ = validate_patch_with_git(repo_dir, patch)
                         finding.patch_valid = p_ok
+                        finding.patch_verification_status = "verified" if p_ok else "failed"
                     elif patch:
-                        finding.patch_valid = True
+                        finding.patch_valid = None
+                        finding.patch_verification_status = "unavailable"
+                        warnings.append(
+                            f"{finding.id}: patch_verification_unavailable (non-git target; git apply --check skipped)"
+                        )
 
                 prepared_stage3.append((finding, df, anchor, cites_ok, cite_reason))
 
@@ -875,31 +880,41 @@ class VeriPRAgent:
 
             # Stage 4: Conservative Diff-Proof Fact-Checker (OCR REVIEW_FILTER_TASK)
             verified_candidates = [f for f in candidates if f.status == "verified"]
+            fact_check_status = "skipped"
             if self.enable_fact_check and verified_candidates:
                 fc_started = time.perf_counter()
-                drops, fc_tokens = self._fact_check_findings(verified_candidates, diff_files)
+                drops, fc_tokens, fc_ok, fc_err = self._fact_check_findings(verified_candidates, diff_files)
                 llm_calls += 1
                 total_tokens += fc_tokens
-                for f in verified_candidates:
-                    if f.id in drops:
-                        f.status = "quarantined_fact_check"
-                        f.filter_reason = drops[f.id]
+                if fc_ok:
+                    fact_check_status = "verified"
+                    for f in verified_candidates:
+                        if f.id in drops:
+                            f.status = "quarantined_fact_check"
+                            f.filter_reason = drops[f.id]
+                else:
+                    fact_check_status = "unavailable"
+                    warnings.append(f"fact_check_unavailable: {fc_err}")
                 checkpoints.append(
                     TrajectoryStepCheckpoint(
                         step_index=next_step_idx,
                         kind="GUARDRAIL",
                         name="fact_check.execute",
-                        label=f"Fact-checked {len(verified_candidates)} candidate(s), dropped {len(drops)}",
+                        label=(
+                            f"Fact-checked {len(verified_candidates)} candidate(s), dropped {len(drops)}"
+                            if fc_ok
+                            else f"Fact-check unavailable ({fc_err[:80]})"
+                        ),
                         obs_count=len(ledger.all_records()),
                         candidate_count=len(candidates),
                         tokens=fc_tokens,
                         duration_ms=round((time.perf_counter() - fc_started) * 1000, 2),
-                        status="OK",
-                        attributes={"checked": len(verified_candidates), "dropped": len(drops)},
+                        status="OK" if fc_ok else "ERROR",
+                        attributes={"checked": len(verified_candidates), "dropped": len(drops), "status": fact_check_status},
                     )
                 )
                 next_step_idx += 1
-                _emit({"stage": "fact_check", "checked": len(verified_candidates), "dropped": len(drops)})
+                _emit({"stage": "fact_check", "checked": len(verified_candidates), "dropped": len(drops), "status": fact_check_status})
 
             # Validate summary citations
             if summary_markdown.strip():
@@ -938,12 +953,23 @@ class VeriPRAgent:
                 suppressed_memory=sum(1 for f in candidates if f.status == "suppressed_memory"),
                 avg_faithfulness=round(avg_faith, 4),
                 avg_groundedness=round(avg_ground, 4),
+                turing_eval_count=sum(1 for f in candidates if f.eval_verdict.turing_used),
+                local_fallback_eval_count=sum(
+                    1
+                    for f in candidates
+                    if (not f.eval_verdict.turing_used) and f.eval_verdict.verification_status == "partially_verified"
+                ),
+                unavailable_eval_count=sum(
+                    1 for f in candidates if f.eval_verdict.verification_status == "unavailable"
+                ),
                 llm_calls=llm_calls,
                 total_tokens=total_tokens,
                 duration_ms=round((time.perf_counter() - started) * 1000, 2),
             )
             root_span.set_attribute("veripr.verified_count", metrics.verified_count)
             root_span.set_attribute("veripr.quarantined_total", metrics.total_candidates - metrics.verified_count)
+            root_span.set_attribute("veripr.turing_eval_count", metrics.turing_eval_count)
+            root_span.set_attribute("veripr.fact_check_status", fact_check_status)
 
         flush_telemetry()
         spans = get_recorder().spans_for_trace(trace_id)
@@ -960,6 +986,7 @@ class VeriPRAgent:
             created_at=created_at,
             model=self.model,
             eval_engine=eval_engine,
+            fact_check_status=fact_check_status,  # type: ignore[arg-type]
             trace_id=trace_id,
             parent_run_id=parent_run.run_id if parent_run else None,
             branch_name=branch_name,
@@ -1011,7 +1038,9 @@ class VeriPRAgent:
         except Exception:
             return None, 0
 
-    def _fact_check_findings(self, findings: list[Finding], diff_files: list[DiffFile]) -> tuple[dict[str, str], int]:
+    def _fact_check_findings(
+        self, findings: list[Finding], diff_files: list[DiffFile]
+    ) -> tuple[dict[str, str], int, bool, str]:
         try:
             with trace_span("fact_check.execute", {"candidates": len(findings)}):
                 combined_diff = "\n\n".join(df.raw_diff for df in diff_files)[:16000]
@@ -1037,11 +1066,14 @@ class VeriPRAgent:
                     ],
                 )
                 tokens = int(getattr(getattr(resp, "usage", None), "total_tokens", 0) or 0)
-                data = _parse_json_object(resp.choices[0].message.content or "")
+                raw_text = resp.choices[0].message.content or ""
+                data = _parse_json_object(raw_text)
+                if "drop" not in data or not isinstance(data.get("drop"), list):
+                    return {}, tokens, False, "fact-checker response missing JSON 'drop' list"
                 drops: dict[str, str] = {}
                 for item in data.get("drop", []):
                     if isinstance(item, dict) and item.get("id") and item.get("reason"):
                         drops[str(item["id"])] = str(item["reason"])
-                return drops, tokens
-        except Exception:
-            return {}, 0
+                return drops, tokens, True, ""
+        except Exception as exc:
+            return {}, 0, False, f"{type(exc).__name__}: {exc}"
