@@ -268,6 +268,35 @@ function isPatchEligible(f: FindingItem): boolean {
   );
 }
 
+function computeMergeRisk(findings: FindingItem[]): { level: 'critical' | 'high' | 'medium' | 'clean'; label: string } {
+  const verified = findings.filter((f) => f.status === 'verified' && f.human_decision !== 'rejected');
+  if (verified.length === 0) return { level: 'clean', label: 'Ready to Merge' };
+  if (verified.some((f) => f.severity === 'critical')) return { level: 'critical', label: 'Critical Risk' };
+  if (verified.some((f) => f.severity === 'high')) return { level: 'high', label: 'High Risk' };
+  return { level: 'medium', label: 'Needs Review' };
+}
+
+function computeReviewEffort(filesCount: number, verifiedCount: number, diffLines: number): number {
+  const score = Math.ceil(filesCount / 3) + (verifiedCount >= 4 ? 2 : verifiedCount >= 1 ? 1 : 0) + (diffLines > 300 ? 1 : 0);
+  return Math.max(1, Math.min(5, score || 1));
+}
+
+function friendlyBlockLabel(status: string): string {
+  if (status === 'quarantined_ungrounded') return 'Unverified Quote';
+  if (status === 'quarantined_citation') return 'Missing Evidence';
+  if (status === 'quarantined_eval') return 'Eval Blocked';
+  if (status === 'quarantined_fact_check') return 'Fact-Check Dropped';
+  if (status === 'suppressed_memory') return 'Remembered Dismissal';
+  return 'Filtered out';
+}
+
+function splitFilePath(fullPath: string): { dir: string; base: string } {
+  const norm = (fullPath || '').replace(/\\/g, '/');
+  const idx = norm.lastIndexOf('/');
+  if (idx === -1) return { dir: '', base: norm };
+  return { dir: norm.slice(0, idx), base: norm.slice(idx + 1) };
+}
+
 const BackChevron = () => (
   <svg viewBox="0 0 1024 1024" width="14" height="14" fill="currentColor" aria-hidden="true">
     <path d="M724 218.3V141c0-6.7-7.7-10.4-12.9-6.3L260.3 486.8a31.86 31.86 0 0 0 0 50.3l450.8 352.1c5.3 4.1 12.9.4 12.9-6.3v-77.3c0-4.9-2.3-9.6-6.1-12.6l-360-281 360-281.1c3.8-3 6.1-7.7 6.1-12.6z" />
@@ -321,6 +350,11 @@ export default function StudioPage() {
   const [gateFilter, setGateFilter] = useState<'verified' | 'quarantined' | 'all'>('verified');
   const [sevFilter, setSevFilter] = useState('all');
   const [catFilter, setCatFilter] = useState('all');
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'needs_review' | 'clean'>('all');
+  const [showFullComposer, setShowFullComposer] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<string>('__all__');
+  const [focusMode, setFocusMode] = useState(false);
+  const [showInlineDiff, setShowInlineDiff] = useState(true);
   const [selectedObsId, setSelectedObsId] = useState('');
   const [compareData, setCompareData] = useState<CompareResponse | null>(null);
 
@@ -392,6 +426,7 @@ export default function StudioPage() {
         setRun(runRes);
         const hasVerified = runRes.findings.some((f) => f.status === 'verified');
         setGateFilter(hasVerified || runRes.findings.length === 0 ? 'verified' : 'all');
+        setSelectedFile('__all__');
         setSelectedObsId(searchParams.get('evidence') || runRes.observations[0]?.obs_id || '');
       } else if (repoId) {
         const sessRes = await apiJson<{ repo: RepoEntry; sessions: SessionSummary[] }>(`/api/repos/${encodeURIComponent(repoId)}/sessions`);
@@ -706,13 +741,64 @@ export default function StudioPage() {
   const findingsFiltered = useMemo(() => {
     if (!run) return [];
     return run.findings.filter((f) => {
+      if (selectedFile !== '__all__' && f.path !== selectedFile) return false;
       if (gateFilter === 'verified' && f.status !== 'verified') return false;
       if (gateFilter === 'quarantined' && f.status === 'verified') return false;
       if (sevFilter !== 'all' && f.severity !== sevFilter) return false;
       if (catFilter !== 'all' && f.category !== catFilter) return false;
       return true;
     });
-  }, [run, gateFilter, sevFilter, catFilter]);
+  }, [run, selectedFile, gateFilter, sevFilter, catFilter]);
+
+  const fileTreeEntries = useMemo(() => {
+    if (!run) return [];
+    const byPath = new Map<string, { path: string; status: string; verified: number; filtered: number; rawDiff: string }>();
+    for (const df of run.diff_files) {
+      const p = df.new_path && df.new_path !== '/dev/null' ? df.new_path : df.old_path;
+      byPath.set(p, { path: p, status: df.status || 'modified', verified: 0, filtered: 0, rawDiff: df.raw_diff || '' });
+    }
+    for (const f of run.findings) {
+      if (!byPath.has(f.path)) {
+        byPath.set(f.path, { path: f.path, status: 'modified', verified: 0, filtered: 0, rawDiff: '' });
+      }
+      const entry = byPath.get(f.path)!;
+      if (f.status === 'verified') entry.verified += 1;
+      else entry.filtered += 1;
+    }
+    return Array.from(byPath.values());
+  }, [run]);
+
+  useEffect(() => {
+    if (!repoId || !runId || sessionTab !== 'findings') return;
+    function onKeyDown(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'f') {
+        e.preventDefault();
+        setFocusMode((v) => !v);
+      } else if ((key === 'j' || key === 'k') && fileTreeEntries.length > 0) {
+        const order = ['__all__', ...fileTreeEntries.map((x) => x.path)];
+        const idx = order.indexOf(selectedFile);
+        const nextIdx = key === 'j'
+          ? Math.min(order.length - 1, idx + 1)
+          : Math.max(0, idx - 1);
+        setSelectedFile(order[nextIdx]);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [repoId, runId, sessionTab, fileTreeEntries, selectedFile]);
+
+  const filteredInboxRuns = useMemo(() => {
+    return recentRuns.filter((s) => {
+      const ver = Number(s.metrics?.verified_count || 0);
+      if (inboxFilter === 'needs_review') return ver > 0;
+      if (inboxFilter === 'clean') return ver === 0;
+      return true;
+    });
+  }, [recentRuns, inboxFilter]);
 
   const groupedByFile = useMemo(() => {
     const map = new Map<string, FindingItem[]>();
@@ -832,7 +918,7 @@ export default function StudioPage() {
           </div>
           <div className="vp-finding-badges">
             <span className={`ocr-badge ${check.tone}`}>{check.text}</span>
-            {!isVerified && <span className="ocr-badge quarantined">Filtered out</span>}
+            {!isVerified && <span className="ocr-badge quarantined">{friendlyBlockLabel(f.status)}</span>}
           </div>
         </div>
 
@@ -840,7 +926,7 @@ export default function StudioPage() {
 
         {!isVerified && f.filter_reason && (
           <div className="vp-alert err" style={{ marginBottom: 10 }}>
-            <strong>Why VeriPR filtered this out ({f.status}):</strong> {f.filter_reason}
+            <strong>{friendlyBlockLabel(f.status)}:</strong> {f.filter_reason}
           </div>
         )}
 
@@ -1313,42 +1399,98 @@ export default function StudioPage() {
           {errorMsg && <div className="vp-alert err">{errorMsg}</div>}
           {loading && <div style={{ padding: '48px 0', textAlign: 'center', color: '#8b949e' }}>Loading…</div>}
 
-          {/* HOME: Review Composer + Recent Reviews */}
+          {/* HOME: Quick Bar / Composer + Graphite-style PR Inbox */}
           {!loading && !repoId && section === 'home' && (
             <>
-              {renderComposer()}
+              {recentRuns.length === 0 || showFullComposer ? (
+                <>
+                  {recentRuns.length > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+                      <button type="button" className="ocr-btn" onClick={() => setShowFullComposer(false)}>
+                        Collapse options
+                      </button>
+                    </div>
+                  )}
+                  {renderComposer()}
+                </>
+              ) : (
+                <div className="vp-quick-bar">
+                  <div className="vp-seg-tabs" style={{ padding: 2 }}>
+                    <button type="button" className={`vp-seg-tab ${sourceTab === 'github' ? 'is-active' : ''}`} style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => setSourceTab('github')}>
+                      GitHub
+                    </button>
+                    <button type="button" className={`vp-seg-tab ${sourceTab === 'local' ? 'is-active' : ''}`} style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => setSourceTab('local')}>
+                      Local
+                    </button>
+                  </div>
+                  <input
+                    ref={composerInputRef}
+                    className="vp-input"
+                    style={{ flex: '1 1 260px', height: 36 }}
+                    value={sourceTab === 'github' ? repoInput : localRepoInput}
+                    onChange={(e) => (sourceTab === 'github' ? setRepoInput(e.target.value) : setLocalRepoInput(e.target.value))}
+                    placeholder={sourceTab === 'github' ? 'Paste GitHub PR or repo URL…' : 'Local repo folder path…'}
+                  />
+                  <button type="button" className="vp-btn-emerald" disabled={runningReview} onClick={handleStartReview}>
+                    {runningReview ? 'Reviewing…' : 'Start Review'}
+                  </button>
+                  <button type="button" className="ocr-btn" style={{ height: 36 }} onClick={() => setShowFullComposer(true)}>
+                    More options
+                  </button>
+                  <button type="button" className="vp-preset-pill accent" disabled={quickDemoBusy} onClick={handleRunQuickDemo}>
+                    {quickDemoBusy ? 'Running…' : 'Demo PR'}
+                  </button>
+                </div>
+              )}
 
               <div className="vp-section-head">
                 <div>
-                  <h1 style={{ fontSize: 18 }}>Recent Reviews</h1>
+                  <h1 style={{ fontSize: 19 }}>Review Inbox</h1>
+                  <p className="vp-section-sub">Triage reviews needing attention vs. clean checks.</p>
                 </div>
-                {repos.length > 0 && (
-                  <button type="button" className="ocr-btn" onClick={() => setSection('repos')}>
-                    View all repositories
-                  </button>
-                )}
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <div className="vp-seg-tabs" style={{ padding: 2 }}>
+                    <button type="button" className={`vp-seg-tab ${inboxFilter === 'all' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('all')}>
+                      All ({recentRuns.length})
+                    </button>
+                    <button type="button" className={`vp-seg-tab ${inboxFilter === 'needs_review' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('needs_review')}>
+                      Needs Review ({recentRuns.filter((r) => Number(r.metrics?.verified_count || 0) > 0).length})
+                    </button>
+                    <button type="button" className={`vp-seg-tab ${inboxFilter === 'clean' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('clean')}>
+                      Clean ({recentRuns.filter((r) => Number(r.metrics?.verified_count || 0) === 0).length})
+                    </button>
+                  </div>
+                  {repos.length > 0 && (
+                    <button type="button" className="ocr-btn" onClick={() => setSection('repos')}>
+                      Repositories
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="ocr-table-scroll">
                 <table className="ocr-table">
                   <thead>
                     <tr>
-                      <th>Repository</th>
-                      <th>Target</th>
+                      <th>Repository &amp; Target</th>
+                      <th>Status</th>
                       <th>Findings</th>
                       <th>Model</th>
                       <th>When</th>
+                      <th></th>
                     </tr>
                   </thead>
                   <tbody>
-                    {recentRuns.length === 0 ? (
+                    {filteredInboxRuns.length === 0 ? (
                       <tr>
-                        <td colSpan={5} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>
-                          No reviews yet. Start one above or click <strong>1-Click Vulnerable PR Demo</strong> to see VeriPR in action.
+                        <td colSpan={6} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>
+                          {recentRuns.length === 0
+                            ? <>No reviews yet. Paste a GitHub PR above or click <strong>1-Click Vulnerable PR Demo</strong>.</>
+                            : 'No reviews in this inbox bucket.'}
                         </td>
                       </tr>
                     ) : (
-                      recentRuns.map((s) => {
+                      filteredInboxRuns.map((s) => {
                         const m = s.metrics || {};
                         const ver = Number(m.verified_count || 0);
                         const caught = Math.max(0, Number(m.total_candidates || 0) - ver);
@@ -1358,14 +1500,26 @@ export default function StudioPage() {
                               <Link className="row-link" to={`/studio/r/${encodeURIComponent(s.repo_id)}/${encodeURIComponent(s.run_id)}`}>
                                 {s.repo_name}
                               </Link>
+                              <div style={{ marginTop: 3 }}>
+                                <span className="ocr-mono" style={{ fontSize: 11 }}>{s.target_label}</span>
+                              </div>
                             </td>
-                            <td><span className="ocr-mono">{s.target_label}</span></td>
+                            <td>
+                              <span className={`vp-risk-badge ${ver > 0 ? 'medium' : 'clean'}`}>
+                                {ver > 0 ? 'Needs Review' : 'Clean'}
+                              </span>
+                            </td>
                             <td>
                               <span className="ocr-badge verified">{ver} verified</span>{' '}
                               {caught > 0 && <span className="ocr-badge quarantined">{caught} filtered</span>}
                             </td>
                             <td><span style={{ fontSize: 12 }}>{s.model}</span></td>
                             <td>{fmtDate(s.created_at)}</td>
+                            <td>
+                              <Link className="check-link" to={`/studio/r/${encodeURIComponent(s.repo_id)}/${encodeURIComponent(s.run_id)}`}>
+                                Review →
+                              </Link>
+                            </td>
                           </tr>
                         );
                       })
@@ -1592,10 +1746,20 @@ export default function StudioPage() {
             </section>
           )}
 
-          {/* REVIEW SESSION DETAIL (CodeRabbit-style PR Review View) */}
+          {/* REVIEW SESSION DETAIL (CodeRabbit Walkthrough + Graphite Split Workbench) */}
           {!loading && inSessionView && run && (() => {
             const verifiedCount = run.metrics.verified_count ?? 0;
             const filteredCount = Math.max(0, (run.metrics.total_candidates ?? 0) - verifiedCount);
+            const verifiedItems = run.findings.filter((f) => f.status === 'verified');
+            const resolvedCount = verifiedItems.filter((f) => f.human_decision !== 'pending').length;
+            const resolvedPct = verifiedItems.length > 0 ? Math.round((resolvedCount / verifiedItems.length) * 100) : 100;
+            const diffLinesTotal = run.diff_files.reduce((acc, df) => acc + (df.raw_diff ? df.raw_diff.split('\n').length : 0), 0);
+            const risk = computeMergeRisk(run.findings);
+            const effort = computeReviewEffort(run.diff_files.length || run.metrics.files_changed || 0, verifiedCount, diffLinesTotal);
+            const activeFileEntry = selectedFile !== '__all__'
+              ? fileTreeEntries.find((x) => x.path === selectedFile) || null
+              : null;
+
             return (
               <section>
                 <div className="vp-pr-header">
@@ -1618,18 +1782,48 @@ export default function StudioPage() {
                   </div>
                 </div>
 
-                {/* 1-Line Verdict Strip — Findings sit right above the fold */}
-                <div className="vp-verdict-strip">
-                  <span className="vp-verdict-main">
-                    <span className={`vp-verdict-pill ${verifiedCount > 0 ? 'issues' : 'clean'}`}>
-                      {verifiedCount > 0 ? `${verifiedCount} issue${verifiedCount === 1 ? '' : 's'} to review` : 'No verified issues'}
+                {/* CodeRabbit-Style PR Walkthrough Card */}
+                <details open className="vp-walkthrough">
+                  <summary>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 14, color: '#f0f6fc' }}>PR Walkthrough</strong>
+                      <span className={`vp-risk-badge ${risk.level}`}>{risk.label}</span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#9da7b3' }}>
+                        Effort {effort}/5
+                        <span className="vp-effort-dots" aria-hidden="true">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <span key={n} className={`vp-effort-dot ${n <= effort ? 'on' : ''}`} />
+                          ))}
+                        </span>
+                      </span>
+                    </div>
+                    <span style={{ fontSize: 12, color: '#8b949e' }}>
+                      {run.metrics.files_changed ?? 0} file(s) · {verifiedCount} verified · {filteredCount} filtered · {fmtDuration(run.metrics.duration_ms)}
                     </span>
-                  </span>
-                  <span><strong>{run.metrics.files_changed ?? 0}</strong> file(s) reviewed</span>
-                  <span><strong>{filteredCount}</strong> false alarm(s) filtered</span>
-                  <span>Model: <code>{run.model}</code></span>
-                  <span>{fmtDuration(run.metrics.duration_ms)}</span>
-                </div>
+                  </summary>
+                  <div className="vp-walkthrough-body">
+                    {run.summary_markdown && (
+                      <div style={{ fontSize: 13.5, lineHeight: 1.55, color: '#c9d1d9', whiteSpace: 'pre-wrap' }}>
+                        {run.summary_markdown.slice(0, 420)}{run.summary_markdown.length > 420 ? '…' : ''}
+                      </div>
+                    )}
+                    <div className="vp-walkthrough-grid">
+                      <div className="vp-wt-stat">
+                        <div className="vp-wt-label">Review Resolution</div>
+                        <div className="vp-wt-val">{resolvedCount} / {verifiedItems.length || 0} decided ({resolvedPct}%)</div>
+                        <div className="vp-progress-track"><div className="vp-progress-fill" style={{ width: `${resolvedPct}%` }} /></div>
+                      </div>
+                      <div className="vp-wt-stat">
+                        <div className="vp-wt-label">Noise Filtered</div>
+                        <div className="vp-wt-val" style={{ color: '#4ade80' }}>{filteredCount} false alarm{filteredCount === 1 ? '' : 's'} blocked</div>
+                      </div>
+                      <div className="vp-wt-stat">
+                        <div className="vp-wt-label">Model &amp; Eval</div>
+                        <div className="vp-wt-val"><code>{trunc(run.model, 22)}</code></div>
+                      </div>
+                    </div>
+                  </div>
+                </details>
 
                 {run.warnings.length > 0 && (
                   <div className="vp-alert warn">{run.warnings.join(' · ')}</div>
@@ -1637,10 +1831,10 @@ export default function StudioPage() {
 
                 <div className="ocr-tabs" style={{ marginTop: 0 }}>
                   <button type="button" className="ocr-tab" aria-current={sessionTab === 'findings' ? 'page' : undefined} onClick={() => setSearchParams({})}>
-                    Review Findings ({verifiedCount})
+                    Review Workbench ({verifiedCount})
                   </button>
                   <button type="button" className="ocr-tab" aria-current={sessionTab === 'files' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'files' })}>
-                    Changed Files ({run.diff_files.length})
+                    All Diffs ({run.diff_files.length})
                   </button>
                   <button type="button" className="ocr-tab" aria-current={sessionTab === 'verification' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'verification' })}>
                     Verification &amp; Traces
@@ -1651,61 +1845,141 @@ export default function StudioPage() {
                 </div>
 
                 {sessionTab === 'findings' && (
-                  <>
-                    <div className="vp-filter-bar">
-                      <div className="vp-seg-tabs">
-                        <button type="button" className={`vp-seg-tab ${gateFilter === 'verified' ? 'is-active' : ''}`} onClick={() => setGateFilter('verified')}>
-                          Verified ({verifiedCount})
+                  <div className={`vp-pr-workbench ${focusMode ? 'is-focus' : ''}`}>
+                    {/* LEFT: Graphite File Tree */}
+                    {!focusMode && (
+                      <aside className="vp-file-tree" aria-label="Changed Files Tree">
+                        <div className="vp-tree-header">
+                          <span>Files ({fileTreeEntries.length})</span>
+                          <span><span className="vp-kbd">J</span> <span className="vp-kbd">K</span></span>
+                        </div>
+                        <button
+                          type="button"
+                          className={`vp-tree-item ${selectedFile === '__all__' ? 'is-active' : ''}`}
+                          onClick={() => setSelectedFile('__all__')}
+                        >
+                          <span className="vp-tree-dot all">*</span>
+                          <span className="vp-tree-name">All changed files</span>
+                          <span className={`vp-tree-count ${verifiedCount > 0 ? 'issues' : 'clean'}`}>
+                            {verifiedCount > 0 ? verifiedCount : '✓'}
+                          </span>
                         </button>
-                        <button type="button" className={`vp-seg-tab ${gateFilter === 'quarantined' ? 'is-active' : ''}`} onClick={() => setGateFilter('quarantined')}>
-                          Filtered out ({filteredCount})
-                        </button>
-                        <button type="button" className={`vp-seg-tab ${gateFilter === 'all' ? 'is-active' : ''}`} onClick={() => setGateFilter('all')}>
-                          All ({run.findings.length})
-                        </button>
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <select className="vp-filter-select" value={sevFilter} onChange={(e) => setSevFilter(e.target.value)}>
-                          <option value="all">All severities</option>
-                          <option value="critical">Critical</option>
-                          <option value="high">High</option>
-                          <option value="medium">Medium</option>
-                          <option value="low">Low</option>
-                        </select>
-                        <select className="vp-filter-select" value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
-                          <option value="all">All categories</option>
-                          {Array.from(new Set(run.findings.map((f) => f.category))).map((c) => (
-                            <option key={c} value={c}>{c}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
-                    {groupedByFile.length === 0 ? (
-                      <div className="vp-card" style={{ textAlign: 'center', padding: 36, color: '#8b949e' }}>
-                        No findings match this filter.
-                        {gateFilter === 'verified' && filteredCount > 0 && (
-                          <div style={{ marginTop: 10 }}>
-                            <button type="button" className="ocr-btn" onClick={() => setGateFilter('quarantined')}>
-                              Inspect {filteredCount} filtered-out candidate(s)
+                        {fileTreeEntries.map((entry) => {
+                          const { dir, base } = splitFilePath(entry.path);
+                          const letter = entry.status === 'added' ? 'A' : entry.status === 'deleted' ? 'D' : 'M';
+                          const dotCls = entry.status === 'added' ? 'added' : entry.status === 'deleted' ? 'deleted' : 'modified';
+                          return (
+                            <button
+                              key={entry.path}
+                              type="button"
+                              className={`vp-tree-item ${selectedFile === entry.path ? 'is-active' : ''}`}
+                              onClick={() => setSelectedFile(entry.path)}
+                              title={entry.path}
+                            >
+                              <span className={`vp-tree-dot ${dotCls}`}>{letter}</span>
+                              <span className="vp-tree-name">
+                                {base}
+                                {dir && <span className="vp-tree-dir">{dir}</span>}
+                              </span>
+                              {entry.verified > 0 ? (
+                                <span className="vp-tree-count issues">{entry.verified}</span>
+                              ) : entry.filtered > 0 ? (
+                                <span className="vp-tree-count muted">{entry.filtered}</span>
+                              ) : (
+                                <span className="vp-tree-count clean">✓</span>
+                              )}
                             </button>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      groupedByFile.map(([path, items]) => (
-                        <details key={path} open className="ocr-file-group" style={{ marginBottom: 14 }}>
-                          <summary>
-                            <span>{path}</span>
-                            <span className="ocr-badge">{items.length} comment{items.length === 1 ? '' : 's'}</span>
-                          </summary>
-                          <div className="ocr-file-group-body">
-                            {items.map((f) => renderFindingCard(f, true))}
-                          </div>
-                        </details>
-                      ))
+                          );
+                        })}
+                      </aside>
                     )}
-                  </>
+
+                    {/* RIGHT: Active File Diff + Finding Cards */}
+                    <div className="vp-pr-pane">
+                      <div className="vp-filter-bar">
+                        <div className="vp-seg-tabs">
+                          <button type="button" className={`vp-seg-tab ${gateFilter === 'verified' ? 'is-active' : ''}`} onClick={() => setGateFilter('verified')}>
+                            Verified ({verifiedCount})
+                          </button>
+                          <button type="button" className={`vp-seg-tab ${gateFilter === 'quarantined' ? 'is-active' : ''}`} onClick={() => setGateFilter('quarantined')}>
+                            Filtered ({filteredCount})
+                          </button>
+                          <button type="button" className={`vp-seg-tab ${gateFilter === 'all' ? 'is-active' : ''}`} onClick={() => setGateFilter('all')}>
+                            All ({run.findings.length})
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <select className="vp-filter-select" value={sevFilter} onChange={(e) => setSevFilter(e.target.value)}>
+                            <option value="all">All severities</option>
+                            <option value="critical">Critical</option>
+                            <option value="high">High</option>
+                            <option value="medium">Medium</option>
+                            <option value="low">Low</option>
+                          </select>
+                          <select className="vp-filter-select" value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
+                            <option value="all">All categories</option>
+                            {Array.from(new Set(run.findings.map((f) => f.category))).map((c) => (
+                              <option key={c} value={c}>{c}</option>
+                            ))}
+                          </select>
+                          {activeFileEntry && activeFileEntry.rawDiff && (
+                            <button type="button" className="ocr-btn" style={{ height: 32, fontSize: 12 }} onClick={() => setShowInlineDiff((v) => !v)}>
+                              {showInlineDiff ? 'Hide diff' : 'Show diff'}
+                            </button>
+                          )}
+                          <button type="button" className="ocr-btn" style={{ height: 32, fontSize: 12 }} onClick={() => setFocusMode((v) => !v)}>
+                            {focusMode ? 'Show files' : 'Focus'} <span className="vp-kbd">F</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {activeFileEntry && showInlineDiff && activeFileEntry.rawDiff && (
+                        <div className="vp-diff-block" style={{ marginBottom: 14 }}>
+                          <div className="vp-diff-head">
+                            <span style={{ color: '#f0f6fc', fontWeight: 600 }}>{activeFileEntry.path}</span>
+                            <span>{activeFileEntry.status}</span>
+                          </div>
+                          <div className="vp-diff-lines" style={{ maxHeight: 280, overflowY: 'auto' }}>
+                            {activeFileEntry.rawDiff.split('\n').map((ln, idx) => {
+                              const cls = ln.startsWith('+') && !ln.startsWith('+++')
+                                ? 'add'
+                                : ln.startsWith('-') && !ln.startsWith('---')
+                                  ? 'del'
+                                  : 'ctx';
+                              return <div key={idx} className={`vp-diff-line ${cls}`}><span>{ln}</span></div>;
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {groupedByFile.length === 0 ? (
+                        <div className="vp-card" style={{ textAlign: 'center', padding: 32, color: '#8b949e' }}>
+                          {activeFileEntry
+                            ? `No ${gateFilter === 'verified' ? 'verified' : gateFilter === 'quarantined' ? 'filtered' : ''} findings in ${activeFileEntry.path}.`
+                            : 'No findings match this filter.'}
+                          {gateFilter === 'verified' && filteredCount > 0 && !activeFileEntry && (
+                            <div style={{ marginTop: 10 }}>
+                              <button type="button" className="ocr-btn" onClick={() => setGateFilter('quarantined')}>
+                                Inspect {filteredCount} filtered-out candidate(s)
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        groupedByFile.map(([path, items]) => (
+                          <details key={path} open className="ocr-file-group" style={{ marginBottom: 14 }}>
+                            <summary>
+                              <span>{path}</span>
+                              <span className="ocr-badge">{items.length} comment{items.length === 1 ? '' : 's'}</span>
+                            </summary>
+                            <div className="ocr-file-group-body">
+                              {items.map((f) => renderFindingCard(f, true))}
+                            </div>
+                          </details>
+                        ))
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {sessionTab === 'files' && (

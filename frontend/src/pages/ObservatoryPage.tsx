@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { apiFetch } from '../lib/api';
@@ -48,8 +48,31 @@ interface BranchSummary {
   description?: string;
 }
 
+interface RecentTraceRow {
+  trace_id: string;
+  agent_name: string;
+  span_count: number;
+  duration_ms: number;
+  error_count: number;
+}
+
+interface NormalizedSpan {
+  id: string;
+  depth: number;
+  name: string;
+  kind: string;
+  status: string;
+  durationMs: number;
+  startOffsetMs: number;
+  stepIndex: number;
+  model: string;
+  attributes: Record<string, unknown>;
+  raw: Record<string, unknown>;
+}
+
 type ObsSection = 'console' | 'traces' | 'branches' | 'clusters' | 'connect';
-type TraceSubTab = 'tree' | 'cache' | 'replay';
+type TraceViewMode = 'waterfall' | 'tree';
+type InspectorTab = 'span' | 'cache' | 'replay' | 'raw';
 
 const SQL_PRESETS = [
   {
@@ -147,9 +170,87 @@ function sqlSingleQuote(val: string): string {
   return `'${val.replace(/'/g, "''")}'`;
 }
 
+function kindClass(kind: string, status: string): string {
+  if (status.toUpperCase() === 'ERROR') return 'error';
+  const k = kind.toLowerCase();
+  if (k.includes('llm')) return 'llm';
+  if (k.includes('tool')) return 'tool';
+  if (k.includes('eval') || k.includes('guard')) return 'eval';
+  if (k.includes('agent')) return 'agent';
+  return '';
+}
+
+function normalizeTraceNodes(payload: Record<string, unknown> | null): NormalizedSpan[] {
+  if (!payload) return [];
+  const rawList: Array<{ node: Record<string, unknown>; depth: number }> = [];
+
+  function walk(item: unknown, depth: number) {
+    if (!item || typeof item !== 'object') return;
+    const obj = item as Record<string, unknown>;
+    rawList.push({ node: obj, depth });
+    const kids = obj.children;
+    if (Array.isArray(kids)) {
+      for (const k of kids) walk(k, depth + 1);
+    }
+  }
+
+  const candidateRoot = payload.tree || payload.root;
+  const candidateArr = payload.spans || payload.nodes || payload.roots || payload.items;
+  if (Array.isArray(candidateArr)) {
+    for (const item of candidateArr) walk(item, 0);
+  } else if (Array.isArray(candidateRoot)) {
+    for (const item of candidateRoot) walk(item, 0);
+  } else if (candidateRoot && typeof candidateRoot === 'object') {
+    walk(candidateRoot, 0);
+  }
+
+  let runningOffset = 0;
+  const minStartNs = rawList.reduce((acc, { node }) => {
+    const ns = Number(node.start_ns ?? node.start_time_ns ?? 0);
+    return ns > 0 && (acc === 0 || ns < acc) ? ns : acc;
+  }, 0);
+
+  return rawList.map(({ node, depth }, idx) => {
+    const dur = Number(node.duration_ms ?? node.latency_ms ?? 0) || 0;
+    const startNs = Number(node.start_ns ?? node.start_time_ns ?? 0);
+    const offsetMs = minStartNs > 0 && startNs >= minStartNs ? (startNs - minStartNs) / 1_000_000 : runningOffset;
+    runningOffset += dur * 0.4;
+    const attrs = (node.attributes && typeof node.attributes === 'object' ? node.attributes : {}) as Record<string, unknown>;
+    return {
+      id: String(node.span_id ?? node.id ?? `span-${idx}`),
+      depth,
+      name: String(node.name ?? node.operation ?? node.tool_name ?? `span-${idx}`),
+      kind: String(node.kind ?? node.span_kind ?? node.type ?? 'SPAN'),
+      status: String(node.status ?? 'OK'),
+      durationMs: dur,
+      startOffsetMs: Math.max(0, offsetMs),
+      stepIndex: Number(node.step_index ?? idx),
+      model: String(node.model ?? attrs['llm.model_name'] ?? ''),
+      attributes: attrs,
+      raw: node,
+    };
+  });
+}
+
+function rowToRecentTrace(columns: string[], row: Record<string, unknown> | unknown[]): RecentTraceRow {
+  const get = (key: string) => {
+    if (Array.isArray(row)) {
+      const i = columns.indexOf(key);
+      return i >= 0 ? row[i] : undefined;
+    }
+    return row[key];
+  };
+  return {
+    trace_id: String(get('trace_id') ?? ''),
+    agent_name: String(get('agent_name') ?? 'agent'),
+    span_count: Number(get('span_count') ?? 0),
+    duration_ms: Number(get('duration_ms') ?? 0),
+    error_count: Number(get('error_count') ?? 0),
+  };
+}
+
 export default function ObservatoryPage({ standalonePort4318 = false }: { standalonePort4318?: boolean }) {
   const [section, setSection] = useState<ObsSection>('console');
-  const [traceSubTab, setTraceSubTab] = useState<TraceSubTab>('tree');
   const [stats, setStats] = useState<ObservatoryStats | null>(null);
   const [offlineErr, setOfflineErr] = useState('');
   const [notice, setNotice] = useState('');
@@ -163,8 +264,12 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const [sqlErr, setSqlErr] = useState('');
   const [sqlBusy, setSqlBusy] = useState(false);
 
-  // Trace Inspector state
+  // Langfuse-style Master-Detail Trace Inspector state
+  const [recentTraces, setRecentTraces] = useState<RecentTraceRow[]>([]);
   const [traceIdInput, setTraceIdInput] = useState('');
+  const [traceViewMode, setTraceViewMode] = useState<TraceViewMode>('waterfall');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('span');
+  const [selectedSpanId, setSelectedSpanId] = useState('');
   const [replayStep, setReplayStep] = useState(1);
   const [traceTreeOut, setTraceTreeOut] = useState<Record<string, unknown> | null>(null);
   const [traceCacheOut, setTraceCacheOut] = useState<Record<string, unknown> | null>(null);
@@ -188,6 +293,39 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const [clusterTitle, setClusterTitle] = useState('');
   const [clusterErr, setClusterErr] = useState('');
 
+  const normalizedSpans = useMemo(() => normalizeTraceNodes(traceTreeOut), [traceTreeOut]);
+  const totalTraceMs = useMemo(() => {
+    const mx = normalizedSpans.reduce((acc, s) => Math.max(acc, s.startOffsetMs + s.durationMs), 0);
+    return Math.max(mx, 1);
+  }, [normalizedSpans]);
+  const selectedSpan = useMemo(
+    () => normalizedSpans.find((s) => s.id === selectedSpanId) || normalizedSpans[0] || null,
+    [normalizedSpans, selectedSpanId],
+  );
+
+  const loadRecentTraces = useCallback(async () => {
+    try {
+      const res = await apiReq<QueryPayload>('/api/v1/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: 'SELECT trace_id, agent_name, span_count, ROUND(duration_ms, 2) AS duration_ms, error_count FROM traces ORDER BY duration_ms DESC LIMIT 15',
+        }),
+      });
+      if (res.columns && Array.isArray(res.rows)) {
+        const list = res.rows
+          .map((r) => rowToRecentTrace(res.columns, r))
+          .filter((t) => Boolean(t.trace_id));
+        setRecentTraces(list);
+        if (!traceIdInput && list[0]) {
+          setTraceIdInput(list[0].trace_id);
+        }
+      }
+    } catch {
+      // Leave empty cleanly when offline.
+    }
+  }, [traceIdInput]);
+
   const refreshStats = useCallback(async () => {
     setOfflineErr('');
     try {
@@ -204,11 +342,12 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         setDiffTargetBranch(list[0].name);
         setExpB(list[0].name);
       }
+      await loadRecentTraces();
     } catch (err) {
       setStats(null);
       setOfflineErr(err instanceof Error ? err.message : 'TrajectDB unreachable');
     }
-  }, [acInput, diffTargetBranch]);
+  }, [acInput, diffTargetBranch, loadRecentTraces]);
 
   const executeSql = useCallback(async (queryToRun?: string) => {
     const q = (queryToRun ?? sqlText).trim();
@@ -238,7 +377,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   useEffect(() => {
     refreshStats();
     executeSql(SQL_PRESETS[0].sql);
-    // Load initial live stats and spans on mount.
+    // Load live stats, recent traces, and spans on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -317,9 +456,10 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     if (!tid) return;
     if (overrideTid) setTraceIdInput(overrideTid);
     setSection('traces');
-    setTraceSubTab('tree');
+    setInspectorTab('span');
     setTraceErr('');
     setReplayOut(null);
+    setSelectedSpanId('');
     try {
       const enc = encodeURIComponent(tid);
       const [tr, ca] = await Promise.all([
@@ -328,6 +468,11 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
       ]);
       setTraceTreeOut(tr);
       setTraceCacheOut(ca);
+      const nodes = normalizeTraceNodes(tr);
+      if (nodes[0]) {
+        setSelectedSpanId(nodes[0].id);
+        setReplayStep(nodes[0].stepIndex);
+      }
     } catch (err) {
       setTraceTreeOut(null);
       setTraceCacheOut(null);
@@ -335,17 +480,19 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     }
   }
 
-  async function handleCreateReplay() {
+  async function handleCreateReplay(explicitStep?: number) {
     const tid = traceIdInput.trim();
+    const step = explicitStep ?? replayStep;
     if (!tid) return;
+    setReplayStep(step);
     setTraceErr('');
     try {
       const plan = await apiReq<Record<string, unknown>>(
-        `/api/v1/replay/${encodeURIComponent(tid)}/${encodeURIComponent(String(replayStep))}`,
+        `/api/v1/replay/${encodeURIComponent(tid)}/${encodeURIComponent(String(step))}`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       setReplayOut(plan);
-      setTraceSubTab('replay');
+      setInspectorTab('replay');
     } catch (err) {
       setTraceErr(err instanceof Error ? err.message : 'Replay plan creation failed');
     }
@@ -415,6 +562,23 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const isOnline = Boolean(stats);
   const startCliCmd = 'python -m veripr.cli trajectdb start';
 
+  const cacheReusePct = (() => {
+    if (!traceCacheOut) return 0;
+    const raw = Number(traceCacheOut.reuse_pct ?? traceCacheOut.hit_rate ?? 0);
+    return Number.isFinite(raw) ? Math.max(0, Math.min(100, raw <= 1 ? raw * 100 : raw)) : 0;
+  })();
+
+  const searchHits: Array<Record<string, unknown>> = useMemo(() => {
+    if (!clusterOut) return [];
+    if (Array.isArray(clusterOut)) return clusterOut.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+    if (typeof clusterOut === 'object') {
+      const obj = clusterOut as Record<string, unknown>;
+      const arr = obj.results || obj.hits || obj.clusters;
+      if (Array.isArray(arr)) return arr.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+    }
+    return [];
+  }, [clusterOut]);
+
   return (
     <div className="vp-shell vp-obs-theme ocr-theme-inverted">
       <Navbar variant="magenta" standaloneObservatory={standalonePort4318} />
@@ -422,12 +586,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         {/* LEFT PANEL */}
         <aside className="vp-sidebar" aria-label="TrajectDB Navigation">
           {!isOnline && !standalonePort4318 ? (
-            <button
-              type="button"
-              className="vp-sidebar-cta"
-              disabled={busyAction === 'start'}
-              onClick={handleStartTrajectDB}
-            >
+            <button type="button" className="vp-sidebar-cta" disabled={busyAction === 'start'} onClick={handleStartTrajectDB}>
               {busyAction === 'start' ? 'Starting…' : 'Start TrajectDB'}
             </button>
           ) : (
@@ -445,50 +604,28 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           )}
 
           <nav className="vp-sidebar-nav">
-            <button
-              type="button"
-              className={`vp-nav-item ${section === 'console' ? 'is-active' : ''}`}
-              onClick={() => setSection('console')}
-            >
+            <button type="button" className={`vp-nav-item ${section === 'console' ? 'is-active' : ''}`} onClick={() => setSection('console')}>
               <span>SQL Console</span>
             </button>
-            <button
-              type="button"
-              className={`vp-nav-item ${section === 'traces' ? 'is-active' : ''}`}
-              onClick={() => setSection('traces')}
-            >
+            <button type="button" className={`vp-nav-item ${section === 'traces' ? 'is-active' : ''}`} onClick={() => setSection('traces')}>
               <span>Trace Inspector</span>
+              {recentTraces.length > 0 && <span className="vp-nav-count">{recentTraces.length}</span>}
             </button>
-            <button
-              type="button"
-              className={`vp-nav-item ${section === 'branches' ? 'is-active' : ''}`}
-              onClick={() => setSection('branches')}
-            >
+            <button type="button" className={`vp-nav-item ${section === 'branches' ? 'is-active' : ''}`} onClick={() => setSection('branches')}>
               <span>Branches &amp; Diffs</span>
               <span className="vp-nav-count">{branches.length}</span>
             </button>
-            <button
-              type="button"
-              className={`vp-nav-item ${section === 'clusters' ? 'is-active' : ''}`}
-              onClick={() => setSection('clusters')}
-            >
+            <button type="button" className={`vp-nav-item ${section === 'clusters' ? 'is-active' : ''}`} onClick={() => setSection('clusters')}>
               <span>Search &amp; Clusters</span>
             </button>
-            <button
-              type="button"
-              className={`vp-nav-item ${section === 'connect' ? 'is-active' : ''}`}
-              onClick={() => setSection('connect')}
-            >
+            <button type="button" className={`vp-nav-item ${section === 'connect' ? 'is-active' : ''}`} onClick={() => setSection('connect')}>
               <span>Connect</span>
             </button>
           </nav>
 
           <div className="vp-health-foot">
             <div className="vp-health-row">
-              <span>
-                <span className={`vp-health-dot ${isOnline ? 'ok' : 'warn'}`} />
-                Engine
-              </span>
+              <span><span className={`vp-health-dot ${isOnline ? 'ok' : 'warn'}`} />Engine</span>
               <span>{isOnline ? 'Online' : 'Offline'}</span>
             </div>
             <div className="vp-health-row">
@@ -497,32 +634,18 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
             </div>
             <div className="vp-health-row">
               <span>Merkle Dedup</span>
-              <code style={{ fontSize: 11, color: '#f0f6fc' }}>
-                {stats ? `${Number(stats.merkle_dedup_savings_ratio || 1).toFixed(2)}x` : '—'}
-              </code>
+              <code style={{ fontSize: 11, color: '#f0f6fc' }}>{stats ? `${Number(stats.merkle_dedup_savings_ratio || 1).toFixed(2)}x` : '—'}</code>
             </div>
             <div className="vp-health-row">
               <span>WAL LSN</span>
               <code style={{ fontSize: 11, color: '#f0f6fc' }}>{stats ? stats.last_lsn : '—'}</code>
             </div>
             {!standalonePort4318 && (
-              <button
-                type="button"
-                className="ocr-btn"
-                style={{ width: '100%', height: 30, fontSize: 12, marginTop: 4 }}
-                disabled={busyAction === 'sync'}
-                onClick={handleSyncRuns}
-              >
+              <button type="button" className="ocr-btn" style={{ width: '100%', height: 30, fontSize: 12, marginTop: 4 }} disabled={busyAction === 'sync'} onClick={handleSyncRuns}>
                 {busyAction === 'sync' ? 'Syncing…' : 'Sync SQLite Runs'}
               </button>
             )}
-            <button
-              type="button"
-              className="ocr-btn"
-              style={{ width: '100%', height: 30, fontSize: 12 }}
-              disabled={busyAction === 'compact' || !isOnline}
-              onClick={handleCompact}
-            >
+            <button type="button" className="ocr-btn" style={{ width: '100%', height: 30, fontSize: 12 }} disabled={busyAction === 'compact' || !isOnline} onClick={handleCompact}>
               {busyAction === 'compact' ? 'Compacting…' : 'Compact DB'}
             </button>
           </div>
@@ -541,7 +664,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
               </h1>
               <p className="vp-section-sub">
                 {section === 'console' && 'Query agent spans, costs, eval scores, and prompt-cache history in SQL / ATQL.'}
-                {section === 'traces' && 'Inspect a trace call tree, Merkle prompt-cache reuse, and forkable replay checkpoints.'}
+                {section === 'traces' && 'Langfuse-style master-detail view: pick a span on the left to inspect latency, attributes, cache reuse, and replay.'}
                 {section === 'branches' && 'Compare copy-on-write data branches and statistical experiment metrics.'}
                 {section === 'clusters' && 'Run hybrid BM25 + HNSW search and semantic failure clustering.'}
                 {section === 'connect' && 'Copy-ready endpoints for OTLP, PostgreSQL Wire, ClickHouse HTTP, and MCP.'}
@@ -549,9 +672,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="ocr-btn" onClick={refreshStats}>Refresh</button>
-              <button type="button" className="ocr-btn" disabled={!isOnline || busyAction === 'compact'} onClick={handleCompact}>
-                Compact
-              </button>
+              <button type="button" className="ocr-btn" disabled={!isOnline || busyAction === 'compact'} onClick={handleCompact}>Compact</button>
             </div>
           </div>
 
@@ -577,9 +698,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                       </button>
                     </>
                   )}
-                  <button type="button" className="ocr-btn" style={{ height: 36 }} onClick={() => copyText(startCliCmd, 'CLI command')}>
-                    Copy CLI
-                  </button>
+                  <button type="button" className="ocr-btn" style={{ height: 36 }} onClick={() => copyText(startCliCmd, 'CLI command')}>Copy CLI</button>
                 </div>
               </div>
               <pre className="vp-connect-code" style={{ marginTop: 12 }}>{startCliCmd}</pre>
@@ -605,25 +724,12 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
               <div className="vp-card">
                 <div className="vp-presets" style={{ marginTop: 0, marginBottom: 12 }}>
                   {SQL_PRESETS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      className={`vp-preset-pill ${sqlText.trim() === p.sql.trim() ? 'accent' : ''}`}
-                      onClick={() => executeSql(p.sql)}
-                    >
+                    <button key={p.label} type="button" className={`vp-preset-pill ${sqlText.trim() === p.sql.trim() ? 'accent' : ''}`} onClick={() => executeSql(p.sql)}>
                       {p.label}
                     </button>
                   ))}
                 </div>
-
-                <textarea
-                  rows={3}
-                  className="ocr-textarea"
-                  value={sqlText}
-                  onChange={(e) => setSqlText(e.target.value)}
-                  placeholder="SELECT * FROM spans LIMIT 25"
-                />
-
+                <textarea rows={3} className="ocr-textarea" value={sqlText} onChange={(e) => setSqlText(e.target.value)} placeholder="SELECT * FROM spans LIMIT 25" />
                 <div className="vp-composer-foot" style={{ marginTop: 12, paddingTop: 12 }}>
                   <div style={{ fontSize: 12, color: '#9da7b3', fontFamily: 'ui-monospace, Menlo, monospace' }}>
                     {sqlRes
@@ -639,19 +745,8 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                   <summary>Schema &amp; autocomplete helper</summary>
                   <div style={{ marginTop: 10 }}>
                     <div className="vp-input-row" style={{ marginBottom: 10 }}>
-                      <input
-                        className="vp-input"
-                        style={{ flex: 1, minWidth: 220, height: 34 }}
-                        value={acInput}
-                        onChange={(e) => setAcInput(e.target.value)}
-                        placeholder="Filter tables, columns, attributes, or search terms…"
-                      />
-                      <button
-                        type="button"
-                        className="ocr-btn"
-                        style={{ height: 34 }}
-                        onClick={() => executeSql('SELECT attr_key, value_type, non_null_rows, min_num, max_num FROM attribute_catalog ORDER BY non_null_rows DESC')}
-                      >
+                      <input className="vp-input" style={{ flex: 1, minWidth: 220, height: 34 }} value={acInput} onChange={(e) => setAcInput(e.target.value)} placeholder="Filter tables, columns, attributes, or search terms…" />
+                      <button type="button" className="ocr-btn" style={{ height: 34 }} onClick={() => executeSql('SELECT attr_key, value_type, non_null_rows, min_num, max_num FROM attribute_catalog ORDER BY non_null_rows DESC')}>
                         Attribute Catalog
                       </button>
                       <button type="button" className="ocr-btn" style={{ height: 34 }} onClick={() => executeSql('DESCRIBE observations')}>
@@ -661,29 +756,16 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                     {acData && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                         {(acData.tables || []).slice(0, 5).map((t) => (
-                          <button key={`t-${t}`} type="button" className="ocr-filter-chip" onClick={() => setSqlText((s) => `${s.trim()} ${t}`)}>
-                            table: {t}
-                          </button>
+                          <button key={`t-${t}`} type="button" className="ocr-filter-chip" onClick={() => setSqlText((s) => `${s.trim()} ${t}`)}>table: {t}</button>
                         ))}
                         {(acData.columns || []).slice(0, 6).map((c) => (
-                          <button key={`c-${c.name}`} type="button" className="ocr-filter-chip" onClick={() => setSqlText((s) => `${s.trim()} ${c.name}`)}>
-                            {c.name} ({c.type})
-                          </button>
+                          <button key={`c-${c.name}`} type="button" className="ocr-filter-chip" onClick={() => setSqlText((s) => `${s.trim()} ${c.name}`)}>{c.name} ({c.type})</button>
                         ))}
                         {(acData.attributes || []).slice(0, 4).map((a) => (
-                          <button key={`a-${a.key}`} type="button" className="ocr-filter-chip" onClick={() => setSqlText((s) => `${s.trim()} attributes->${sqlSingleQuote(a.key)}`)}>
-                            attr: {a.key}
-                          </button>
+                          <button key={`a-${a.key}`} type="button" className="ocr-filter-chip" onClick={() => setSqlText((s) => `${s.trim()} attributes->${sqlSingleQuote(a.key)}`)}>attr: {a.key}</button>
                         ))}
                         {(acData.terms || []).slice(0, 4).map((tm) => (
-                          <button
-                            key={`m-${tm.term}`}
-                            type="button"
-                            className="ocr-filter-chip"
-                            onClick={() => executeSql(`SELECT trace_id, name, model FROM spans WHERE SEARCH_TEXT(${sqlSingleQuote(tm.term)}) LIMIT 25`)}
-                          >
-                            term: {tm.term}
-                          </button>
+                          <button key={`m-${tm.term}`} type="button" className="ocr-filter-chip" onClick={() => executeSql(`SELECT trace_id, name, model FROM spans WHERE SEARCH_TEXT(${sqlSingleQuote(tm.term)}) LIMIT 25`)}>term: {tm.term}</button>
                         ))}
                       </div>
                     )}
@@ -692,38 +774,21 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
               </div>
 
               {sqlErr && <div className="vp-alert err">{sqlErr}</div>}
-
-              {sqlRes?.text && (
-                <div className="vp-card">
-                  <pre className="vp-connect-code">{sqlRes.text}</pre>
-                </div>
-              )}
+              {sqlRes?.text && <div className="vp-card"><pre className="vp-connect-code">{sqlRes.text}</pre></div>}
 
               {sqlRes && !sqlRes.text && sqlRes.columns && (
                 <div className="ocr-table-scroll">
                   <table className="ocr-table">
-                    <thead>
-                      <tr>{sqlRes.columns.map((c) => <th key={c}>{c}</th>)}</tr>
-                    </thead>
+                    <thead><tr>{sqlRes.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
                     <tbody>
                       {sqlRes.rows.length === 0 ? (
-                        <tr>
-                          <td colSpan={sqlRes.columns.length || 1} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>
-                            No rows matched.
-                          </td>
-                        </tr>
+                        <tr><td colSpan={sqlRes.columns.length || 1} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>No rows matched.</td></tr>
                       ) : sqlRes.rows.map((row, idx) => (
                         <tr key={idx}>
                           {sqlRes.columns.map((col, colIdx) => {
                             const raw = Array.isArray(row) ? row[colIdx] : (row as Record<string, unknown>)[col];
-                            const val = raw === null || raw === undefined
-                              ? ''
-                              : (typeof raw === 'number' && !Number.isInteger(raw)
-                                ? raw.toFixed(4)
-                                : (typeof raw === 'object' ? JSON.stringify(raw) : String(raw)));
-                            if (!val) {
-                              return <td key={`${col}-${colIdx}`} style={{ color: '#484f58' }}>—</td>;
-                            }
+                            const val = raw === null || raw === undefined ? '' : (typeof raw === 'number' && !Number.isInteger(raw) ? raw.toFixed(4) : (typeof raw === 'object' ? JSON.stringify(raw) : String(raw)));
+                            if (!val) return <td key={`${col}-${colIdx}`} style={{ color: '#484f58' }}>—</td>;
                             if (col === 'trace_id' && val.length >= 16) {
                               return (
                                 <td key={`${col}-${colIdx}`}>
@@ -734,8 +799,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                               );
                             }
                             if (col === 'status') {
-                              const badgeCls = val === 'OK' ? 'verified' : val === 'ERROR' ? 'quarantined' : '';
-                              return <td key={`${col}-${colIdx}`}><span className={`ocr-badge ${badgeCls}`}>{val}</span></td>;
+                              return <td key={`${col}-${colIdx}`}><span className={`ocr-badge ${val === 'OK' ? 'verified' : val === 'ERROR' ? 'quarantined' : ''}`}>{val}</span></td>;
                             }
                             return <td key={`${col}-${colIdx}`}><span className="ocr-mono">{val}</span></td>;
                           })}
@@ -748,66 +812,208 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
             </>
           )}
 
-          {/* VIEW 2: TRACE INSPECTOR */}
+          {/* VIEW 2: LANGFUSE-STYLE MASTER-DETAIL TRACE INSPECTOR */}
           {section === 'traces' && (
             <>
-              <div className="vp-card">
+              <div className="vp-card" style={{ padding: '12px 14px' }}>
                 <div className="vp-input-row">
+                  {recentTraces.length > 0 && (
+                    <select
+                      className="vp-filter-select"
+                      style={{ height: 38, maxWidth: 260 }}
+                      value={recentTraces.some((t) => t.trace_id === traceIdInput) ? traceIdInput : ''}
+                      onChange={(e) => {
+                        if (e.target.value) inspectTrace(e.target.value);
+                      }}
+                    >
+                      <option value="">Recent traces ({recentTraces.length})…</option>
+                      {recentTraces.map((t) => (
+                        <option key={t.trace_id} value={t.trace_id}>
+                          {t.agent_name} · {t.trace_id.slice(0, 10)} ({t.span_count} spans, {t.duration_ms.toFixed(0)}ms)
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <input
                     className="vp-input"
-                    style={{ flex: '1 1 280px', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12.5 }}
+                    style={{ flex: '1 1 220px', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12.5 }}
                     value={traceIdInput}
                     onChange={(e) => setTraceIdInput(e.target.value)}
-                    placeholder="Paste trace_id (or click any trace_id in SQL Console)"
+                    placeholder="Trace ID (or pick from dropdown)"
                   />
                   <button type="button" className="vp-btn-emerald" style={{ height: 38 }} onClick={() => inspectTrace()}>
-                    Inspect Trace
-                  </button>
-                  <input
-                    type="number"
-                    min={0}
-                    className="vp-input"
-                    style={{ width: 84, height: 38 }}
-                    value={replayStep}
-                    onChange={(e) => setReplayStep(Math.max(0, Number(e.target.value || 0)))}
-                    aria-label="Replay step index"
-                  />
-                  <button type="button" className="ocr-btn" style={{ height: 38 }} onClick={handleCreateReplay}>
-                    Create Replay Plan
+                    Inspect
                   </button>
                 </div>
               </div>
 
               {traceErr && <div className="vp-alert err">{traceErr}</div>}
 
-              <div className="ocr-tabs" style={{ marginTop: 0 }}>
-                <button type="button" className="ocr-tab" aria-current={traceSubTab === 'tree' ? 'page' : undefined} onClick={() => setTraceSubTab('tree')}>
-                  Execution Tree
-                </button>
-                <button type="button" className="ocr-tab" aria-current={traceSubTab === 'cache' ? 'page' : undefined} onClick={() => setTraceSubTab('cache')}>
-                  Prompt Cache
-                </button>
-                <button type="button" className="ocr-tab" aria-current={traceSubTab === 'replay' ? 'page' : undefined} onClick={() => setTraceSubTab('replay')}>
-                  Replay Plan
-                </button>
-              </div>
+              <div className="vp-trace-split">
+                {/* LEFT: TREE / WATERFALL */}
+                <div className="vp-trace-tree-pane">
+                  <div className="vp-pane-head">
+                    <span className="vp-pane-title">Execution ({normalizedSpans.length} spans)</span>
+                    <div className="vp-seg-tabs" style={{ padding: 2 }}>
+                      <button type="button" className={`vp-seg-tab ${traceViewMode === 'waterfall' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setTraceViewMode('waterfall')}>
+                        Waterfall
+                      </button>
+                      <button type="button" className={`vp-seg-tab ${traceViewMode === 'tree' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setTraceViewMode('tree')}>
+                        Tree
+                      </button>
+                    </div>
+                  </div>
+                  <div className="vp-trace-list">
+                    {normalizedSpans.length === 0 ? (
+                      <div style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: '#8b949e' }}>
+                        Pick a trace above and click <strong>Inspect</strong> to load the span waterfall.
+                      </div>
+                    ) : normalizedSpans.map((sp) => {
+                      const kc = kindClass(sp.kind, sp.status);
+                      const leftPct = Math.min(96, (sp.startOffsetMs / totalTraceMs) * 100);
+                      const widthPct = Math.max(2, Math.min(100 - leftPct, (sp.durationMs / totalTraceMs) * 100));
+                      const isSel = selectedSpan?.id === sp.id;
+                      return (
+                        <button
+                          key={sp.id}
+                          type="button"
+                          className={`vp-span-row ${isSel ? 'is-selected' : ''}`}
+                          style={{ paddingLeft: 9 + (traceViewMode === 'tree' ? Math.min(sp.depth, 5) * 16 : 0) }}
+                          onClick={() => {
+                            setSelectedSpanId(sp.id);
+                            setReplayStep(sp.stepIndex);
+                            setInspectorTab('span');
+                          }}
+                        >
+                          <div className="vp-span-top">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                              <span className={`vp-kind-pill ${kc}`}>{sp.kind}</span>
+                              <span className="vp-span-name">{sp.name}</span>
+                            </div>
+                            <span className="vp-span-meta">{sp.durationMs.toFixed(1)}ms</span>
+                          </div>
+                          {traceViewMode === 'waterfall' && (
+                            <div className="vp-waterfall-track">
+                              <div className={`vp-waterfall-bar ${kc}`} style={{ left: `${leftPct}%`, width: `${widthPct}%` }} />
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-              <div className="vp-card">
-                {traceSubTab === 'tree' && (
-                  traceTreeOut
-                    ? <pre className="vp-connect-code" style={{ maxHeight: 520, overflow: 'auto' }}>{JSON.stringify(traceTreeOut, null, 2)}</pre>
-                    : <p className="vp-field-hint" style={{ margin: 0 }}>Select a trace from SQL Console or paste a trace ID above and click <strong>Inspect Trace</strong>.</p>
-                )}
-                {traceSubTab === 'cache' && (
-                  traceCacheOut
-                    ? <pre className="vp-connect-code" style={{ maxHeight: 520, overflow: 'auto' }}>{JSON.stringify(traceCacheOut, null, 2)}</pre>
-                    : <p className="vp-field-hint" style={{ margin: 0 }}>Inspect a trace first to view its Merkle-DAG prompt-cache reuse report.</p>
-                )}
-                {traceSubTab === 'replay' && (
-                  replayOut
-                    ? <pre className="vp-connect-code" style={{ maxHeight: 520, overflow: 'auto' }}>{JSON.stringify(replayOut, null, 2)}</pre>
-                    : <p className="vp-field-hint" style={{ margin: 0 }}>Enter a step number and click <strong>Create Replay Plan</strong> to inspect a forkable checkpoint.</p>
-                )}
+                {/* RIGHT: SPAN INSPECTOR */}
+                <div className="vp-inspector-pane">
+                  <div className="vp-pane-head">
+                    <div className="vp-seg-tabs" style={{ padding: 2 }}>
+                      <button type="button" className={`vp-seg-tab ${inspectorTab === 'span' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setInspectorTab('span')}>
+                        Span Details
+                      </button>
+                      <button type="button" className={`vp-seg-tab ${inspectorTab === 'cache' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setInspectorTab('cache')}>
+                        Prompt Cache
+                      </button>
+                      <button type="button" className={`vp-seg-tab ${inspectorTab === 'replay' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setInspectorTab('replay')}>
+                        Replay Plan
+                      </button>
+                      <button type="button" className={`vp-seg-tab ${inspectorTab === 'raw' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setInspectorTab('raw')}>
+                        Raw JSON
+                      </button>
+                    </div>
+                  </div>
+                  <div className="vp-inspector-body">
+                    {inspectorTab === 'span' && (
+                      selectedSpan ? (
+                        <>
+                          <div>
+                            <div style={{ fontSize: 16, fontWeight: 700, color: '#f0f6fc' }}>{selectedSpan.name}</div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                              <span className={`vp-kind-pill ${kindClass(selectedSpan.kind, selectedSpan.status)}`}>{selectedSpan.kind}</span>
+                              <span className={`ocr-badge ${selectedSpan.status === 'OK' ? 'verified' : 'quarantined'}`}>{selectedSpan.status}</span>
+                              <span className="ocr-mono">{selectedSpan.durationMs.toFixed(2)} ms</span>
+                              <span className="ocr-mono">step #{selectedSpan.stepIndex}</span>
+                              {selectedSpan.model && <span className="ocr-mono">{selectedSpan.model}</span>}
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <button type="button" className="vp-btn-emerald" style={{ height: 32, padding: '0 12px', fontSize: 12.5 }} onClick={() => handleCreateReplay(selectedSpan.stepIndex)}>
+                              Replay from Step {selectedSpan.stepIndex}
+                            </button>
+                            <button type="button" className="ocr-btn" style={{ height: 32, fontSize: 12 }} onClick={() => copyText(JSON.stringify(selectedSpan.raw, null, 2), 'Span JSON')}>
+                              Copy JSON
+                            </button>
+                          </div>
+
+                          <div>
+                            <div className="vp-field-label">Attributes</div>
+                            {Object.keys(selectedSpan.attributes).length === 0 ? (
+                              <div className="vp-field-hint" style={{ marginTop: 0 }}>No attributes recorded on this span.</div>
+                            ) : (
+                              <table className="vp-kv-table">
+                                <tbody>
+                                  {Object.entries(selectedSpan.attributes).map(([k, v]) => (
+                                    <tr key={k}>
+                                      <td className="vp-kv-key">{k}</td>
+                                      <td className="vp-kv-val">{typeof v === 'object' ? JSON.stringify(v, null, 2) : String(v)}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="vp-field-hint" style={{ marginTop: 0 }}>Select a span from the left panel to inspect its details.</div>
+                      )
+                    )}
+
+                    {inspectorTab === 'cache' && (
+                      traceCacheOut ? (
+                        <>
+                          <div>
+                            <div className="vp-field-label">Merkle-DAG Prompt-Cache Reuse ({cacheReusePct.toFixed(1)}%)</div>
+                            <div className="vp-cache-bar"><div className="vp-cache-fill" style={{ width: `${cacheReusePct}%` }} /></div>
+                          </div>
+                          <table className="vp-kv-table">
+                            <tbody>
+                              {Object.entries(traceCacheOut).map(([k, v]) => (
+                                <tr key={k}>
+                                  <td className="vp-kv-key">{k}</td>
+                                  <td className="vp-kv-val">{typeof v === 'object' ? JSON.stringify(v, null, 2) : String(v)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </>
+                      ) : (
+                        <div className="vp-field-hint" style={{ marginTop: 0 }}>Inspect a trace first to view its prompt-cache analysis.</div>
+                      )
+                    )}
+
+                    {inspectorTab === 'replay' && (
+                      <>
+                        <div className="vp-input-row">
+                          <input type="number" min={0} className="vp-input" style={{ width: 96, height: 34 }} value={replayStep} onChange={(e) => setReplayStep(Math.max(0, Number(e.target.value || 0)))} />
+                          <button type="button" className="vp-btn-emerald" style={{ height: 34 }} onClick={() => handleCreateReplay()}>
+                            Create Replay Plan
+                          </button>
+                        </div>
+                        {replayOut ? (
+                          <pre className="vp-connect-code">{JSON.stringify(replayOut, null, 2)}</pre>
+                        ) : (
+                          <div className="vp-field-hint" style={{ marginTop: 0 }}>Click <strong>Replay from Step N</strong> on any span to build a forkable replay plan.</div>
+                        )}
+                      </>
+                    )}
+
+                    {inspectorTab === 'raw' && (
+                      <pre className="vp-connect-code">
+                        {JSON.stringify(traceTreeOut || selectedSpan?.raw || {}, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                </div>
               </div>
             </>
           )}
@@ -816,24 +1022,14 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           {section === 'branches' && (
             <>
               {branchErr && <div className="vp-alert err">{branchErr}</div>}
-
               <div className="ocr-table-scroll" style={{ marginBottom: 16 }}>
                 <table className="ocr-table">
-                  <thead>
-                    <tr><th>Branch</th><th>Parent</th><th>Fork Seq</th><th>Merkle Pin</th><th>Description</th></tr>
-                  </thead>
+                  <thead><tr><th>Branch</th><th>Parent</th><th>Fork Seq</th><th>Merkle Pin</th><th>Description</th></tr></thead>
                   <tbody>
                     {branches.length === 0 ? (
                       <tr><td colSpan={5} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>No branches created yet. Run a counterfactual branch from VeriPR Studio to see it here.</td></tr>
                     ) : branches.map((b) => (
-                      <tr
-                        key={b.branch_id}
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => {
-                          setDiffTargetBranch(b.name);
-                          setExpB(b.name);
-                        }}
-                      >
+                      <tr key={b.branch_id} style={{ cursor: 'pointer' }} onClick={() => { setDiffTargetBranch(b.name); setExpB(b.name); }}>
                         <td><span className="ocr-badge verified">{b.name}</span></td>
                         <td><span className="ocr-mono">{b.parent_branch}</span></td>
                         <td>{b.fork_seq ?? '-'}</td>
@@ -870,33 +1066,48 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
             </>
           )}
 
-          {/* VIEW 4: SEARCH & CLUSTERS */}
+          {/* VIEW 4: SEARCH & CLUSTERS (Card View + Raw Toggle) */}
           {section === 'clusters' && (
             <>
               <div className="vp-card">
                 <div className="vp-input-row">
-                  <input
-                    className="vp-input"
-                    style={{ flex: '1 1 280px' }}
-                    value={hybridInput}
-                    onChange={(e) => setHybridInput(e.target.value)}
-                    placeholder="Search spans by keyword or semantic meaning (e.g. SQL injection, timeout)"
-                  />
-                  <button type="button" className="vp-btn-emerald" style={{ height: 38 }} onClick={handleHybridSearch}>
-                    Hybrid Search
-                  </button>
-                  <button type="button" className="ocr-btn" style={{ height: 38 }} onClick={handleClusterFailures}>
-                    Cluster Failures (k=3)
-                  </button>
+                  <input className="vp-input" style={{ flex: '1 1 280px' }} value={hybridInput} onChange={(e) => setHybridInput(e.target.value)} placeholder="Search spans by keyword or semantic meaning (e.g. SQL injection, timeout)" />
+                  <button type="button" className="vp-btn-emerald" style={{ height: 38 }} onClick={handleHybridSearch}>Hybrid Search</button>
+                  <button type="button" className="ocr-btn" style={{ height: 38 }} onClick={handleClusterFailures}>Cluster Failures (k=3)</button>
                 </div>
               </div>
               {clusterErr && <div className="vp-alert err">{clusterErr}</div>}
               {clusterOut !== null && (
-                <div className="vp-card">
-                  <div className="vp-field-label">{clusterTitle}</div>
-                  <pre className="vp-connect-code" style={{ maxHeight: 460, overflow: 'auto' }}>
-                    {JSON.stringify(clusterOut, null, 2)}
-                  </pre>
+                <div>
+                  <div className="vp-field-label" style={{ marginBottom: 10 }}>{clusterTitle}</div>
+                  {searchHits.length > 0 && searchHits.map((hit, idx) => {
+                    const tid = typeof hit.trace_id === 'string' ? hit.trace_id : '';
+                    const title = String(hit.name ?? hit.label ?? hit.cluster_id ?? `Result #${idx + 1}`);
+                    const score = hit.score ?? hit.rrf_score;
+                    const snippet = String(hit.summary ?? hit.snippet ?? hit.description ?? '');
+                    return (
+                      <div key={idx} className="vp-search-hit-card">
+                        <div className="vp-search-hit-head">
+                          <strong style={{ color: '#f0f6fc', fontSize: 14 }}>{title}</strong>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            {score !== undefined && <span className="ocr-badge verified">score {Number(score).toFixed(3)}</span>}
+                            {tid && (
+                              <button type="button" className="ocr-btn" style={{ height: 26, fontSize: 11.5, color: '#f472b6' }} onClick={() => inspectTrace(tid)}>
+                                Inspect Trace →
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {snippet && <div style={{ fontSize: 12.5, color: '#9da7b3' }}>{snippet}</div>}
+                      </div>
+                    );
+                  })}
+                  <details className="vp-proof-accordion">
+                    <summary><span>Raw JSON response</span></summary>
+                    <div className="vp-proof-body">
+                      <pre className="vp-connect-code" style={{ maxHeight: 420, overflow: 'auto' }}>{JSON.stringify(clusterOut, null, 2)}</pre>
+                    </div>
+                  </details>
                 </div>
               )}
             </>
@@ -909,9 +1120,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                 <div key={card.id} className="vp-connect-card">
                   <div className="vp-connect-head">
                     <strong style={{ color: '#f0f6fc', fontSize: 14.5 }}>{card.title}</strong>
-                    <button type="button" className="ocr-btn" style={{ height: 28, fontSize: 12 }} onClick={() => copyText(card.cmd, card.title)}>
-                      Copy
-                    </button>
+                    <button type="button" className="ocr-btn" style={{ height: 28, fontSize: 12 }} onClick={() => copyText(card.cmd, card.title)}>Copy</button>
                   </div>
                   <div style={{ fontSize: 12.5, color: '#9da7b3' }}>{card.desc}</div>
                   <pre className="vp-connect-code">{card.cmd}</pre>
