@@ -51,15 +51,13 @@ def _hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+from .paths import candidate_db_paths
+
+
 def _default_db_path() -> Path:
-    custom = (os.getenv("VERIPR_DB_PATH") or "").strip()
-    if custom:
-        path = Path(custom).expanduser()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return path
-    base = Path.home() / ".veripr"
-    base.mkdir(parents=True, exist_ok=True)
-    return base / "veripr.db"
+    path = candidate_db_paths()[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _generate_pairing_code(length: int = 6) -> str:
@@ -175,9 +173,21 @@ class ControlPlaneStore:
     """SQLite WAL storage for device pairing, jobs, minimal synced runs, push tokens, and notifications."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        self.db_path = Path(db_path) if db_path else _default_db_path()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        explicit = db_path is not None or bool((os.getenv("VERIPR_DB_PATH") or "").strip())
+        candidates = [Path(db_path)] if db_path is not None else candidate_db_paths()
+        last_err: Exception | None = None
+        for candidate in candidates:
+            try:
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                self.db_path = candidate
+                self._init_schema()
+                return
+            except (PermissionError, OSError, sqlite3.OperationalError) as exc:
+                last_err = exc
+                if explicit:
+                    raise
+        assert last_err is not None
+        raise last_err
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)

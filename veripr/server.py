@@ -47,6 +47,7 @@ from .device_bridge import LocalDeviceBridge
 from .diff_parser import load_git_diff, parse_unified_diff
 from .evaluation import evaluate_finding
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment, resolve_target_input
+from .paths import resolve_veripr_home
 from .memory import VeriPRMemoryStore
 from .models import Finding, ReviewRun
 from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_same_origin_request
@@ -173,11 +174,11 @@ def _enforce_local_path_policy(resolved_dir: Path, is_remote: bool) -> None:
     """Prevent arbitrary host filesystem scans when deployed on a public cloud host."""
     if is_remote or not _is_cloud_restricted():
         return
-    veripr_home = Path.home() / ".veripr"
-    allowed_roots = [
-        os.path.realpath(str(veripr_home / "clones")),
-        os.path.realpath(str(veripr_home / "demo_counterfactual_repo")),
-    ]
+    roots = {Path.home() / ".veripr", resolve_veripr_home()}
+    allowed_roots: list[str] = []
+    for base in roots:
+        allowed_roots.append(os.path.realpath(str(base / "clones")))
+        allowed_roots.append(os.path.realpath(str(base / "demo_counterfactual_repo")))
     target_real = os.path.realpath(str(resolved_dir))
     for root in allowed_roots:
         try:

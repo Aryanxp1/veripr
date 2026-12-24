@@ -6,31 +6,16 @@ import json
 import os
 import sqlite3
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
 from .models import ReviewRun
+from .paths import candidate_db_paths
 
 
 def _candidate_default_db_paths() -> list[Path]:
-    custom = (os.getenv("VERIPR_DB_PATH") or "").strip()
-    if custom:
-        return [Path(custom).expanduser()]
-    candidates = [
-        Path.home() / ".veripr" / "veripr.db",
-        Path.cwd() / ".veripr" / "veripr.db",
-        Path(tempfile.gettempdir()) / "veripr" / "veripr.db",
-    ]
-    deduped: list[Path] = []
-    seen: set[str] = set()
-    for path in candidates:
-        key = str(path.resolve()) if path.is_absolute() else str(path)
-        if key not in seen:
-            seen.add(key)
-            deduped.append(path)
-    return deduped
+    return candidate_db_paths()
 
 
 def _default_db_path() -> Path:

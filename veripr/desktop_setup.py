@@ -15,6 +15,7 @@ from .control_plane_models import (
     DesktopSetupRequest,
     DeviceCapabilities,
 )
+from .paths import resolve_veripr_home
 from .sandbox import docker_daemon_available
 from .secret_store import EncryptedSecretStore
 from .trajectory import VeriPRTrajectLayer
@@ -49,9 +50,7 @@ def _default_config_path() -> Path:
         path = Path(custom).expanduser()
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
-    base = Path.home() / ".veripr"
-    base.mkdir(parents=True, exist_ok=True)
-    return base / "desktop_config.json"
+    return resolve_veripr_home() / "desktop_config.json"
 
 
 def load_desktop_config(config_path: str | Path | None = None) -> dict[str, Any]:
