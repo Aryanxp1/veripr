@@ -252,11 +252,21 @@ def classify_rate_limit_bucket(method: str, path: str) -> str | None:
 
 
 class InMemoryRateLimiter:
-    """Thread-safe sliding-window per-(bucket, principal/IP) rate limiter."""
+    """Thread-safe bounded sliding-window per-(bucket, principal/IP) rate limiter."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_keys: int = 4096) -> None:
         self._lock = threading.Lock()
         self._hits: dict[tuple[str, str], deque[float]] = {}
+        self._max_keys = max(64, int(max_keys))
+        self._ops = 0
+
+    def _prune_locked(self, cutoff: float) -> None:
+        stale = [k for k, dq in self._hits.items() if not dq or dq[-1] <= cutoff]
+        for k in stale:
+            self._hits.pop(k, None)
+        while len(self._hits) >= self._max_keys:
+            oldest_key = min(self._hits, key=lambda k: self._hits[k][-1] if self._hits[k] else 0.0)
+            self._hits.pop(oldest_key, None)
 
     def check(self, key: str, bucket: str, limit: int, window_s: float = 60.0) -> tuple[bool, int, int]:
         if os.getenv("VERIPR_DISABLE_RATE_LIMIT") == "1":
@@ -265,6 +275,9 @@ class InMemoryRateLimiter:
         cutoff = now - window_s
         slot = (bucket, key)
         with self._lock:
+            self._ops += 1
+            if self._ops % 256 == 0 or (slot not in self._hits and len(self._hits) >= self._max_keys):
+                self._prune_locked(cutoff)
             dq = self._hits.get(slot)
             if dq is None:
                 dq = deque()
@@ -281,3 +294,4 @@ class InMemoryRateLimiter:
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
+            self._ops = 0
