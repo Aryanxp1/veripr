@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from .anchor import validate_patch_targets
@@ -119,37 +120,65 @@ def _stage_secret_free_copy(src_dir: Path, dst_dir: Path) -> None:
             shutil.copy2(src_file, out_file)
 
 
-def _build_docker_run_cmd(staged_dir: Path, image: str, inner_cmd: list[str]) -> list[str]:
+def _build_docker_run_cmd(
+    staged_dir: Path,
+    image: str,
+    inner_cmd: list[str],
+    *,
+    container_name: str | None = None,
+) -> list[str]:
     """Construct a hardened, secret-free, network-isolated (`--network=none`) docker run invocation."""
     mount_src = str(staged_dir.resolve())
-    return [
-        "docker",
-        "run",
-        "--rm",
-        "--network=none",
-        "--read-only",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges:true",
-        "--pids-limit=128",
-        "--memory=512m",
-        "--cpus=1",
-        "--tmpfs",
-        "/tmp:rw,nosuid,size=64m",
-        "-e",
-        "HOME=/tmp",
-        "-e",
-        "PYTHONDONTWRITEBYTECODE=1",
-        "-e",
-        "PYTHONNOUSERSITE=1",
-        "-e",
-        "PIP_NO_INDEX=1",
-        "-w",
-        "/workspace",
-        "-v",
-        f"{mount_src}:/workspace:ro",
-        image,
-        *inner_cmd,
-    ]
+    cmd = ["docker", "run", "--rm"]
+    if container_name:
+        cmd.extend(["--name", container_name])
+    cmd.extend(
+        [
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            "--pids-limit=128",
+            "--memory=512m",
+            "--cpus=1",
+            "--tmpfs",
+            "/tmp:rw,nosuid,size=64m",
+            "-e",
+            "HOME=/tmp",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "-e",
+            "PYTHONNOUSERSITE=1",
+            "-e",
+            "PIP_NO_INDEX=1",
+            "-w",
+            "/workspace",
+            "-v",
+            f"{mount_src}:/workspace:ro",
+            image,
+            *inner_cmd,
+        ]
+    )
+    return cmd
+
+
+def _force_remove_container(container_name: str, clean_env: dict[str, str]) -> None:
+    """Stop and remove a timed-out sandbox container so runaway checks never leak in Docker."""
+    if not container_name:
+        return
+    try:
+        subprocess.run(
+            ["docker", "rm", "-f", container_name],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+    except Exception:
+        pass
 
 
 def verify_patch_in_sandbox(
@@ -225,6 +254,8 @@ def verify_patch_in_sandbox(
     wt_dir = wt_parent / "worktree"
     staged_dir = wt_parent / "staged"
     added_worktree = False
+    active_container = ""
+    clean_env = _sanitized_docker_client_env()
     try:
         add_proc = subprocess.run(
             ["git", "worktree", "add", "--detach", str(wt_dir), "HEAD"],
@@ -436,14 +467,14 @@ def verify_patch_in_sandbox(
                 duration_ms=round((time.perf_counter() - started) * 1000, 2),
             )
 
-        clean_env = _sanitized_docker_client_env()
         outputs: list[str] = []
         ran_labels: list[str] = []
         checks_run: list[str] = ["git apply (worktree)", "docker (--network=none, secret-free)"]
         ran_tests = False
 
         for kind, label, inner_cmd in container_checks:
-            docker_cmd = _build_docker_run_cmd(staged_dir, image, inner_cmd)
+            active_container = f"veripr-sb-{uuid.uuid4().hex[:12]}"
+            docker_cmd = _build_docker_run_cmd(staged_dir, image, inner_cmd, container_name=active_container)
             ran_labels.append(label)
             proc = subprocess.run(
                 docker_cmd,
@@ -455,6 +486,7 @@ def verify_patch_in_sandbox(
                 timeout=timeout_seconds,
                 check=False,
             )
+            active_container = ""
             combined = "\n".join(p for p in (proc.stdout.strip(), proc.stderr.strip()) if p).strip()
             outputs.append(f"$ {label}\n{combined or '(exit 0)'}")
             # Exit code 125/126/127 from `docker run` indicates container runtime/image error, not test failure.
@@ -517,6 +549,8 @@ def verify_patch_in_sandbox(
             duration_ms=round((time.perf_counter() - started) * 1000, 2),
         )
     except subprocess.TimeoutExpired as exc:
+        if active_container:
+            _force_remove_container(active_container, clean_env)
         return SandboxVerificationResult(
             ran=True,
             ok=False,
