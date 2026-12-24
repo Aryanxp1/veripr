@@ -251,9 +251,9 @@ function trunc(s: string, n: number) {
 
 function humanCheckLabel(ev: FindingItem['eval_verdict']): { text: string; tone: 'verified' | 'warn' | 'quarantined' } {
   const raw = ev.check_label || (ev.turing_used ? 'turing' : ev.engine === 'turing' ? 'turing' : 'local fallback');
-  if (raw === 'turing') return { text: 'Turing Verified', tone: 'verified' };
-  if (raw === 'unverified') return { text: 'Unverified', tone: 'quarantined' };
-  return { text: 'Local Check', tone: 'warn' };
+  if (raw === 'turing') return { text: 'check: turing', tone: 'verified' };
+  if (raw === 'unverified') return { text: 'check: unverified', tone: 'quarantined' };
+  return { text: 'check: local fallback', tone: 'warn' };
 }
 
 function isPatchEligible(f: FindingItem): boolean {
@@ -353,8 +353,12 @@ export default function StudioPage() {
   const [inboxFilter, setInboxFilter] = useState<'all' | 'needs_review' | 'clean'>('all');
   const [showFullComposer, setShowFullComposer] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string>('__all__');
+  const [selectedFindingId, setSelectedFindingId] = useState<string>('');
+  const [workbenchMode, setWorkbenchMode] = useState<'triage' | 'files'>('triage');
+  const [showQuarantinedQueue, setShowQuarantinedQueue] = useState(false);
+  const [showWalkthrough, setShowWalkthrough] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
-  const [showInlineDiff, setShowInlineDiff] = useState(true);
+  const [showInlineDiff, setShowInlineDiff] = useState(false);
   const [selectedObsId, setSelectedObsId] = useState('');
   const [compareData, setCompareData] = useState<CompareResponse | null>(null);
 
@@ -768,6 +772,38 @@ export default function StudioPage() {
     return Array.from(byPath.values());
   }, [run]);
 
+  const triageVerifiedFindings = useMemo(() => {
+    if (!run) return [];
+    return run.findings.filter((f) => f.status === 'verified');
+  }, [run]);
+
+  const triageQuarantinedFindings = useMemo(() => {
+    if (!run) return [];
+    return run.findings.filter((f) => f.status !== 'verified');
+  }, [run]);
+
+  const triageOrderedQueue = useMemo(() => {
+    if (showQuarantinedQueue || triageVerifiedFindings.length === 0) {
+      return [...triageVerifiedFindings, ...triageQuarantinedFindings];
+    }
+    return triageVerifiedFindings;
+  }, [triageVerifiedFindings, triageQuarantinedFindings, showQuarantinedQueue]);
+
+  const activeTriageFinding = useMemo(() => {
+    if (!run || run.findings.length === 0) return null;
+    if (selectedFindingId) {
+      const exact = run.findings.find((f) => f.id === selectedFindingId);
+      if (exact) return exact;
+    }
+    return triageVerifiedFindings[0] || triageQuarantinedFindings[0] || null;
+  }, [run, selectedFindingId, triageVerifiedFindings, triageQuarantinedFindings]);
+
+  useEffect(() => {
+    setSelectedFindingId('');
+    setShowQuarantinedQueue(false);
+    setShowInlineDiff(false);
+  }, [runId]);
+
   useEffect(() => {
     if (!repoId || !runId || sessionTab !== 'findings') return;
     function onKeyDown(e: KeyboardEvent) {
@@ -778,18 +814,29 @@ export default function StudioPage() {
       if (key === 'f') {
         e.preventDefault();
         setFocusMode((v) => !v);
-      } else if ((key === 'j' || key === 'k') && fileTreeEntries.length > 0) {
-        const order = ['__all__', ...fileTreeEntries.map((x) => x.path)];
-        const idx = order.indexOf(selectedFile);
-        const nextIdx = key === 'j'
-          ? Math.min(order.length - 1, idx + 1)
-          : Math.max(0, idx - 1);
-        setSelectedFile(order[nextIdx]);
+      } else if (key === 'j' || key === 'k') {
+        if (workbenchMode === 'triage' && triageOrderedQueue.length > 0) {
+          e.preventDefault();
+          const curId = activeTriageFinding?.id || triageOrderedQueue[0].id;
+          const idx = triageOrderedQueue.findIndex((f) => f.id === curId);
+          const nextIdx = key === 'j'
+            ? Math.min(triageOrderedQueue.length - 1, Math.max(0, idx) + 1)
+            : Math.max(0, (idx < 0 ? 0 : idx) - 1);
+          setSelectedFindingId(triageOrderedQueue[nextIdx].id);
+        } else if (workbenchMode === 'files' && fileTreeEntries.length > 0) {
+          e.preventDefault();
+          const order = ['__all__', ...fileTreeEntries.map((x) => x.path)];
+          const idx = order.indexOf(selectedFile);
+          const nextIdx = key === 'j'
+            ? Math.min(order.length - 1, idx + 1)
+            : Math.max(0, idx - 1);
+          setSelectedFile(order[nextIdx]);
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [repoId, runId, sessionTab, fileTreeEntries, selectedFile]);
+  }, [repoId, runId, sessionTab, workbenchMode, triageOrderedQueue, activeTriageFinding, fileTreeEntries, selectedFile]);
 
   const filteredInboxRuns = useMemo(() => {
     return recentRuns.filter((s) => {
@@ -1317,25 +1364,20 @@ export default function StudioPage() {
 
           <div className="vp-health-foot">
             <div className="vp-health-row">
-              <span>
-                <span className={`vp-health-dot ${health?.has_llm_key ? 'ok' : 'warn'}`} />
-                Model
+              <span>Turing</span>
+              <span style={{ color: health?.has_future_agi_keys ? '#2bde5e' : '#f2cc60', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 11 }}>
+                {health?.has_future_agi_keys ? 'Live' : 'Local'}
               </span>
+            </div>
+            <div className="vp-health-row">
+              <span>Docker</span>
+              <span style={{ color: health?.sandbox_docker_available ? '#2bde5e' : '#f2cc60', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 11 }}>
+                {health?.sandbox_docker_available ? '--network=none' : 'Offline'}
+              </span>
+            </div>
+            <div className="vp-health-row">
+              <span>Model</span>
               <code style={{ fontSize: 11, color: '#e6edf3' }}>{trunc(health?.model || '—', 16)}</code>
-            </div>
-            <div className="vp-health-row">
-              <span>
-                <span className={`vp-health-dot ${health?.sandbox_docker_available ? 'ok' : 'warn'}`} />
-                Docker Sandbox
-              </span>
-              <span>{health?.sandbox_docker_available ? 'Ready' : 'Offline'}</span>
-            </div>
-            <div className="vp-health-row">
-              <span>
-                <span className={`vp-health-dot ${health?.has_future_agi_keys ? 'ok' : 'warn'}`} />
-                Evals
-              </span>
-              <span>{health?.has_future_agi_keys ? 'Turing' : 'Local'}</span>
             </div>
           </div>
         </aside>
@@ -1746,7 +1788,7 @@ export default function StudioPage() {
             </section>
           )}
 
-          {/* REVIEW SESSION DETAIL (CodeRabbit Walkthrough + Graphite Split Workbench) */}
+          {/* REVIEW SESSION DETAIL (Stitch Triage Queue Focus + Walkthrough + File Diff) */}
           {!loading && inSessionView && run && (() => {
             const verifiedCount = run.metrics.verified_count ?? 0;
             const filteredCount = Math.max(0, (run.metrics.total_candidates ?? 0) - verifiedCount);
@@ -1760,78 +1802,110 @@ export default function StudioPage() {
               ? fileTreeEntries.find((x) => x.path === selectedFile) || null
               : null;
 
+            const focused = activeTriageFinding;
+            const focusedFileDiff = focused
+              ? fileTreeEntries.find((x) => x.path === (focused.anchor?.resolved_path || focused.path))?.rawDiff || ''
+              : '';
+
             return (
               <section>
-                <div className="vp-pr-header">
-                  <div className="vp-pr-title-row">
+                <div className="vp-triage-topbar">
+                  <div className="vp-triage-topbar-left">
                     <Link className="ocr-back-link" to={`/studio/r/${encodeURIComponent(repoId!)}`} aria-label="Back to sessions"><BackChevron /></Link>
-                    <div>
-                      <h1>{currentRepo?.repo_name || 'Review'} · <span className="ocr-mono" style={{ fontSize: 14 }}>{run.target_label}</span></h1>
-                      <div className="vp-field-hint" style={{ margin: 0 }}>
-                        Run <code>{trunc(run.run_id, 14)}</code> · {fmtDate(run.created_at)}
-                        {run.branch_name && run.branch_name !== 'main' ? ` · branch: ${run.branch_name}` : ''}
-                      </div>
-                    </div>
+                    <h1 className="vp-triage-topbar-title">
+                      {currentRepo?.repo_name || 'Review'} · <span className="ocr-mono" style={{ fontSize: 13 }}>{run.target_label}</span> Triage Queue
+                    </h1>
+                    <span className={`vp-triage-count-pill ${verifiedCount === 0 ? 'clean' : ''}`}>
+                      {verifiedCount} Verified · {filteredCount} Quarantined
+                    </span>
+                    {run.branch_name && run.branch_name !== 'main' && (
+                      <span className="ocr-badge warn">{run.branch_name}</span>
+                    )}
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <a className="ocr-btn" href={`/api/runs/${encodeURIComponent(run.run_id)}/export`} download>HTML</a>
-                    <a className="ocr-btn" href={`/api/runs/${encodeURIComponent(run.run_id)}/export.sarif`} download>SARIF</a>
-                    <button type="button" className="vp-btn-emerald" style={{ height: 32, padding: '0 12px', fontSize: 12.5 }} onClick={handlePostGithub}>
-                      Post to GitHub PR
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="ocr-btn"
+                      style={{ height: 30, fontSize: 12 }}
+                      onClick={() => setShowWalkthrough((v) => !v)}
+                    >
+                      {showWalkthrough ? 'Hide Walkthrough' : 'Walkthrough'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ocr-btn"
+                      style={{ height: 30, fontSize: 12 }}
+                      onClick={() => {
+                        if (sessionTab !== 'findings') {
+                          setSearchParams({});
+                          setWorkbenchMode('files');
+                        } else {
+                          setWorkbenchMode((m) => (m === 'triage' ? 'files' : 'triage'));
+                        }
+                      }}
+                    >
+                      {workbenchMode === 'triage' ? 'View Full File Diff' : 'Back to Triage Queue'}
+                    </button>
+                    <a className="ocr-btn" style={{ height: 30, fontSize: 12 }} href={`/api/runs/${encodeURIComponent(run.run_id)}/export`} download>HTML</a>
+                    <a className="ocr-btn" style={{ height: 30, fontSize: 12 }} href={`/api/runs/${encodeURIComponent(run.run_id)}/export.sarif`} download>SARIF</a>
+                    <button type="button" className="vp-btn-emerald" style={{ height: 30, padding: '0 11px', fontSize: 12 }} onClick={handlePostGithub}>
+                      Post PR
                     </button>
                   </div>
                 </div>
 
-                {/* CodeRabbit-Style PR Walkthrough Card */}
-                <details open className="vp-walkthrough">
-                  <summary>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: 14, color: '#f0f6fc' }}>PR Walkthrough</strong>
-                      <span className={`vp-risk-badge ${risk.level}`}>{risk.label}</span>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#9da7b3' }}>
-                        Effort {effort}/5
-                        <span className="vp-effort-dots" aria-hidden="true">
-                          {[1, 2, 3, 4, 5].map((n) => (
-                            <span key={n} className={`vp-effort-dot ${n <= effort ? 'on' : ''}`} />
-                          ))}
+                {/* Collapsible CodeRabbit-Style PR Walkthrough Card */}
+                {showWalkthrough && (
+                  <div className="vp-walkthrough" style={{ marginTop: 12 }}>
+                    <div className="vp-walkthrough-body" style={{ borderTop: 'none' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: 14, color: '#f0f6fc' }}>PR Walkthrough</strong>
+                          <span className={`vp-risk-badge ${risk.level}`}>{risk.label}</span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#9da7b3' }}>
+                            Effort {effort}/5
+                            <span className="vp-effort-dots" aria-hidden="true">
+                              {[1, 2, 3, 4, 5].map((n) => (
+                                <span key={n} className={`vp-effort-dot ${n <= effort ? 'on' : ''}`} />
+                              ))}
+                            </span>
+                          </span>
+                        </div>
+                        <span style={{ fontSize: 12, color: '#8b949e' }}>
+                          Run <code>{trunc(run.run_id, 12)}</code> · {run.metrics.files_changed ?? 0} file(s) · {fmtDuration(run.metrics.duration_ms)}
                         </span>
-                      </span>
-                    </div>
-                    <span style={{ fontSize: 12, color: '#8b949e' }}>
-                      {run.metrics.files_changed ?? 0} file(s) · {verifiedCount} verified · {filteredCount} filtered · {fmtDuration(run.metrics.duration_ms)}
-                    </span>
-                  </summary>
-                  <div className="vp-walkthrough-body">
-                    {run.summary_markdown && (
-                      <div style={{ fontSize: 13.5, lineHeight: 1.55, color: '#c9d1d9', whiteSpace: 'pre-wrap' }}>
-                        {run.summary_markdown.slice(0, 420)}{run.summary_markdown.length > 420 ? '…' : ''}
                       </div>
-                    )}
-                    <div className="vp-walkthrough-grid">
-                      <div className="vp-wt-stat">
-                        <div className="vp-wt-label">Review Resolution</div>
-                        <div className="vp-wt-val">{resolvedCount} / {verifiedItems.length || 0} decided ({resolvedPct}%)</div>
-                        <div className="vp-progress-track"><div className="vp-progress-fill" style={{ width: `${resolvedPct}%` }} /></div>
-                      </div>
-                      <div className="vp-wt-stat">
-                        <div className="vp-wt-label">Noise Filtered</div>
-                        <div className="vp-wt-val" style={{ color: '#4ade80' }}>{filteredCount} false alarm{filteredCount === 1 ? '' : 's'} blocked</div>
-                      </div>
-                      <div className="vp-wt-stat">
-                        <div className="vp-wt-label">Model &amp; Eval</div>
-                        <div className="vp-wt-val"><code>{trunc(run.model, 22)}</code></div>
+                      {run.summary_markdown && (
+                        <div style={{ fontSize: 13.5, lineHeight: 1.55, color: '#c9d1d9', whiteSpace: 'pre-wrap' }}>
+                          {run.summary_markdown.slice(0, 420)}{run.summary_markdown.length > 420 ? '…' : ''}
+                        </div>
+                      )}
+                      <div className="vp-walkthrough-grid">
+                        <div className="vp-wt-stat">
+                          <div className="vp-wt-label">Review Resolution</div>
+                          <div className="vp-wt-val">{resolvedCount} / {verifiedItems.length || 0} decided ({resolvedPct}%)</div>
+                          <div className="vp-progress-track"><div className="vp-progress-fill" style={{ width: `${resolvedPct}%` }} /></div>
+                        </div>
+                        <div className="vp-wt-stat">
+                          <div className="vp-wt-label">Noise Filtered</div>
+                          <div className="vp-wt-val" style={{ color: '#4ade80' }}>{filteredCount} false alarm{filteredCount === 1 ? '' : 's'} blocked</div>
+                        </div>
+                        <div className="vp-wt-stat">
+                          <div className="vp-wt-label">Model &amp; Eval</div>
+                          <div className="vp-wt-val"><code>{trunc(run.model, 22)}</code></div>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </details>
-
-                {run.warnings.length > 0 && (
-                  <div className="vp-alert warn">{run.warnings.join(' · ')}</div>
                 )}
 
-                <div className="ocr-tabs" style={{ marginTop: 0 }}>
+                {run.warnings.length > 0 && (
+                  <div className="vp-alert warn" style={{ marginTop: 10 }}>{run.warnings.join(' · ')}</div>
+                )}
+
+                <div className="ocr-tabs" style={{ marginTop: 10, marginBottom: 0 }}>
                   <button type="button" className="ocr-tab" aria-current={sessionTab === 'findings' ? 'page' : undefined} onClick={() => setSearchParams({})}>
-                    Review Workbench ({verifiedCount})
+                    Triage Queue ({verifiedCount})
                   </button>
                   <button type="button" className="ocr-tab" aria-current={sessionTab === 'files' ? 'page' : undefined} onClick={() => setSearchParams({ tab: 'files' })}>
                     All Diffs ({run.diff_files.length})
@@ -1844,8 +1918,357 @@ export default function StudioPage() {
                   </button>
                 </div>
 
-                {sessionTab === 'findings' && (
-                  <div className={`vp-pr-workbench ${focusMode ? 'is-focus' : ''}`}>
+                {sessionTab === 'findings' && workbenchMode === 'triage' && (
+                  <div className={`vp-triage-shell ${focusMode ? 'is-focus' : ''}`}>
+                    {/* MIDDLE COLUMN: Stitch Finding Triage Queue */}
+                    {!focusMode && (
+                      <section className="vp-triage-queue" aria-label="Finding triage queue">
+                        <div className="vp-triage-queue-head">
+                          <span>Verified Findings ({triageVerifiedFindings.length})</span>
+                          <span style={{ fontFamily: 'ui-monospace, Menlo, monospace', textTransform: 'none', fontWeight: 400 }}>J/K step</span>
+                        </div>
+
+                        {triageVerifiedFindings.length === 0 ? (
+                          <div className="vp-quarantine-summary-btn" style={{ cursor: 'default' }}>
+                            No verified findings — this PR passed all grounded checks cleanly.
+                          </div>
+                        ) : (
+                          triageVerifiedFindings.map((f) => {
+                            const check = humanCheckLabel(f.eval_verdict);
+                            const sLine = f.anchor?.start_line || 0;
+                            const eLine = f.anchor?.end_line || sLine;
+                            const lineRange = sLine ? `:L${sLine}${eLine > sLine ? `-L${eLine}` : ''}` : '';
+                            const firstCite = f.citations?.[0] ? ` · [[${f.citations[0]}]]` : '';
+                            const selected = focused?.id === f.id;
+                            return (
+                              <button
+                                key={f.id}
+                                type="button"
+                                className={`vp-triage-item ${selected ? 'is-selected' : ''}`}
+                                onClick={() => setSelectedFindingId(f.id)}
+                              >
+                                <div className="vp-triage-item-top">
+                                  <span className={`vp-sev-pill ${f.severity}`}>{f.severity}</span>
+                                  <span className={`vp-check-mono ${check.tone}`}>{check.text}</span>
+                                </div>
+                                <div className="vp-triage-item-title">{f.title}</div>
+                                <div className="vp-triage-item-meta">
+                                  {(f.anchor?.resolved_path || f.path)}{lineRange}{firstCite}
+                                  {f.human_decision !== 'pending' ? ` · ${f.human_decision}` : ''}
+                                </div>
+                              </button>
+                            );
+                          })
+                        )}
+
+                        {triageQuarantinedFindings.length > 0 && (
+                          <>
+                            <div className="vp-quarantine-divider">
+                              <span>Quarantined ({triageQuarantinedFindings.length} Blocked)</span>
+                              <button
+                                type="button"
+                                onClick={() => setShowQuarantinedQueue((v) => !v)}
+                                style={{ background: 'none', border: 'none', color: '#8b949e', fontSize: 11, cursor: 'pointer', padding: 0 }}
+                              >
+                                {showQuarantinedQueue ? 'Collapse' : 'Inspect'}
+                              </button>
+                            </div>
+                            {!showQuarantinedQueue ? (
+                              <button
+                                type="button"
+                                className="vp-quarantine-summary-btn"
+                                onClick={() => {
+                                  setShowQuarantinedQueue(true);
+                                  if (triageQuarantinedFindings[0]) setSelectedFindingId(triageQuarantinedFindings[0].id);
+                                }}
+                              >
+                                {triageQuarantinedFindings.length} hallucinated candidate{triageQuarantinedFindings.length === 1 ? '' : 's'} blocked (missing citation / quote mismatch / eval guardrail)
+                              </button>
+                            ) : (
+                              triageQuarantinedFindings.map((f) => {
+                                const selected = focused?.id === f.id;
+                                return (
+                                  <button
+                                    key={f.id}
+                                    type="button"
+                                    className={`vp-triage-item is-quarantined ${selected ? 'is-selected' : ''}`}
+                                    onClick={() => setSelectedFindingId(f.id)}
+                                  >
+                                    <div className="vp-triage-item-top">
+                                      <span className={`vp-sev-pill ${f.severity}`}>{f.severity}</span>
+                                      <span className="vp-check-mono quarantined">{friendlyBlockLabel(f.status)}</span>
+                                    </div>
+                                    <div className="vp-triage-item-title">{f.title}</div>
+                                    <div className="vp-triage-item-meta">{f.path}</div>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </>
+                        )}
+                      </section>
+                    )}
+
+                    {/* RIGHT COLUMN: Stitch Focused Finding Detail + Sticky Fail-Closed Gate Bar */}
+                    <section className="vp-triage-detail" aria-label="Focused finding detail">
+                      {!focused ? (
+                        <div style={{ margin: 'auto', textAlign: 'center', color: '#8b949e', maxWidth: 420 }}>
+                          <h3 style={{ color: '#f0f6fc', margin: '0 0 8px' }}>All clear — zero verified findings</h3>
+                          <p style={{ margin: 0, fontSize: 13.5 }}>
+                            No grounded issues were flagged across {run.metrics.files_changed ?? 0} changed file(s).
+                            {triageQuarantinedFindings.length > 0 && ` ${triageQuarantinedFindings.length} ungrounded candidate(s) were automatically blocked.`}
+                          </p>
+                        </div>
+                      ) : (() => {
+                        const isVerified = focused.status === 'verified';
+                        const check = humanCheckLabel(focused.eval_verdict);
+                        const sLine = focused.anchor?.start_line || 0;
+                        const eLine = focused.anchor?.end_line || sLine;
+                        const loc = sLine
+                          ? `${focused.anchor?.resolved_path || focused.path}:L${sLine}${eLine > sLine ? `-L${eLine}` : ''}`
+                          : focused.path;
+                        const sb = focused.sandbox_verification;
+                        const sbStatus = sb?.verification_status || (sb?.ok ? 'verified' : 'unverified');
+                        const canApply = isPatchEligible(focused);
+                        const lockHint = focused.human_decision === 'applied'
+                          ? 'Fix applied'
+                          : focused.human_decision !== 'approved'
+                            ? 'Approve finding first'
+                            : sbStatus !== 'verified'
+                              ? 'Verify in Docker Sandbox first'
+                              : 'Ready to apply patch';
+                        const oldLines = focused.existing_code ? focused.existing_code.split('\n') : [];
+                        const newLines = focused.suggestion_code ? focused.suggestion_code.split('\n') : [];
+                        const lcsRows = lineDiffMap[focused.id];
+
+                        return (
+                          <>
+                            <div className="vp-triage-detail-head">
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
+                                <span className={`vp-sev-pill ${focused.severity}`}>{focused.severity}</span>
+                                <h2 className="vp-triage-detail-title">{focused.title}</h2>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <span className={`vp-check-pill ${check.tone}`}>{check.text}</span>
+                                <button
+                                  type="button"
+                                  className="ocr-btn"
+                                  style={{ height: 26, fontSize: 11.5 }}
+                                  onClick={() => setFocusMode((v) => !v)}
+                                >
+                                  {focusMode ? 'Show Queue' : 'Focus'} <span className="vp-kbd">F</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 12, color: '#8b949e', fontFamily: 'ui-monospace, Menlo, monospace' }}>
+                              <span style={{ color: '#c9d1d9' }}>{loc}</span>
+                              <span>·</span>
+                              <span>{focused.category}</span>
+                              <span>·</span>
+                              <span>rule: {focused.rule_matched}</span>
+                              {focused.human_decision !== 'pending' && (
+                                <>
+                                  <span>·</span>
+                                  <span className={`ocr-badge ${focused.human_decision === 'rejected' ? 'quarantined' : 'verified'}`}>
+                                    {focused.human_decision}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            <p className="vp-triage-prose">{focused.content}</p>
+
+                            {!isVerified && focused.filter_reason && (
+                              <div className="vp-alert err" style={{ margin: 0 }}>
+                                <strong>{friendlyBlockLabel(focused.status)}:</strong> {focused.filter_reason}
+                              </div>
+                            )}
+
+                            {(oldLines.length > 0 || newLines.length > 0 || lcsRows) && (
+                              <div className="vp-stitch-diff-card">
+                                <div className="vp-stitch-diff-head">
+                                  <span>{focused.suggestion_code ? 'Verbatim Quote vs Proposed Patch' : 'Verbatim Quoted Code'}</span>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    {focused.citations && focused.citations.length > 0 && focused.citations.map((cid) => (
+                                      <button
+                                        key={cid}
+                                        type="button"
+                                        className="ocr-cite-btn"
+                                        onClick={() => jumpToEvidence(cid)}
+                                      >
+                                        [[{cid}]]
+                                      </button>
+                                    ))}
+                                    {focused.patch_diff && (
+                                      <button
+                                        type="button"
+                                        className="ocr-btn"
+                                        style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                                        onClick={() => handleToggleLineDiff(focused.id)}
+                                      >
+                                        {lcsRows ? 'Quote/Patch' : 'LCS diff'}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="vp-stitch-diff-body">
+                                  {lcsRows ? (
+                                    lcsRows.map((row, idx) => {
+                                      const kind = row.type || row.kind || 'context';
+                                      const cls = kind === 'deleted' || kind === 'del' ? 'del' : kind === 'added' || kind === 'add' ? 'add' : 'ctx';
+                                      const prefix = cls === 'del' ? '- ' : cls === 'add' ? '+ ' : '  ';
+                                      return <div key={idx} className={`vp-stitch-diff-row ${cls}`}>{prefix}{row.content ?? row.text ?? ''}</div>;
+                                    })
+                                  ) : (
+                                    <>
+                                      {oldLines.map((ln, idx) => (
+                                        <div key={`o-${idx}`} className="vp-stitch-diff-row del">- {ln}</div>
+                                      ))}
+                                      {newLines.map((ln, idx) => (
+                                        <div key={`n-${idx}`} className="vp-stitch-diff-row add">+ {ln}</div>
+                                      ))}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {sb && (sb.ran || sb.verification_status === 'unavailable' || sb.verification_status === 'unverified') && (
+                              <div
+                                className={`vp-alert ${sbStatus === 'verified' ? 'ok' : sbStatus === 'partially_verified' ? 'warn' : sbStatus === 'failed' ? 'err' : ''}`}
+                                style={{ margin: 0 }}
+                              >
+                                <strong>
+                                  {sbStatus === 'verified'
+                                    ? 'Docker sandbox passed'
+                                    : sbStatus === 'partially_verified'
+                                      ? 'Partially verified in Docker'
+                                      : sbStatus === 'failed'
+                                        ? 'Docker sandbox failed'
+                                        : sb.sandbox_mode === 'disabled_public'
+                                          ? 'Sandbox disabled on public deploy'
+                                          : 'Docker unavailable (unverified)'}
+                                </strong>
+                                {' — '}{sb.summary} {sb.duration_ms ? `(${fmtDuration(sb.duration_ms)})` : ''}
+                              </div>
+                            )}
+
+                            {focusedFileDiff && (
+                              <details className="vp-proof-accordion" open={showInlineDiff} onToggle={(e) => setShowInlineDiff((e.target as HTMLDetailsElement).open)}>
+                                <summary>
+                                  <span>Full File Diff ({focused.anchor?.resolved_path || focused.path})</span>
+                                  <span style={{ fontSize: 11.5, color: '#6e7681' }}>{focusedFileDiff.split('\n').length} lines</span>
+                                </summary>
+                                <div className="vp-diff-lines" style={{ maxHeight: 260, overflowY: 'auto' }}>
+                                  {focusedFileDiff.split('\n').map((ln, idx) => {
+                                    const cls = ln.startsWith('+') && !ln.startsWith('+++')
+                                      ? 'add'
+                                      : ln.startsWith('-') && !ln.startsWith('---')
+                                        ? 'del'
+                                        : 'ctx';
+                                    return <div key={idx} className={`vp-diff-line ${cls}`}><span>{ln}</span></div>;
+                                  })}
+                                </div>
+                              </details>
+                            )}
+
+                            <details className="vp-proof-accordion">
+                              <summary>
+                                <span>Proof &amp; Verification Details</span>
+                                <span style={{ fontSize: 11.5, color: '#6e7681' }}>
+                                  Faithfulness {Number(focused.eval_verdict?.faithfulness_score ?? 0).toFixed(2)} · Groundedness {Number(focused.eval_verdict?.groundedness_score ?? 0).toFixed(2)}
+                                </span>
+                              </summary>
+                              <div className="vp-proof-body">
+                                <div>
+                                  <strong>Verification engine:</strong> <code>{focused.eval_verdict?.engine || 'local'}</code>
+                                  {focused.eval_verdict?.fallback_reason ? ` — ${focused.eval_verdict.fallback_reason}` : ''}
+                                </div>
+                                <div>
+                                  <strong>Quote anchor:</strong>{' '}
+                                  {focused.anchor?.anchored
+                                    ? `Verbatim match at ${focused.anchor.resolved_path}:${focused.anchor.start_line}-${focused.anchor.end_line} (${focused.anchor.anchor_side})`
+                                    : focused.anchor?.reason || 'Not anchored'}
+                                </div>
+                                {focused.eval_verdict?.reasons && focused.eval_verdict.reasons.length > 0 && (
+                                  <div><strong>Gate checks:</strong> {focused.eval_verdict.reasons.join(' · ')}</div>
+                                )}
+                                {sb?.output && (
+                                  <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: '#07090b', fontSize: 11.5, overflowX: 'auto', color: '#c9d1d9' }}>
+                                    {sb.output}
+                                  </pre>
+                                )}
+                                {focused.patch_diff && (
+                                  <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: '#07090b', fontSize: 11.5, overflowX: 'auto', color: '#c9d1d9' }}>
+                                    {focused.patch_diff}
+                                  </pre>
+                                )}
+                              </div>
+                            </details>
+
+                            {/* Sticky Fail-Closed Gate Bar (exact Stitch arrangement) */}
+                            {isVerified && (
+                              <div className="vp-gate-dock">
+                                <div className="vp-gate-dock-left">
+                                  <button
+                                    type="button"
+                                    className={`vp-gate-approve ${focused.human_decision === 'approved' ? 'is-done' : ''}`}
+                                    onClick={() => handleHitlDecision(focused.id, 'approved')}
+                                  >
+                                    {focused.human_decision === 'approved' ? '✓ Approved' : 'Approve'}
+                                  </button>
+                                  {focused.patch_diff && (
+                                    <button
+                                      type="button"
+                                      className="vp-gate-secondary"
+                                      disabled={sandboxBusyId === focused.id}
+                                      onClick={() => handleVerifySandbox(focused.id)}
+                                    >
+                                      {sandboxBusyId === focused.id
+                                        ? 'Verifying in Docker…'
+                                        : sbStatus === 'verified'
+                                          ? '✓ Docker Verified (Re-run)'
+                                          : 'Verify in Docker Sandbox'}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="ocr-btn ocr-btn-danger"
+                                    style={{ height: 36 }}
+                                    onClick={() => handleHitlDecision(focused.id, 'rejected')}
+                                  >
+                                    Dismiss
+                                  </button>
+                                </div>
+                                {focused.patch_diff && (
+                                  <button
+                                    type="button"
+                                    className={`vp-gate-apply ${canApply ? 'is-ready' : ''}`}
+                                    disabled={!canApply}
+                                    title={lockHint}
+                                    onClick={() => handleApplyPatch(focused.id)}
+                                  >
+                                    {!canApply && (
+                                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                                        <rect x="3" y="11" width="18" height="11" rx="2" />
+                                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                                      </svg>
+                                    )}
+                                    <span>{focused.human_decision === 'applied' ? 'Patch Applied' : 'Apply Patch'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </section>
+                  </div>
+                )}
+
+                {sessionTab === 'findings' && workbenchMode === 'files' && (
+                  <div className={`vp-pr-workbench ${focusMode ? 'is-focus' : ''}`} style={{ marginTop: 14 }}>
                     {/* LEFT: Graphite File Tree */}
                     {!focusMode && (
                       <aside className="vp-file-tree" aria-label="Changed Files Tree">

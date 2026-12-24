@@ -1969,3 +1969,379 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* ============================================================
+   Stitch Triage Queue Focus Workbench (3-pane developer layout)
+   ============================================================ */
+
+.vp-triage-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 18px;
+  background: #0d1117;
+  border: 1px solid #21262d;
+  border-radius: 10px 10px 0 0;
+}
+
+.vp-triage-topbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vp-triage-topbar-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #f0f6fc;
+  letter-spacing: -0.01em;
+}
+
+.vp-triage-count-pill {
+  padding: 3px 9px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: #2d1215;
+  color: #ffa198;
+}
+.vp-triage-count-pill.clean {
+  background: #0a2615;
+  color: #6bff83;
+}
+
+.vp-triage-shell {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  border: 1px solid #21262d;
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  background: #000000;
+  min-height: 580px;
+  overflow: hidden;
+}
+.vp-triage-shell.is-focus {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (max-width: 980px) {
+  .vp-triage-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.vp-triage-queue {
+  background: #0b0f14;
+  border-right: 1px solid #21262d;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: calc(100vh - 200px);
+  overflow-y: auto;
+}
+@media (max-width: 980px) {
+  .vp-triage-queue {
+    border-right: none;
+    border-bottom: 1px solid #21262d;
+    max-height: 360px;
+  }
+}
+
+.vp-triage-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #8b949e;
+  padding: 2px 2px 4px;
+}
+
+.vp-triage-item {
+  width: 100%;
+  text-align: left;
+  padding: 12px 13px;
+  border-radius: 8px;
+  background: #11161d;
+  border: 1px solid #21262d;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 100ms ease-out, background 100ms ease-out;
+}
+.vp-triage-item:hover {
+  border-color: #30363d;
+  background: #141a22;
+}
+.vp-triage-item.is-selected {
+  border-color: #2bde5e;
+  box-shadow: inset 0 0 0 1px rgba(43, 222, 94, 0.2);
+}
+.vp-triage-item.is-quarantined.is-selected {
+  border-color: #f85149;
+  box-shadow: inset 0 0 0 1px rgba(248, 81, 73, 0.2);
+}
+
+.vp-triage-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vp-triage-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f0f6fc;
+  line-height: 1.35;
+}
+
+.vp-triage-item-meta {
+  font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  font-size: 11.5px;
+  color: #8b949e;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vp-sev-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-transform: capitalize;
+  flex-shrink: 0;
+}
+.vp-sev-pill.critical { background: #f85149; color: #0d1117; }
+.vp-sev-pill.high { background: #d29922; color: #0d1117; }
+.vp-sev-pill.medium { background: #d29922; color: #0d1117; }
+.vp-sev-pill.low { background: #58a6ff; color: #051b36; }
+
+.vp-check-mono {
+  font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.vp-check-mono.verified { color: #2bde5e; }
+.vp-check-mono.warn { color: #f2cc60; }
+.vp-check-mono.quarantined { color: #ffa198; }
+
+.vp-check-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  border: 1px solid #21262d;
+}
+.vp-check-pill.verified { background: #0a2615; color: #6bff83; border-color: rgba(43, 222, 94, 0.3); }
+.vp-check-pill.warn { background: #271f0d; color: #f2cc60; border-color: rgba(210, 153, 34, 0.35); }
+.vp-check-pill.quarantined { background: #2d1215; color: #ffa198; border-color: rgba(248, 81, 73, 0.35); }
+
+.vp-quarantine-divider {
+  padding-top: 10px;
+  margin-top: 4px;
+  border-top: 1px solid #21262d;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #ffa198;
+}
+
+.vp-quarantine-summary-btn {
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #0d1117;
+  border: 1px solid #21262d;
+  color: #8b949e;
+  font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.vp-quarantine-summary-btn:hover {
+  border-color: #30363d;
+  color: #c9d1d9;
+}
+
+.vp-triage-detail {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  background: #000000;
+}
+
+.vp-triage-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.vp-triage-detail-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: #f0f6fc;
+  letter-spacing: -0.02em;
+}
+
+.vp-triage-prose {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #e6edf3;
+  max-width: 72ch;
+}
+
+.vp-stitch-diff-card {
+  background: #11161d;
+  border: 1px solid #21262d;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.vp-stitch-diff-head {
+  padding: 9px 14px;
+  background: #161b22;
+  border-bottom: 1px solid #21262d;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  color: #8b949e;
+}
+
+.vp-stitch-diff-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.vp-stitch-diff-row {
+  padding: 7px 10px;
+  border-radius: 4px;
+  white-space: pre;
+  line-height: 1.5;
+}
+.vp-stitch-diff-row.del {
+  background: #2d1215;
+  color: #ffa198;
+}
+.vp-stitch-diff-row.add {
+  background: #0a2615;
+  color: #6bff83;
+}
+.vp-stitch-diff-row.ctx {
+  background: #0d1117;
+  color: #c9d1d9;
+}
+
+.vp-gate-dock {
+  margin-top: auto;
+  padding: 14px 16px;
+  background: #11161d;
+  border: 1px solid #21262d;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.vp-gate-dock-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vp-gate-approve {
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 6px;
+  border: none;
+  background: #2bde5e;
+  color: #052e16;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.vp-gate-approve:hover { filter: brightness(1.06); }
+.vp-gate-approve.is-done {
+  background: #0a2615;
+  color: #6bff83;
+  border: 1px solid rgba(43, 222, 94, 0.45);
+}
+
+.vp-gate-secondary {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 1px solid #21262d;
+  background: #161b22;
+  color: #f0f6fc;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.vp-gate-secondary:hover:not(:disabled) { border-color: #30363d; background: #1c222b; }
+.vp-gate-secondary:disabled { opacity: 0.6; cursor: wait; }
+
+.vp-gate-apply {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 1px solid #21262d;
+  background: #161b22;
+  color: #8b949e;
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+.vp-gate-apply.is-ready {
+  background: #2bde5e;
+  color: #052e16;
+  border-color: #2bde5e;
+  font-weight: 600;
+  opacity: 1;
+  cursor: pointer;
+}
+.vp-gate-apply.is-ready:hover { filter: brightness(1.06); }
