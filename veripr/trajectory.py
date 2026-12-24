@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 from .memory import VeriPRMemoryStore
 from .models import Finding, ReviewRun
+from .paths import resolve_veripr_home
 from .reporting import finding_compare_key
 from .telemetry import refresh_trajectdb_exporter
 
@@ -65,19 +66,37 @@ def trajectdb_binary_path() -> Path | None:
     if on_path:
         return Path(on_path)
     exe_name = "trajectdb.exe" if os.name == "nt" else "trajectdb"
-    candidate = Path.home() / ".veripr" / "bin" / exe_name
-    return candidate if candidate.is_file() else None
+    for base in (Path.home() / ".veripr", resolve_veripr_home()):
+        candidate = base / "bin" / exe_name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def trajectdb_data_dir() -> Path:
     custom = (os.getenv("TRAJECTDB_DATA_DIR") or "").strip()
     if custom:
         return Path(custom).expanduser()
-    return Path.home() / ".veripr" / "trajectdb_data"
+    return resolve_veripr_home() / "trajectdb_data"
 
 
 def _pid_file_path() -> Path:
-    return Path.home() / ".veripr" / "trajectdb.pid"
+    return resolve_veripr_home() / "trajectdb.pid"
+
+
+def _cleanup_spawned_process(proc: subprocess.Popen[Any] | None) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+    except Exception:
+        pass
 
 
 def canonical_trace_id(trace_id: str | None, fallback_key: str) -> str:
@@ -1110,7 +1129,7 @@ class VeriPRTrajectLayer:
             }
         data_dir = trajectdb_data_dir()
         data_dir.mkdir(parents=True, exist_ok=True)
-        log_path = Path.home() / ".veripr" / "trajectdb.log"
+        log_path = resolve_veripr_home() / "trajectdb.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
 
         host, port_s = bind.rsplit(":", 1) if ":" in bind else ("127.0.0.1", "4318")
@@ -1151,6 +1170,7 @@ class VeriPRTrajectLayer:
             time.sleep(0.15)
 
         if not engine_ready:
+            _cleanup_spawned_process(engine_proc)
             return {"ok": False, "error": f"Timed out waiting for TrajectDB engine on {engine_bind}", "status": self.status()}
 
         with log_path.open("ab") as lf:
@@ -1192,6 +1212,9 @@ class VeriPRTrajectLayer:
             if proxy_proc.poll() is not None:
                 break
             time.sleep(0.2)
+        _cleanup_spawned_process(proxy_proc)
+        _cleanup_spawned_process(engine_proc)
+        _pid_file_path().unlink(missing_ok=True)
         return {"ok": False, "error": f"Timed out waiting for TrajectDB Observatory gateway on {bind}", "status": self.status()}
 
     def stop_server(self) -> dict[str, Any]:
@@ -1228,7 +1251,7 @@ class VeriPRTrajectLayer:
 
 def ensure_counterfactual_demo_repo(base_dir: Path | None = None) -> Path:
     """Create or refresh a deterministic sample Git PR repo highlighting rule/model divergence."""
-    demo_dir = (base_dir or (Path.home() / ".veripr" / "demo_counterfactual_repo")).resolve()
+    demo_dir = (base_dir or (resolve_veripr_home() / "demo_counterfactual_repo")).resolve()
     demo_dir.mkdir(parents=True, exist_ok=True)
     routes_dir = demo_dir / "api"
     routes_dir.mkdir(parents=True, exist_ok=True)

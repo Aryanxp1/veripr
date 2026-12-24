@@ -166,8 +166,14 @@ def create_observatory_proxy_app(upstream_url: str = "http://127.0.0.1:4319") ->
 
     @app.get("/ui", response_class=HTMLResponse)
     @app.get("/observatory", response_class=HTMLResponse)
-    def observatory_page() -> str:
-        return (_WEB_DIR / "index.html").read_text(encoding="utf-8")
+    def observatory_page() -> Response:
+        html_file = _WEB_DIR / "index.html"
+        if not html_file.is_file():
+            return JSONResponse(
+                {"detail": "Observatory web bundle is not built yet. Run `cd frontend && npm run build`."},
+                status_code=503,
+            )
+        return HTMLResponse(html_file.read_text(encoding="utf-8"))
 
     @app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
     async def proxy_all(full_path: str, request: Request) -> Response:

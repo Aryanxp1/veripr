@@ -11,9 +11,12 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
-from veripr import cli
+from veripr import cli, observatory_proxy, paths, trajectory
+from veripr.control_plane import ControlPlaneStore
 from veripr.memory import VeriPRMemoryStore
+from veripr.secret_store import EncryptedSecretStore
 
 
 def _free_port() -> int:
@@ -31,9 +34,10 @@ def test_memory_store_falls_back_when_default_home_db_fails(tmp_path: Path, monk
     fallback_temp.mkdir()
 
     monkeypatch.delenv("VERIPR_DB_PATH", raising=False)
+    monkeypatch.delenv("VERIPR_HOME", raising=False)
     monkeypatch.setattr(Path, "home", staticmethod(lambda: blocked_home))
     monkeypatch.setattr(Path, "cwd", staticmethod(lambda: fallback_cwd))
-    monkeypatch.setattr("veripr.memory.tempfile.gettempdir", lambda: str(fallback_temp))
+    monkeypatch.setattr(paths.tempfile, "gettempdir", lambda: str(fallback_temp))
 
     orig_init = VeriPRMemoryStore._init_schema
 
@@ -117,3 +121,89 @@ def test_start_py_launches_without_pythonpath(tmp_path: Path) -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_resolve_veripr_home_and_control_plane_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    blocked_home = tmp_path / "ro_home"
+    fallback_cwd = tmp_path / "cwd"
+    blocked_home.mkdir()
+    fallback_cwd.mkdir()
+
+    monkeypatch.delenv("VERIPR_HOME", raising=False)
+    monkeypatch.delenv("VERIPR_DB_PATH", raising=False)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: blocked_home))
+    monkeypatch.setattr(Path, "cwd", staticmethod(lambda: fallback_cwd))
+
+    orig_writable = paths._dir_is_writable
+
+    def fake_writable(directory: Path) -> bool:
+        if directory == blocked_home / ".veripr":
+            return False
+        return orig_writable(directory)
+
+    monkeypatch.setattr(paths, "_dir_is_writable", fake_writable)
+    assert paths.resolve_veripr_home() == fallback_cwd / ".veripr"
+
+    orig_cp_init = ControlPlaneStore._init_schema
+
+    def fake_cp_init(self: ControlPlaneStore) -> None:
+        if self.db_path == blocked_home / ".veripr" / "veripr.db":
+            raise sqlite3.OperationalError("unable to open database file")
+        orig_cp_init(self)
+
+    monkeypatch.setattr(ControlPlaneStore, "_init_schema", fake_cp_init)
+    cp = ControlPlaneStore()
+    assert cp.db_path == fallback_cwd / ".veripr" / "veripr.db"
+
+
+def test_secret_store_private_write_roundtrip(tmp_path: Path) -> None:
+    store = EncryptedSecretStore(tmp_path / "secrets.enc.json", force_fernet=True)
+    store.set_secret("VERIPR_API_KEY", "sk-test-secret-value")
+    assert store.get_secret("VERIPR_API_KEY") == "sk-test-secret-value"
+    assert store.list_keys() == ["VERIPR_API_KEY"]
+    assert (tmp_path / "secrets.enc.json").is_file()
+    assert (tmp_path / "secrets.enc.key").is_file()
+
+
+def test_observatory_proxy_returns_503_when_web_bundle_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(observatory_proxy, "_WEB_DIR", tmp_path / "missing_web")
+    client = TestClient(observatory_proxy.create_observatory_proxy_app("http://127.0.0.1:4319"))
+    for route in ("/ui", "/observatory"):
+        resp = client.get(route)
+        assert resp.status_code == 503
+        assert "not built" in resp.json()["detail"].lower()
+
+
+def test_trajectdb_start_server_cleans_up_engine_on_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    terminated = {"called": False}
+
+    class FakeProc:
+        pid = 99999
+
+        def poll(self) -> int | None:
+            return None
+
+        def terminate(self) -> None:
+            terminated["called"] = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def kill(self) -> None:
+            terminated["called"] = True
+
+    fake_bin = tmp_path / "trajectdb"
+    fake_bin.write_text("bin", encoding="utf-8")
+    monkeypatch.setenv("VERIPR_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(trajectory, "trajectdb_binary_path", lambda: fake_bin)
+    monkeypatch.setattr(trajectory.subprocess, "Popen", lambda *a, **kw: FakeProc())
+
+    ticks = iter([0.0, 10.0, 20.0])
+    monkeypatch.setattr(trajectory.time, "monotonic", lambda: next(ticks, 30.0))
+
+    layer = trajectory.VeriPRTrajectLayer(url="http://127.0.0.1:19418", timeout=0.2)
+    monkeypatch.setattr(layer, "status", lambda: {"reachable": False})
+    res = layer.start_server(bind="127.0.0.1:19418")
+    assert res["ok"] is False
+    assert "Timed out" in res["error"]
+    assert terminated["called"] is True

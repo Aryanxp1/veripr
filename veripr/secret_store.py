@@ -12,6 +12,24 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from .paths import resolve_veripr_home
+
+
+def _write_private_bytes(path: Path, data: bytes) -> None:
+    """Create or overwrite a file with owner-only 0600 permissions from initial open."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(str(path), flags, stat.S_IRUSR | stat.S_IWUSR)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:
+        pass
+
 
 def _default_store_path() -> Path:
     custom = (os.getenv("VERIPR_SECRET_STORE_PATH") or "").strip()
@@ -19,9 +37,7 @@ def _default_store_path() -> Path:
         path = Path(custom).expanduser()
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
-    base = Path.home() / ".veripr"
-    base.mkdir(parents=True, exist_ok=True)
-    return base / "secrets.enc.json"
+    return resolve_veripr_home() / "secrets.enc.json"
 
 
 if sys.platform == "win32":
@@ -119,11 +135,7 @@ class EncryptedSecretStore:
             raw = self._key_path.read_bytes().strip()
             return Fernet(raw)
         key = Fernet.generate_key()
-        self._key_path.write_bytes(key)
-        try:
-            os.chmod(self._key_path, stat.S_IRUSR | stat.S_IWUSR)
-        except OSError:
-            pass
+        _write_private_bytes(self._key_path, key)
         return Fernet(key)
 
     def _encrypt(self, value: str) -> str:
@@ -165,11 +177,7 @@ class EncryptedSecretStore:
     def _write_file(self, entries: dict[str, dict[str, str]]) -> None:
         payload = {"version": 1, "backend": self.backend_name(), "entries": entries}
         tmp = self.store_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        try:
-            os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
-        except OSError:
-            pass
+        _write_private_bytes(tmp, json.dumps(payload, indent=2, sort_keys=True).encode("utf-8"))
         os.replace(tmp, self.store_path)
 
     def set_secret(self, key: str, value: str) -> None:
