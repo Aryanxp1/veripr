@@ -14,6 +14,7 @@ import httpx
 from .anchor import validate_patch_targets
 from .diff_parser import is_sensitive_repo_path, parse_unified_diff
 from .models import DiffFile, Finding, PatchOverrideAudit
+from .paths import resolve_veripr_home
 
 _SLUG_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 _PR_URL_RE = re.compile(r"^https?://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)(?:[/?#].*)?$")
@@ -57,16 +58,18 @@ def _run_gh(args: list[str], *, timeout: int = 30) -> tuple[int, str, str]:
         return proc.returncode, proc.stdout, proc.stderr
     except FileNotFoundError:
         return 127, "", "gh CLI is not installed"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"gh CLI timed out after {timeout}s"
 
 
 def _clones_dir() -> Path:
-    base = Path.home() / ".veripr" / "clones"
+    base = resolve_veripr_home() / "clones"
     base.mkdir(parents=True, exist_ok=True)
     return base
 
 
 def ensure_cloned_github_repo(owner_repo: str) -> Path:
-    """Shallow-clone or fast-forward fetch a GitHub repository into ~/.veripr/clones."""
+    """Shallow-clone or fast-forward fetch a GitHub repository into VeriPR's clones directory."""
     clean = validate_owner_repo(owner_repo)
     safe_name = clean.replace("/", "__")
     clones_root = os.path.realpath(str(_clones_dir()))
@@ -78,34 +81,40 @@ def ensure_cloned_github_repo(owner_repo: str) -> Path:
     git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
     if (dest / ".git").is_dir():
-        proc = subprocess.run(
-            ["git", "pull", "--ff-only"],
-            cwd=str(dest),
-            env=git_env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=45,
-            check=False,
-        )
-        if proc.returncode == 0:
+        try:
+            proc = subprocess.run(
+                ["git", "pull", "--ff-only"],
+                cwd=str(dest),
+                env=git_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return dest
+        except subprocess.TimeoutExpired:
             return dest
 
     if dest.exists():
         if (dest / ".git").is_dir():
             return dest
 
-    proc = subprocess.run(
-        ["git", "clone", "--depth", "5", "--", url, str(dest)],
-        env=git_env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=90,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "clone", "--depth", "5", "--", url, str(dest)],
+            env=git_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"git clone {url} timed out after 90s") from exc
     if proc.returncode != 0:
         raise RuntimeError(f"git clone {url} failed: {proc.stderr.strip()}")
     return dest
