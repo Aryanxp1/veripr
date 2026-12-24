@@ -2633,3 +2633,93 @@
   text-transform: uppercase;
   color: #8b949e;
 }
+
+/* Keep table actions and dates readable at constrained widths. */
+.ocr-table a.check-link,
+.ocr-table td:nth-last-child(2) {
+  white-space: nowrap;
+}
+.ocr-table a.check-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+}
+.ocr-table .ocr-mono {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.vp-seg-tab:focus-visible,
+.ocr-table a:focus-visible,
+.ocr-search-field input:focus-visible {
+  outline: 2px solid #2bde5e;
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .vp-section-head .vp-seg-tabs {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  .ocr-table td, .ocr-table th {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
+
+@media (max-width: 640px) {
+  .vp-shell { padding-top: 56px; }
+  .vp-sidebar {
+    flex-direction: column !important;
+    flex-wrap: nowrap !important;
+    align-items: stretch !important;
+    gap: 8px;
+    min-width: 0;
+  }
+  .vp-sidebar-cta { width: auto; align-self: flex-start; padding: 0 16px; }
+  .vp-sidebar-nav {
+    display: flex;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    gap: 4px;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+  }
+  .vp-sidebar-nav .vp-nav-item {
+    width: auto;
+    flex: 0 0 auto;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  .ocr-table-scroll { scrollbar-width: thin; }
+}
+
+@media (max-width: 640px) {
+  .vp-inbox-table, .vp-inbox-table tbody { display: block; }
+  .vp-inbox-table thead { display: none; }
+  .vp-inbox-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px 12px;
+    padding: 14px;
+    border-bottom: 1px solid #21262d;
+  }
+  .vp-inbox-table tbody tr:last-child { border-bottom: 0; }
+  .vp-inbox-table td {
+    display: block;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .vp-inbox-table td:first-child, .vp-inbox-table td:last-child {
+    grid-column: 1 / -1;
+  }
+  .vp-inbox-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    color: #8b949e;
+    font-size: 11px;
+  }
+  .vp-inbox-table td:nth-last-child(2) { white-space: normal; }
+}

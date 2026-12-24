@@ -1492,13 +1492,13 @@ export default function StudioPage() {
                 </div>
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                   <div className="vp-seg-tabs" style={{ padding: 2 }}>
-                    <button type="button" className={`vp-seg-tab ${inboxFilter === 'all' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('all')}>
+                    <button type="button" aria-pressed={inboxFilter === 'all'} className={`vp-seg-tab ${inboxFilter === 'all' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('all')}>
                       All ({recentRuns.length})
                     </button>
-                    <button type="button" className={`vp-seg-tab ${inboxFilter === 'needs_review' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('needs_review')}>
+                    <button type="button" aria-pressed={inboxFilter === 'needs_review'} className={`vp-seg-tab ${inboxFilter === 'needs_review' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('needs_review')}>
                       Needs Review ({recentRuns.filter((r) => Number(r.metrics?.verified_count || 0) > 0).length})
                     </button>
-                    <button type="button" className={`vp-seg-tab ${inboxFilter === 'clean' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('clean')}>
+                    <button type="button" aria-pressed={inboxFilter === 'clean'} className={`vp-seg-tab ${inboxFilter === 'clean' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('clean')}>
                       Clean ({recentRuns.filter((r) => Number(r.metrics?.verified_count || 0) === 0).length})
                     </button>
                   </div>
@@ -1511,7 +1511,7 @@ export default function StudioPage() {
               </div>
 
               <div className="ocr-table-scroll">
-                <table className="ocr-table">
+                <table className="ocr-table vp-inbox-table">
                   <thead>
                     <tr>
                       <th>Repository &amp; Target</th>
@@ -1546,17 +1546,17 @@ export default function StudioPage() {
                                 <span className="ocr-mono" style={{ fontSize: 11 }}>{s.target_label}</span>
                               </div>
                             </td>
-                            <td>
+                            <td data-label="Status">
                               <span className={`vp-risk-badge ${ver > 0 ? 'medium' : 'clean'}`}>
                                 {ver > 0 ? 'Needs Review' : 'Clean'}
                               </span>
                             </td>
-                            <td>
+                            <td data-label="Findings">
                               <span className="ocr-badge verified">{ver} verified</span>{' '}
                               {caught > 0 && <span className="ocr-badge quarantined">{caught} filtered</span>}
                             </td>
-                            <td><span style={{ fontSize: 12 }}>{s.model}</span></td>
-                            <td>{fmtDate(s.created_at)}</td>
+                            <td data-label="Model"><span style={{ fontSize: 12 }}>{s.model}</span></td>
+                            <td data-label="When">{fmtDate(s.created_at)}</td>
                             <td>
                               <Link className="check-link" to={`/studio/r/${encodeURIComponent(s.repo_id)}/${encodeURIComponent(s.run_id)}`}>
                                 Review →
@@ -1583,7 +1583,7 @@ export default function StudioPage() {
                 <div className="ocr-search-field">
                   <input
                     type="search"
-                    placeholder="Filter repositories…"
+                    aria-label="Filter repositories" placeholder="Filter repositories…"
                     value={repoSearch}
                     onChange={(e) => setRepoSearch(e.target.value)}
                   />
@@ -1605,7 +1605,7 @@ export default function StudioPage() {
                     {filteredRepos.length === 0 ? (
                       <tr>
                         <td colSpan={5} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>
-                          No matching repositories yet.
+                          {repoSearch ? <>No repositories match your search. <button type="button" className="check-link" onClick={() => setRepoSearch('')}>Clear search</button></> : 'No repositories yet.'}
                         </td>
                       </tr>
                     ) : (

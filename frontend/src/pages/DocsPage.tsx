@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import MarkdownRenderer from '../components/MarkdownRenderer';
@@ -127,11 +127,14 @@ const DocsPage: React.FC = () => {
                 {group.items.map((item) => {
                   const isActive = item.slug === activeSlug;
                   return (
-                    <div
+                    <Link
                       key={item.slug}
-                      onClick={() => navigateToDoc(item.slug)}
+                      to={`/docs/${item.slug}`}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => window.scrollTo(0, 0)}
                       style={{
                         height: 36,
+                        textDecoration: 'none',
                         display: 'flex',
                         alignItems: 'center',
                         borderRadius: 6,
@@ -144,7 +147,7 @@ const DocsPage: React.FC = () => {
                       }}
                     >
                       {item.label}
-                    </div>
+                    </Link>
                   );
                 })}
               </div>

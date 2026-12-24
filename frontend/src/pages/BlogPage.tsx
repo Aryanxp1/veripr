@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import MarkdownRenderer from '../components/MarkdownRenderer';
@@ -109,6 +109,7 @@ const BlogPage: React.FC = () => {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 28 }}>
           <button
             type="button"
+            aria-pressed={activeTag === null}
             className={`blog-tag ${activeTag === null ? 'blog-tag--active' : ''}`}
             onClick={() => setActiveTag(null)}
           >
@@ -118,6 +119,7 @@ const BlogPage: React.FC = () => {
             <button
               key={tag}
               type="button"
+              aria-pressed={activeTag === tag}
               className={`blog-tag ${activeTag === tag ? 'blog-tag--active' : ''}`}
               onClick={() => setActiveTag(tag)}
             >
@@ -128,7 +130,7 @@ const BlogPage: React.FC = () => {
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {filteredPosts.map((p) => (
-            <article key={p.slug} className="blog-card" onClick={() => navigate(`/blog/${p.slug}`)}>
+            <Link key={p.slug} className="blog-card" to={`/blog/${p.slug}`} style={{ textDecoration: 'none' }}>
               <div className="blog-card-header">
                 <h2 className="blog-card-title">{p.title}</h2>
                 <span className="blog-card-date">{p.date}</span>
@@ -140,7 +142,7 @@ const BlogPage: React.FC = () => {
                 </div>
                 <span className="blog-card-author">{p.author}</span>
               </div>
-            </article>
+            </Link>
           ))}
         </div>
       </div>
