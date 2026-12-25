@@ -240,7 +240,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     public_deploy = is_public_deployment()
     app = FastAPI(
         title="VeriPR Studio",
-        version="0.1.0",
+        version="0.2.0",
         docs_url=None if public_deploy else "/api/docs",
         redoc_url=None if public_deploy else "/api/redoc",
     )
@@ -1093,7 +1093,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         finding = next((f for f in run.findings if f.id == finding_id), None)
         if finding is None:
             raise HTTPException(status_code=404, detail="Finding not found")
+        from datetime import datetime, timezone
+        client_hdr = (request.headers.get("x-veripr-client") or "").strip().lower()
         finding.human_decision = req.decision
+        finding.human_decision_source = "vscode_ui" if client_hdr == "vscode" else "studio_ui"
+        finding.human_decision_actor = owner_id
+        finding.human_decision_at = datetime.now(timezone.utc).isoformat()
+        finding.human_decision_reason = req.reason
         memory.record_feedback(
             repo_path=run.repo_path,
             path=finding.path,
@@ -1275,8 +1281,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         revoked = control_plane.revoke_device(device_id, principal.user_id)
         if not revoked:
             raise HTTPException(status_code=404, detail="Device not found or already revoked.")
+        failed_jobs = control_plane.fail_jobs_for_revoked_device(principal.user_id, device_id)
         await device_hub.disconnect_device(principal.user_id, device_id)
-        return {"ok": True, "device_id": device_id}
+        for fj in failed_jobs:
+            await device_hub.broadcast_to_owner(principal.user_id, {"type": "job_update", "job": fj.model_dump()})
+        await device_hub.broadcast_to_owner(
+            principal.user_id,
+            {"type": "device_update", "device_id": device_id, "revoked": True},
+        )
+        return {"ok": True, "device_id": device_id, "failed_jobs": len(failed_jobs)}
 
     @app.post("/api/cloud/jobs")
     async def cloud_create_job(req: JobCreateRequest, request: Request) -> dict[str, object]:
@@ -1350,25 +1363,29 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             target_device_id=req.target_device_id,
             payload=payload,
         )
-        dispatched = await device_hub.dispatch_frame(
-            owner_id,
-            str(req.target_device_id),
-            {
-                "type": "job_dispatch",
-                "job_id": job.job_id,
-                "job_type": job.job_type,
-                "payload": payload,
-            },
-        )
-        if dispatched:
-            job = control_plane.append_job_event(
-                job.job_id,
-                owner_id,
-                kind="dispatched",
-                message=f"Dispatched to desktop {req.target_device_id}.",
-                new_status="dispatched",
-            ) or job
-            await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+        if device_hub.is_device_online(owner_id, str(req.target_device_id)):
+            dispatched_job, d_tok = control_plane.mark_job_dispatched(job.job_id, owner_id, str(req.target_device_id))
+            if dispatched_job is not None:
+                sent = await device_hub.dispatch_frame(
+                    owner_id,
+                    str(req.target_device_id),
+                    {
+                        "type": "job_dispatch",
+                        "job_id": dispatched_job.job_id,
+                        "job_type": dispatched_job.job_type,
+                        "attempt": dispatched_job.attempt_count,
+                        "dispatch_token": d_tok,
+                        "payload": payload,
+                    },
+                )
+                if sent:
+                    job = dispatched_job
+                    await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+                else:
+                    requeued = control_plane.requeue_interrupted_jobs_for_device(
+                        owner_id, str(req.target_device_id), reason="Desktop socket closed during dispatch."
+                    )
+                    job = next((r for r in requeued if r.job_id == job.job_id), job)
         else:
             job = control_plane.append_job_event(
                 job.job_id,
@@ -1376,6 +1393,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 kind="queued",
                 message="Desktop offline; job remains queued until reconnection.",
             ) or job
+            await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
         return job.model_dump()
 
     @app.get("/api/cloud/jobs")
@@ -1435,11 +1453,27 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 target_device_id=updated.device_id,
                 payload={"run_id": run_id, "finding_id": finding_id, "decision": req.decision, "reason": req.reason},
             )
-            await device_hub.dispatch_frame(
-                principal.user_id,
-                updated.device_id,
-                {"type": "job_dispatch", "job_id": job.job_id, "job_type": "decision", "payload": job.payload},
-            )
+            if device_hub.is_device_online(principal.user_id, updated.device_id):
+                dispatched_job, d_tok = control_plane.mark_job_dispatched(job.job_id, principal.user_id, updated.device_id)
+                if dispatched_job is not None:
+                    sent = await device_hub.dispatch_frame(
+                        principal.user_id,
+                        updated.device_id,
+                        {
+                            "type": "job_dispatch",
+                            "job_id": dispatched_job.job_id,
+                            "job_type": "decision",
+                            "attempt": dispatched_job.attempt_count,
+                            "dispatch_token": d_tok,
+                            "payload": dispatched_job.payload,
+                        },
+                    )
+                    if sent:
+                        await device_hub.broadcast_to_owner(principal.user_id, {"type": "job_update", "job": dispatched_job.model_dump()})
+                    else:
+                        control_plane.requeue_interrupted_jobs_for_device(
+                            principal.user_id, updated.device_id, reason="Desktop offline during decision dispatch."
+                        )
         await device_hub.broadcast_to_owner(principal.user_id, {"type": "run_update", "run": updated.model_dump()})
         return updated.model_dump()
 
@@ -1502,6 +1536,36 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         await device_hub.register_device(owner_id, dev.device_id, websocket)
         control_plane.update_device_heartbeat(dev.device_id, owner_id)
         try:
+            # Recover any orphaned in-flight jobs and flush queued jobs on reconnect (FIFO)
+            recovered = control_plane.requeue_interrupted_jobs_for_device(
+                owner_id, dev.device_id, reason="Previous desktop session ended before job completed."
+            )
+            for rj in recovered:
+                await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": rj.model_dump()})
+            for queued_job in control_plane.list_queued_jobs_for_device(owner_id, dev.device_id):
+                d_job, d_tok = control_plane.mark_job_dispatched(queued_job.job_id, owner_id, dev.device_id)
+                if d_job is None:
+                    continue
+                sent = await device_hub.dispatch_frame(
+                    owner_id,
+                    dev.device_id,
+                    {
+                        "type": "job_dispatch",
+                        "job_id": d_job.job_id,
+                        "job_type": d_job.job_type,
+                        "attempt": d_job.attempt_count,
+                        "dispatch_token": d_tok,
+                        "payload": d_job.payload,
+                    },
+                )
+                if sent:
+                    await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": d_job.model_dump()})
+                else:
+                    control_plane.requeue_interrupted_jobs_for_device(
+                        owner_id, dev.device_id, reason="Desktop disconnected during queued-job flush."
+                    )
+                    break
+
             while True:
                 data = await websocket.receive_json()
                 msg_type = str(data.get("type") or "")
@@ -1511,64 +1575,94 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     control_plane.update_device_heartbeat(dev.device_id, owner_id, capabilities=caps, allowed_repos=repos)
                 elif msg_type == "job_progress":
                     job_id = str(data.get("job_id") or "")
-                    job = control_plane.append_job_event(
+                    job, err = control_plane.validate_and_record_device_progress(
                         job_id,
                         owner_id,
+                        dev.device_id,
+                        job_type=data.get("job_type"),
+                        attempt=data.get("attempt"),
+                        dispatch_token=str(data.get("dispatch_token") or ""),
+                        event_id=str(data.get("event_id") or ""),
                         kind=str(data.get("kind") or "step"),
                         message=str(data.get("message") or ""),
                         data=data.get("data") if isinstance(data.get("data"), dict) else {},
-                        new_status="running",
                     )
-                    if job is not None:
+                    if err or job is None:
+                        await websocket.send_json({"type": "job_ack_error", "job_id": job_id, "error": err or "Rejected"})
+                    else:
                         await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
                 elif msg_type == "job_result":
                     job_id = str(data.get("job_id") or "")
                     ok = bool(data.get("ok", True))
                     msg = str(data.get("message") or "")
                     raw_run = data.get("synced_run")
-                    result_run_id: str | None = None
+                    synced_in: SyncedRunPayload | None = None
                     if isinstance(raw_run, dict):
-                        synced = SyncedRunPayload.model_validate(raw_run)
-                        control_plane.save_synced_run(owner_id, dev.device_id, synced)
-                        result_run_id = synced.run_id
-                        await device_hub.broadcast_to_owner(owner_id, {"type": "run_update", "run": synced.model_dump()})
-                    status_val = "completed" if ok else "failed"
-                    job = control_plane.update_job_status(
+                        try:
+                            synced_in = SyncedRunPayload.model_validate(raw_run)
+                        except Exception as exc:
+                            await websocket.send_json({"type": "job_ack_error", "job_id": job_id, "error": f"Invalid synced_run: {exc}"})
+                            continue
+                    job, saved_run, err = control_plane.validate_and_complete_device_job(
                         job_id,
                         owner_id,
-                        status_val,
-                        error="" if ok else msg,
-                        result_run_id=result_run_id,
+                        dev.device_id,
+                        ok=ok,
+                        message=msg,
+                        job_type=data.get("job_type"),
+                        attempt=data.get("attempt"),
+                        dispatch_token=str(data.get("dispatch_token") or ""),
+                        synced_run=synced_in,
                     )
-                    if job is not None:
-                        control_plane.append_job_event(job_id, owner_id, kind=status_val, message=msg or status_val)
-                        control_plane.create_notification(
-                            owner_id=owner_id,
-                            kind=f"job_{status_val}",
-                            title=f"{job.job_type} {status_val}",
-                            body=msg or f"Completed on {dev.device_name}.",
-                            run_id=result_run_id,
-                            job_id=job_id,
-                        )
-                        await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+                    if err or job is None:
+                        await websocket.send_json({"type": "job_ack_error", "job_id": job_id, "error": err or "Rejected"})
+                        continue
+                    if saved_run is not None:
+                        await device_hub.broadcast_to_owner(owner_id, {"type": "run_update", "run": saved_run.model_dump()})
+                    status_val = job.status
+                    notif = control_plane.create_notification(
+                        owner_id=owner_id,
+                        kind=f"job_{status_val}",
+                        title=f"{job.job_type} {status_val}",
+                        body=msg or f"Completed on {dev.device_name}.",
+                        run_id=job.result_run_id,
+                        job_id=job_id,
+                    )
+                    await device_hub.broadcast_to_owner(owner_id, {"type": "notification", "notification": notif.model_dump()})
+                    await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
                 elif msg_type == "job_error":
                     job_id = str(data.get("job_id") or "")
-                    err = str(data.get("error") or "Execution error")
-                    job = control_plane.update_job_status(job_id, owner_id, "failed", error=err)
-                    if job is not None:
-                        control_plane.append_job_event(job_id, owner_id, kind="error", message=err)
-                        control_plane.create_notification(
-                            owner_id=owner_id,
-                            kind="job_failed",
-                            title=f"{job.job_type} failed",
-                            body=err,
-                            job_id=job_id,
-                        )
-                        await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+                    err_msg = str(data.get("error") or "Execution error")
+                    job, val_err = control_plane.validate_and_fail_device_job(
+                        job_id,
+                        owner_id,
+                        dev.device_id,
+                        error=err_msg,
+                        job_type=data.get("job_type"),
+                        attempt=data.get("attempt"),
+                        dispatch_token=str(data.get("dispatch_token") or ""),
+                    )
+                    if val_err or job is None:
+                        await websocket.send_json({"type": "job_ack_error", "job_id": job_id, "error": val_err or "Rejected"})
+                        continue
+                    notif = control_plane.create_notification(
+                        owner_id=owner_id,
+                        kind="job_failed",
+                        title=f"{job.job_type} failed",
+                        body=err_msg,
+                        job_id=job_id,
+                    )
+                    await device_hub.broadcast_to_owner(owner_id, {"type": "notification", "notification": notif.model_dump()})
+                    await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
         except WebSocketDisconnect:
             pass
         finally:
             await device_hub.unregister_device(owner_id, dev.device_id, websocket)
+            requeued = control_plane.requeue_interrupted_jobs_for_device(
+                owner_id, dev.device_id, reason="Desktop disconnected before job completed."
+            )
+            for rj in requeued:
+                await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": rj.model_dump()})
 
     @app.websocket("/api/cloud/ws/client")
     async def cloud_ws_client(websocket: WebSocket) -> None:
@@ -1591,8 +1685,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if principal is None:
             await websocket.close(code=4401, reason="Unauthorized")
             return
+        readable_scopes = {"jobs:read", "runs:read", "notifications:read", "devices:read"}
+        if principal.auth_method == "device" and not (set(principal.scopes) & readable_scopes):
+            await websocket.close(code=4403, reason="Device token lacks any client read scope")
+            return
         await websocket.accept()
-        await device_hub.register_client(principal.user_id, websocket)
+        await device_hub.register_client(
+            principal.user_id,
+            websocket,
+            device_id=principal.device_id,
+            auth_method=principal.auth_method,
+            scopes=principal.scopes,
+        )
         try:
             while True:
                 await websocket.receive_text()

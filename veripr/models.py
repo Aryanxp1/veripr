@@ -101,6 +101,18 @@ FindingStatus = Literal[
 
 HumanDecision = Literal["pending", "approved", "rejected", "applied"]
 
+ApprovalSource = Literal[
+    "none",
+    "studio_ui",
+    "cloud_ui",
+    "vscode_ui",
+    "cli_human",
+    "mcp_agent",
+    "legacy",
+]
+
+TRUSTED_HUMAN_APPROVAL_SOURCES = frozenset({"studio_ui", "cloud_ui", "vscode_ui", "cli_human"})
+
 
 class PatchOverrideAudit(BaseModel):
     used: bool = False
@@ -137,6 +149,12 @@ class Finding(BaseModel):
     eval_verdict: EvalVerdict = Field(default_factory=EvalVerdict)
     status: FindingStatus = "verified"
     human_decision: HumanDecision = "pending"
+    human_decision_source: ApprovalSource = "none"
+    human_decision_actor: str = ""
+    human_decision_at: str = ""
+    human_decision_reason: str = ""
+    agent_recommended_decision: Literal["none", "approved", "rejected"] = "none"
+    agent_recommendation_reason: str = ""
     filter_reason: str = ""
     sandbox_verification: SandboxVerificationResult | None = None
     patch_override_audit: PatchOverrideAudit | None = None

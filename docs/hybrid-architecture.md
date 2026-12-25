@@ -100,8 +100,14 @@ npx expo export --platform android
 ### Release CI
 `.github/workflows/release-desktop-mobile.yml` builds the Windows MSVC Tauri 2 + PyInstaller NSIS installer on `windows-latest`, verifies the Android production bundle + Jest suite on `ubuntu-latest`, and on `v*` tags automatically packages and attaches `VeriPR_0.1.0_x64-setup.exe`, `veripr-desktop.exe`, `veripr-mobile-android-bundle.zip`, and `SHA256SUMS.txt` directly to the GitHub Release.
 
-## 5. Honest Limitations
-- **Windows desktop code signing:** Local/CI installers are unsigned unless signing certificates (`TAURI_SIGNING_PRIVATE_KEY` / EV cert) are supplied.
+## 5. Deployment Persistence & Single-Instance Scope
+- **SQLite WAL + in-memory WebSocket hub:** The cloud control plane runs cleanly on a single `uvicorn` worker (`--workers 1`). Do **not** scale to multiple workers/replicas while `DeviceConnectionHub` is in-memory and storage is SQLite.
+- **Render persistence:** [`render.yaml`](../render.yaml) defaults `VERIPR_DB_PATH` to `/tmp/veripr/veripr.db` (ephemeral on free tier). For durable pairing records, jobs, and synced runs across redeploys, attach a Render Persistent Disk and point `VERIPR_DB_PATH` to the mounted path.
+- **When to upgrade:** Migrate to Postgres (state) + Redis pub/sub (WS fan-out) only when multi-replica horizontal scaling or high concurrent tenant write throughput is required.
+
+## 6. Honest Limitations
+- **Windows desktop code signing:** Local/CI installers are unsigned unless signing certificates (`TAURI_SIGNING_PRIVATE_KEY` / EV cert) are supplied (Windows SmartScreen will prompt on first launch).
+- **Android APK signing:** Release CI builds a debug-signed sideloadable `.apk` (`assembleDebug`) for testing/judges; Google Play distribution requires a production release keystore (`EAS Build` or CI secrets).
 - **Push notifications:** Real Expo Push API dispatch (`https://exp.host/--/api/v2/push/send`) activates only when `VERIPR_ENABLE_EXPO_PUSH=1`; otherwise notifications persist in SQLite for in-app polling/WebSocket delivery without claiming push succeeded.
 - **Remote PR worker sandboxing:** Public cloud deployments (`VERIPR_PUBLIC_DEPLOY=1`) keep host patch mutations and sandbox execution disabled (`403`) unless dedicated isolated worker infrastructure is provisioned.
-- **Android APK / iOS IPA native binaries:** Building installable native `.apk`/`.ipa` requires either local Android SDK / macOS Xcode or EAS Build credentials. Locally we verify TypeScript typecheck, Jest tests, and production `expo export --platform android`.
+- **macOS / Linux desktop builds:** Tauri 2 shell targets Windows (`x86_64-pc-windows-msvc`) in release CI; macOS/Linux bundles require platform runners.

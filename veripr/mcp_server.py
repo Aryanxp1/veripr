@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from .trajectory import VeriPRTrajectLayer, validate_readonly_sql
 
 _SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 _SERVER_NAME = "veripr-mcp"
-_SERVER_VERSION = "0.1.0"
+_SERVER_VERSION = "0.2.0"
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
@@ -116,9 +117,14 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "veripr_decide_finding",
-        "description": "Record a human-in-the-loop approval or rejection (persisted to repo memory and TrajectDB).",
+        "description": (
+            "Record an automated agent triage recommendation ('approved' or 'rejected'). "
+            "Server-side policy prevents MCP agents from granting independent human approval: "
+            "approving a patch requires explicit human authorization in VeriPR Studio (/studio), "
+            "VS Code/Cursor, Mobile Companion, or `veripr decide` CLI before `veripr_apply_patch` can run."
+        ),
         "annotations": {
-            "title": "Approve or Reject Finding",
+            "title": "Record Agent Triage Recommendation",
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": True,
@@ -139,11 +145,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "veripr_apply_patch",
         "description": (
-            "Fail-closed patch application: refuses unless finding is verified, human-approved, single-target valid, "
-            "AND passed Docker --network=none verification (ran=true, ok=true, verification_status='verified')."
+            "Fail-closed patch application enforced server-side: refuses unless the finding is verified, "
+            "approved by an independent trusted human surface (Studio UI, VS Code/Cursor, Mobile Companion, or CLI — "
+            "never MCP), passes single-target validation, AND passed offline Docker --network=none verification "
+            "(ran=true, ok=true, verification_status='verified')."
         ),
         "annotations": {
-            "title": "Apply Docker-Verified Patch",
+            "title": "Apply Human-Approved Docker-Verified Patch",
             "readOnlyHint": False,
             "destructiveHint": True,
             "idempotentHint": False,
@@ -341,7 +349,27 @@ class McpServer:
             "repos_count": len(self.memory.list_repos(limit=500)),
         }
 
+    def _validate_tool_args(self, name: str, args: dict[str, Any]) -> str | None:
+        tool_def = next((t for t in MCP_TOOLS if t["name"] == name), None)
+        if tool_def is None:
+            return None
+        schema = tool_def.get("inputSchema") or {}
+        props = schema.get("properties") or {}
+        if schema.get("additionalProperties") is False:
+            extra = sorted(k for k in args.keys() if k not in props)
+            if extra:
+                return f"Unexpected argument(s) for {name}: {', '.join(extra)}"
+        for req_key in schema.get("required") or []:
+            val = args.get(req_key)
+            if val is None or (isinstance(val, str) and not val.strip()):
+                return f"Missing required argument '{req_key}' for {name}"
+        return None
+
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        arg_err = self._validate_tool_args(name, args)
+        if arg_err:
+            return _tool_result({"ok": False, "error": arg_err}, is_error=True)
+
         if name == "veripr_status":
             return _tool_result(self._build_status_payload())
 
@@ -420,26 +448,37 @@ class McpServer:
             finding = _find_finding(run, finding_id)
             if finding is None:
                 return _tool_result({"ok": False, "error": f"Finding not found: {finding_id}"}, is_error=True)
-            finding.human_decision = decision  # type: ignore[assignment]
+            finding.agent_recommended_decision = decision  # type: ignore[assignment]
+            finding.agent_recommendation_reason = reason or f"Recommended by MCP agent at {datetime.now(timezone.utc).isoformat()}"
             self.memory.save_run(run)
-            if decision == "rejected":
-                self.memory.record_feedback(
-                    repo_path=run.repo_path,
-                    path=finding.path,
-                    title=finding.title,
-                    existing_code=finding.existing_code,
-                    decision="rejected",
-                    rule_matched=finding.rule_matched,
-                    reason=reason,
-                    owner_id=run.owner_id or "local",
+            if decision == "approved":
+                return _tool_result(
+                    {
+                        "ok": False,
+                        "requires_human_approval": True,
+                        "run_id": run.run_id,
+                        "finding_id": finding.id,
+                        "human_decision": finding.human_decision,
+                        "human_decision_source": finding.human_decision_source,
+                        "agent_recommended_decision": "approved",
+                        "error": (
+                            "Automated MCP agents cannot grant independent human approval. "
+                            "Approve in VeriPR Studio (/studio), VS Code/Cursor, Mobile Companion, "
+                            "or `veripr decide` CLI before calling veripr_apply_patch."
+                        ),
+                        "cli_hint": f"veripr decide {run.run_id} {finding.id} --decision approved",
+                    },
+                    is_error=True,
                 )
-            self.traject_layer.record_feedback_event(run, finding, decision, reason)
             return _tool_result(
                 {
                     "ok": True,
+                    "recorded_as": "agent_recommendation",
                     "run_id": run.run_id,
                     "finding_id": finding.id,
                     "human_decision": finding.human_decision,
+                    "human_decision_source": finding.human_decision_source,
+                    "agent_recommended_decision": "rejected",
                     "reason": reason,
                 }
             )
@@ -453,7 +492,12 @@ class McpServer:
             finding = _find_finding(run, finding_id)
             if finding is None:
                 return _tool_result({"ok": False, "error": f"Finding not found: {finding_id}"}, is_error=True)
-            ok, message = apply_approved_patch(run.repo_path, finding, allow_unverified_override=False)
+            ok, message = apply_approved_patch(
+                run.repo_path,
+                finding,
+                allow_unverified_override=False,
+                require_trusted_approval_source=True,
+            )
             if not ok:
                 return _tool_result({"ok": False, "applied": False, "error": message}, is_error=True)
             finding.human_decision = "applied"

@@ -13,7 +13,7 @@ import httpx
 
 from .anchor import validate_patch_targets
 from .diff_parser import is_sensitive_repo_path, parse_unified_diff
-from .models import DiffFile, Finding, PatchOverrideAudit
+from .models import DiffFile, Finding, PatchOverrideAudit, TRUSTED_HUMAN_APPROVAL_SOURCES
 from .paths import resolve_veripr_home
 
 _SLUG_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -362,6 +362,7 @@ def apply_approved_patch(
     allow_unverified_override: bool = False,
     override_reason: str = "",
     override_actor: str = "local",
+    require_trusted_approval_source: bool = False,
 ) -> tuple[bool, str]:
     """
     Fail-closed patch application: requires verified finding, human approval, single-target safety,
@@ -373,6 +374,16 @@ def apply_approved_patch(
         return False, f"Refusing patch apply: finding status is {finding.status}, not verified."
     if finding.human_decision != "approved":
         return False, f"Refusing patch apply: human approval required (current={finding.human_decision})."
+    if finding.human_decision_source == "mcp_agent":
+        return False, (
+            "Refusing patch apply: automated MCP agent approvals are not trusted as independent human authorization. "
+            "Approve in VeriPR Studio, VS Code/Cursor, Mobile Companion, or `veripr decide` CLI first."
+        )
+    if require_trusted_approval_source and finding.human_decision_source not in TRUSTED_HUMAN_APPROVAL_SOURCES:
+        return False, (
+            f"Refusing patch apply: trusted human approval provenance is required "
+            f"(current source={finding.human_decision_source!r}; approve in Studio UI, VS Code/Cursor, Mobile Companion, or CLI)."
+        )
     if not finding.patch_diff.strip():
         return False, "Finding has no generated patch diff."
     if finding.patch_valid is False:

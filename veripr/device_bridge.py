@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import uuid
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse, urlunparse
 
@@ -32,6 +34,13 @@ def to_device_ws_url(cloud_url: str) -> str:
     return urlunparse((scheme, parsed.netloc, path, "", "", ""))
 
 
+def _load_owned_run(memory: VeriPRMemoryStore, run_id: str, owner_id: str):
+    run = memory.get_run(run_id, owner_id=owner_id)
+    if run is None and owner_id == "local":
+        run = memory.get_run(run_id, owner_id="local")
+    return run
+
+
 def handle_dispatched_frame(
     frame: dict[str, Any],
     *,
@@ -41,28 +50,34 @@ def handle_dispatched_frame(
     config_path: str | None = None,
     emit_progress: Callable[[dict[str, Any]], None] | None = None,
     agent_factory: Callable[[str | None], VeriPRAgent] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """
     Execute a single strict-allowlisted job dispatched from the Cloud Control Plane.
-    Enforces allowed_repos, rejects unknown types / shell keys, and NEVER overrides fail-closed patch verification.
+    Enforces allowed_repos, rejects unknown types / shell keys, binds frames to (job_id, job_type, attempt, dispatch_token),
+    and NEVER overrides fail-closed patch verification.
     """
     job_id = str(frame.get("job_id") or "")
     job_type = str(frame.get("job_type") or "")
+    attempt = int(frame["attempt"]) if frame.get("attempt") is not None else None
+    dispatch_token = str(frame.get("dispatch_token") or "")
     payload = frame.get("payload") if isinstance(frame.get("payload"), dict) else {}
 
-    if any(k in payload for k in _FORBIDDEN_PAYLOAD_KEYS):
+    def _err_frame(code: str, error: str) -> dict[str, Any]:
         return WsJobErrorFrame(
             job_id=job_id,
-            code="forbidden_payload",
-            error="Arbitrary shell or command execution payloads are strictly forbidden.",
+            job_type=job_type if job_type in _ALLOWED_JOB_TYPES else None,  # type: ignore[arg-type]
+            attempt=attempt,
+            dispatch_token=dispatch_token,
+            code=code,
+            error=error,
         ).model_dump()
 
+    if any(k in payload for k in _FORBIDDEN_PAYLOAD_KEYS):
+        return _err_frame("forbidden_payload", "Arbitrary shell or command execution payloads are strictly forbidden.")
+
     if job_type not in _ALLOWED_JOB_TYPES:
-        return WsJobErrorFrame(
-            job_id=job_id,
-            code="unsupported_job_type",
-            error=f"Job type {job_type!r} is not allowed on local desktop bridge.",
-        ).model_dump()
+        return _err_frame("unsupported_job_type", f"Job type {job_type!r} is not allowed on local desktop bridge.")
 
     cfg = load_desktop_config(config_path)
     allowed_repos = list(cfg.get("allowed_repos") or [])
@@ -73,11 +88,7 @@ def handle_dispatched_frame(
             pr_ref_raw = payload.get("pr_ref") or None
             resolved_dir, resolved_pr, is_remote = resolve_target_input(repo_path_raw, pr_ref=pr_ref_raw)
             if not is_remote and not is_repo_path_allowed(str(resolved_dir), allowed_repos):
-                return WsJobErrorFrame(
-                    job_id=job_id,
-                    code="repo_not_allowed",
-                    error=f"Repository path {resolved_dir} is not in desktop allowed_repos.",
-                ).model_dump()
+                return _err_frame("repo_not_allowed", f"Repository path {resolved_dir} is not in desktop allowed_repos.")
             model = payload.get("model") or None
             mode = str(payload.get("mode") or "auto")
             eff_mode = "auto" if (is_remote and mode in ("workspace", "staged")) else mode
@@ -88,6 +99,10 @@ def handle_dispatched_frame(
                     emit_progress(
                         WsJobProgressFrame(
                             job_id=job_id,
+                            job_type="review_local",
+                            attempt=attempt,
+                            dispatch_token=dispatch_token,
+                            event_id=f"ev-{uuid.uuid4().hex[:12]}",
                             kind=str(ev.get("kind") or "step"),
                             message=str(ev.get("label") or ev.get("message") or "Step completed"),
                             data=ev if isinstance(ev, dict) else {},
@@ -100,10 +115,14 @@ def handle_dispatched_frame(
                 pr_ref=resolved_pr,
                 owner_id=owner_id,
                 on_event=_on_ev,
+                should_stop=should_stop,
             )
             synced = build_minimal_synced_run(run, device_id=device_id)
             return WsJobResultFrame(
                 job_id=job_id,
+                job_type="review_local",
+                attempt=attempt,
+                dispatch_token=dispatch_token,
                 ok=True,
                 message=f"Review completed: {synced.verified_count} verified, {synced.quarantined_count} quarantined.",
                 synced_run=synced,
@@ -112,18 +131,21 @@ def handle_dispatched_frame(
         if job_type == "verify_sandbox":
             run_id = str(payload.get("run_id") or "")
             finding_id = str(payload.get("finding_id") or "")
-            run = memory.get_run(run_id, owner_id=owner_id) or memory.get_run(run_id, owner_id="local")
+            run = _load_owned_run(memory, run_id, owner_id)
             if run is None:
-                return WsJobErrorFrame(job_id=job_id, code="not_found", error=f"Run {run_id} not found.").model_dump()
+                return _err_frame("not_found", f"Run {run_id} not found.")
             finding = next((f for f in run.findings if f.id == finding_id), None)
             if finding is None:
-                return WsJobErrorFrame(job_id=job_id, code="not_found", error=f"Finding {finding_id} not found.").model_dump()
+                return _err_frame("not_found", f"Finding {finding_id} not found.")
             res = verify_patch_in_sandbox(run.repo_path, finding)
             finding.sandbox_verification = res
             memory.save_run(run)
             synced = build_minimal_synced_run(run, device_id=device_id)
             return WsJobResultFrame(
                 job_id=job_id,
+                job_type="verify_sandbox",
+                attempt=attempt,
+                dispatch_token=dispatch_token,
                 ok=res.ok,
                 message=res.summary,
                 synced_run=synced,
@@ -136,14 +158,18 @@ def handle_dispatched_frame(
             decision = str(payload.get("decision") or "")
             reason = str(payload.get("reason") or "")
             if decision not in {"approved", "rejected"}:
-                return WsJobErrorFrame(job_id=job_id, code="invalid_decision", error=f"Invalid decision: {decision!r}").model_dump()
-            run = memory.get_run(run_id, owner_id=owner_id) or memory.get_run(run_id, owner_id="local")
+                return _err_frame("invalid_decision", f"Invalid decision: {decision!r}")
+            run = _load_owned_run(memory, run_id, owner_id)
             if run is None:
-                return WsJobErrorFrame(job_id=job_id, code="not_found", error=f"Run {run_id} not found.").model_dump()
+                return _err_frame("not_found", f"Run {run_id} not found.")
             finding = next((f for f in run.findings if f.id == finding_id), None)
             if finding is None:
-                return WsJobErrorFrame(job_id=job_id, code="not_found", error=f"Finding {finding_id} not found.").model_dump()
+                return _err_frame("not_found", f"Finding {finding_id} not found.")
             finding.human_decision = decision  # type: ignore[assignment]
+            finding.human_decision_source = "cloud_ui"
+            finding.human_decision_actor = owner_id
+            finding.human_decision_at = datetime.now(timezone.utc).isoformat()
+            finding.human_decision_reason = reason
             memory.record_feedback(
                 repo_path=run.repo_path,
                 path=finding.path,
@@ -158,6 +184,9 @@ def handle_dispatched_frame(
             synced = build_minimal_synced_run(run, device_id=device_id)
             return WsJobResultFrame(
                 job_id=job_id,
+                job_type="decision",
+                attempt=attempt,
+                dispatch_token=dispatch_token,
                 ok=True,
                 message=f"Recorded decision '{decision}' for {finding_id}.",
                 synced_run=synced,
@@ -167,35 +196,35 @@ def handle_dispatched_frame(
         run_id = str(payload.get("run_id") or "")
         finding_id = str(payload.get("finding_id") or "")
         if payload.get("allow_unverified_override"):
-            return WsJobErrorFrame(
-                job_id=job_id,
-                code="override_forbidden",
-                error="Unverified patch overrides are strictly forbidden over the remote device bridge.",
-            ).model_dump()
-        run = memory.get_run(run_id, owner_id=owner_id) or memory.get_run(run_id, owner_id="local")
+            return _err_frame("override_forbidden", "Unverified patch overrides are strictly forbidden over the remote device bridge.")
+        run = _load_owned_run(memory, run_id, owner_id)
         if run is None:
-            return WsJobErrorFrame(job_id=job_id, code="not_found", error=f"Run {run_id} not found.").model_dump()
+            return _err_frame("not_found", f"Run {run_id} not found.")
         finding = next((f for f in run.findings if f.id == finding_id), None)
         if finding is None:
-            return WsJobErrorFrame(job_id=job_id, code="not_found", error=f"Finding {finding_id} not found.").model_dump()
+            return _err_frame("not_found", f"Finding {finding_id} not found.")
         ok, msg = apply_approved_patch(
             run.repo_path,
             finding,
             allow_unverified_override=False,
+            require_trusted_approval_source=True,
         )
         if not ok:
-            return WsJobErrorFrame(job_id=job_id, code="patch_refused", error=msg).model_dump()
+            return _err_frame("patch_refused", msg)
         finding.human_decision = "applied"
         memory.save_run(run)
         synced = build_minimal_synced_run(run, device_id=device_id)
         return WsJobResultFrame(
             job_id=job_id,
+            job_type="apply_patch",
+            attempt=attempt,
+            dispatch_token=dispatch_token,
             ok=True,
             message=msg,
             synced_run=synced,
         ).model_dump()
     except Exception as exc:
-        return WsJobErrorFrame(job_id=job_id, code="execution_error", error=str(exc)).model_dump()
+        return _err_frame("execution_error", str(exc))
 
 
 class LocalDeviceBridge:
@@ -209,6 +238,8 @@ class LocalDeviceBridge:
         self._connected = False
         self._last_error = ""
         self._lock = threading.Lock()
+        self._seen_dispatches: set[tuple[str, int]] = set()
+        self._cancel_flags: dict[str, threading.Event] = {}
 
     def status(self) -> dict[str, Any]:
         cloud_url = self.secret_store.get_secret("CLOUD_URL") or ""
@@ -297,24 +328,42 @@ class LocalDeviceBridge:
                             except asyncio.TimeoutError:
                                 continue
                             frame = json.loads(raw_msg) if isinstance(raw_msg, str) else {}
-                            if frame.get("type") == "job_dispatch":
+                            if frame.get("type") == "job_cancel":
+                                cid = str(frame.get("job_id") or "")
+                                if cid in self._cancel_flags:
+                                    self._cancel_flags[cid].set()
+                            elif frame.get("type") == "job_dispatch":
+                                jid = str(frame.get("job_id") or "")
+                                att = int(frame.get("attempt") or 1)
+                                dedupe_key = (jid, att)
+                                if dedupe_key in self._seen_dispatches:
+                                    continue
+                                if len(self._seen_dispatches) > 512:
+                                    self._seen_dispatches.clear()
+                                self._seen_dispatches.add(dedupe_key)
+                                cancel_ev = threading.Event()
+                                self._cancel_flags[jid] = cancel_ev
                                 loop = asyncio.get_running_loop()
 
                                 def _send_progress(prog: dict[str, Any]) -> None:
                                     fut: Awaitable[Any] = ws.send(json.dumps(prog))
                                     asyncio.run_coroutine_threadsafe(fut, loop)
 
-                                result = await loop.run_in_executor(
-                                    None,
-                                    lambda: handle_dispatched_frame(
-                                        frame,
-                                        device_id=device_id,
-                                        owner_id=owner_id,
-                                        memory=self.memory,
-                                        emit_progress=_send_progress,
-                                    ),
-                                )
-                                await ws.send(json.dumps(result))
+                                try:
+                                    result = await loop.run_in_executor(
+                                        None,
+                                        lambda: handle_dispatched_frame(
+                                            frame,
+                                            device_id=device_id,
+                                            owner_id=owner_id,
+                                            memory=self.memory,
+                                            emit_progress=_send_progress,
+                                            should_stop=cancel_ev.is_set,
+                                        ),
+                                    )
+                                    await ws.send(json.dumps(result))
+                                finally:
+                                    self._cancel_flags.pop(jid, None)
                     finally:
                         hb_task.cancel()
             except Exception as exc:

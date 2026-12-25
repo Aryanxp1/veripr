@@ -160,6 +160,32 @@ def test_mcp_decide_and_client_configs(tmp_path: Path) -> None:
     _seed_run(db_path, repo_dir)
 
     server = McpServer(db_path=db_path)
+
+    # MCP agent MUST NOT be able to grant independent human approval
+    approve_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "veripr_decide_finding",
+                "arguments": {"run_id": "run_mcp_seed", "finding_id": "f-unapproved", "decision": "approved", "reason": "looks safe"},
+            },
+        }
+    )
+    assert approve_resp is not None
+    assert approve_resp["result"]["isError"] is True
+    approve_data = json.loads(approve_resp["result"]["content"][0]["text"])
+    assert approve_data["requires_human_approval"] is True
+    assert approve_data["human_decision"] == "pending"
+    assert approve_data["agent_recommended_decision"] == "approved"
+
+    stored_after_approve = VeriPRMemoryStore(db_path).get_run("run_mcp_seed")
+    assert stored_after_approve is not None
+    assert stored_after_approve.findings[0].human_decision == "pending"
+    assert stored_after_approve.findings[0].agent_recommended_decision == "approved"
+
+    # Reject via MCP records agent recommendation without silently overwriting human_decision
     resp = server.handle_message(
         {
             "jsonrpc": "2.0",
@@ -174,11 +200,30 @@ def test_mcp_decide_and_client_configs(tmp_path: Path) -> None:
     assert resp is not None
     assert resp["result"]["isError"] is False
     data = json.loads(resp["result"]["content"][0]["text"])
-    assert data["human_decision"] == "rejected"
+    assert data["recorded_as"] == "agent_recommendation"
+    assert data["human_decision"] == "pending"
+    assert data["agent_recommended_decision"] == "rejected"
+
+    # Unknown extra arguments rejected by schema validator
+    extra_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "veripr_get_evidence",
+                "arguments": {"run_id": "run_mcp_seed", "unexpected_flag": True},
+            },
+        }
+    )
+    assert extra_resp is not None
+    assert extra_resp["result"]["isError"] is True
+    assert "unexpected argument" in extra_resp["result"]["content"][0]["text"].lower()
 
     stored = VeriPRMemoryStore(db_path).get_run("run_mcp_seed")
     assert stored is not None
-    assert stored.findings[0].human_decision == "rejected"
+    assert stored.findings[0].human_decision == "pending"
+    assert stored.findings[0].agent_recommended_decision == "rejected"
 
     configs = generate_mcp_client_configs(db_path=db_path)
     assert set(configs.keys()) == {"claude", "cursor", "vscode", "codex", "antigravity"}

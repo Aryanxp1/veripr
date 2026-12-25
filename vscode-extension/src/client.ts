@@ -91,7 +91,10 @@ export class VeriPRClient {
   }
 
   private headers(): Record<string, string> {
-    const h: Record<string, string> = { 'Content-Type': 'application/json' };
+    const h: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-VeriPR-Client': 'vscode',
+    };
     if (this.apiToken.trim()) {
       h.Authorization = `Bearer ${this.apiToken.trim()}`;
     }

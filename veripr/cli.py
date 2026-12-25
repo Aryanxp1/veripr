@@ -585,6 +585,11 @@ def _cmd_decide(args: argparse.Namespace) -> int:
         print(f"Finding not found: {args.finding_id}", file=sys.stderr)
         return 1
     finding.human_decision = args.decision
+    finding.human_decision_source = "cli_human"
+    finding.human_decision_actor = "cli"
+    from datetime import datetime, timezone
+    finding.human_decision_at = datetime.now(timezone.utc).isoformat()
+    finding.human_decision_reason = args.reason or ""
     memory.record_feedback(
         repo_path=run.repo_path,
         path=finding.path,
@@ -638,7 +643,12 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         print(f"Finding not found: {args.finding_id}", file=sys.stderr)
         return 1
     if args.approve:
+        from datetime import datetime, timezone
         finding.human_decision = "approved"
+        finding.human_decision_source = "cli_human"
+        finding.human_decision_actor = "cli"
+        finding.human_decision_at = datetime.now(timezone.utc).isoformat()
+        finding.human_decision_reason = "Approved via veripr apply-patch --approve"
     ok, msg = apply_approved_patch(
         run.repo_path,
         finding,

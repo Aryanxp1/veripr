@@ -39,7 +39,7 @@ class DeviceCapabilities(BaseModel):
     future_agi: bool = False
     secret_store: str = ""
     platform: str = ""
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
 
 
 class PairingStartRequest(BaseModel):
@@ -123,6 +123,8 @@ class JobRecord(BaseModel):
     execution_target: ExecutionTarget
     target_device_id: str | None = None
     status: JobStatus = "queued"
+    attempt_count: int = 0
+    max_attempts: int = 3
     payload: dict[str, Any] = Field(default_factory=dict)
     result_run_id: str | None = None
     error: str = ""
@@ -277,12 +279,18 @@ class WsJobDispatchFrame(BaseModel):
     type: Literal["job_dispatch"] = "job_dispatch"
     job_id: str
     job_type: JobType
+    attempt: int = 1
+    dispatch_token: str = ""
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class WsJobProgressFrame(BaseModel):
     type: Literal["job_progress"] = "job_progress"
     job_id: str
+    job_type: JobType | None = None
+    attempt: int | None = None
+    dispatch_token: str = ""
+    event_id: str = ""
     kind: str = "step"
     message: str
     data: dict[str, Any] = Field(default_factory=dict)
@@ -291,6 +299,9 @@ class WsJobProgressFrame(BaseModel):
 class WsJobResultFrame(BaseModel):
     type: Literal["job_result"] = "job_result"
     job_id: str
+    job_type: JobType | None = None
+    attempt: int | None = None
+    dispatch_token: str = ""
     ok: bool = True
     message: str = ""
     synced_run: SyncedRunPayload | None = None
@@ -300,6 +311,9 @@ class WsJobResultFrame(BaseModel):
 class WsJobErrorFrame(BaseModel):
     type: Literal["job_error"] = "job_error"
     job_id: str
+    job_type: JobType | None = None
+    attempt: int | None = None
+    dispatch_token: str = ""
     error: str
     code: str = "execution_error"
 

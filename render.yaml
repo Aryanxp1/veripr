@@ -13,6 +13,10 @@ services:
         value: 20.18.1
       - key: VERIPR_PUBLIC_DEPLOY
         value: "1"
+      - key: VERIPR_DB_PATH
+        value: /tmp/veripr/veripr.db
+      - key: VERIPR_SINGLE_INSTANCE_NOTE
+        value: "Single uvicorn worker (--workers 1) required while SQLite WAL and in-memory WS hub are used; attach a Render Persistent Disk and point VERIPR_DB_PATH to it for durability across redeploys."
       - key: VERIPR_API_KEYS
         sync: false
       - key: VERIPR_SESSION_SECRET

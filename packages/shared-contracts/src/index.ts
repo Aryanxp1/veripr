@@ -122,6 +122,8 @@ export interface JobRecord {
   execution_target: ExecutionTarget;
   target_device_id: string | null;
   status: JobStatus;
+  attempt_count: number;
+  max_attempts: number;
   payload: Record<string, unknown>;
   result_run_id: string | null;
   error: string;
@@ -276,12 +278,18 @@ export interface WsJobDispatchFrame {
   type: 'job_dispatch';
   job_id: string;
   job_type: JobType;
+  attempt?: number;
+  dispatch_token?: string;
   payload: Record<string, unknown>;
 }
 
 export interface WsJobProgressFrame {
   type: 'job_progress';
   job_id: string;
+  job_type?: JobType | null;
+  attempt?: number | null;
+  dispatch_token?: string;
+  event_id?: string;
   kind: string;
   message: string;
   data: Record<string, unknown>;
@@ -290,6 +298,9 @@ export interface WsJobProgressFrame {
 export interface WsJobResultFrame {
   type: 'job_result';
   job_id: string;
+  job_type?: JobType | null;
+  attempt?: number | null;
+  dispatch_token?: string;
   ok: boolean;
   message: string;
   synced_run?: SyncedRunPayload | null;
@@ -299,6 +310,9 @@ export interface WsJobResultFrame {
 export interface WsJobErrorFrame {
   type: 'job_error';
   job_id: string;
+  job_type?: JobType | null;
+  attempt?: number | null;
+  dispatch_token?: string;
   error: string;
   code: string;
 }

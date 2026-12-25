@@ -242,6 +242,10 @@ class ControlPlaneStore:
                     execution_target TEXT NOT NULL,
                     target_device_id TEXT,
                     status TEXT NOT NULL,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 3,
+                    dispatch_token TEXT NOT NULL DEFAULT '',
+                    dedupe_event_ids_json TEXT NOT NULL DEFAULT '[]',
                     payload_json TEXT NOT NULL,
                     result_run_id TEXT,
                     error TEXT NOT NULL DEFAULT '',
@@ -282,6 +286,19 @@ class ControlPlaneStore:
                 CREATE INDEX IF NOT EXISTS idx_cp_notifs_owner ON cp_notifications(owner_id, created_at DESC);
                 """
             )
+            # Safe idempotent migrations for existing SQLite databases
+            existing_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(cp_jobs)").fetchall()
+            }
+            for col_name, col_def in (
+                ("attempt_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("max_attempts", "INTEGER NOT NULL DEFAULT 3"),
+                ("dispatch_token", "TEXT NOT NULL DEFAULT ''"),
+                ("dedupe_event_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE cp_jobs ADD COLUMN {col_name} {col_def}")
 
     def _row_to_device(self, row: sqlite3.Row, *, online_ids: set[str] | None = None) -> DeviceRecord:
         did = str(row["device_id"])
@@ -388,10 +405,12 @@ class ControlPlaneStore:
             scopes = json.loads(row["requested_scopes_json"])
             owner_id = str(row["owner_id"])
 
-            conn.execute(
-                "UPDATE cp_pairing_sessions SET consumed_at = ? WHERE pairing_id = ?",
+            cur = conn.execute(
+                "UPDATE cp_pairing_sessions SET consumed_at = ? WHERE pairing_id = ? AND consumed_at IS NULL",
                 (now.isoformat(), str(row["pairing_id"])),
             )
+            if cur.rowcount != 1:
+                raise ValueError("Pairing code has already been used.")
             conn.execute(
                 """
                 INSERT INTO cp_devices
@@ -497,6 +516,7 @@ class ControlPlaneStore:
 
     def _row_to_job(self, row: sqlite3.Row) -> JobRecord:
         raw_events = json.loads(row["events_json"] or "[]")
+        keys = set(row.keys())
         return JobRecord(
             job_id=str(row["job_id"]),
             owner_id=str(row["owner_id"]),
@@ -504,6 +524,8 @@ class ControlPlaneStore:
             execution_target=row["execution_target"],
             target_device_id=row["target_device_id"],
             status=row["status"],
+            attempt_count=int(row["attempt_count"]) if "attempt_count" in keys else 0,
+            max_attempts=int(row["max_attempts"]) if "max_attempts" in keys else 3,
             payload=json.loads(row["payload_json"] or "{}"),
             result_run_id=row["result_run_id"],
             error=str(row["error"] or ""),
@@ -636,10 +658,415 @@ class ControlPlaneStore:
             new_status="cancelled",
         )
 
+    def mark_job_dispatched(
+        self,
+        job_id: str,
+        owner_id: str,
+        device_id: str,
+    ) -> tuple[JobRecord | None, str]:
+        """Atomically move a queued job targeting device_id to dispatched with a fresh dispatch_token."""
+        now = _utcnow_iso()
+        dispatch_token = secrets.token_hex(16)
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ? AND target_device_id = ?",
+                (job_id, owner_id, device_id),
+            ).fetchone()
+            if not row or str(row["status"]) != "queued":
+                return None, ""
+            if str(row["execution_target"]) != "local_desktop":
+                return None, ""
+            next_attempt = int(row["attempt_count"] or 0) + 1
+            events = json.loads(row["events_json"] or "[]")
+            events.append(
+                JobEvent(
+                    seq=len(events) + 1,
+                    kind="dispatched",
+                    message=f"Dispatched attempt {next_attempt} to desktop {device_id}.",
+                    created_at=now,
+                    data={"attempt": next_attempt},
+                ).model_dump()
+            )
+            events = events[-100:]
+            cur = conn.execute(
+                """
+                UPDATE cp_jobs
+                SET status = 'dispatched', attempt_count = ?, dispatch_token = ?, events_json = ?, updated_at = ?
+                WHERE job_id = ? AND owner_id = ? AND target_device_id = ? AND status = 'queued'
+                """,
+                (next_attempt, dispatch_token, json.dumps(events), now, job_id, owner_id, device_id),
+            )
+            if cur.rowcount != 1:
+                return None, ""
+            updated = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_job(updated), dispatch_token
+
+    def list_queued_jobs_for_device(self, owner_id: str, device_id: str, limit: int = 50) -> list[JobRecord]:
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM cp_jobs
+                WHERE owner_id = ? AND target_device_id = ? AND execution_target = 'local_desktop' AND status = 'queued'
+                ORDER BY created_at ASC LIMIT ?
+                """,
+                (owner_id, device_id, limit),
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
+    def requeue_interrupted_jobs_for_device(
+        self,
+        owner_id: str,
+        device_id: str,
+        *,
+        reason: str = "Desktop disconnected while job was in flight.",
+    ) -> list[JobRecord]:
+        """Requeue interrupted dispatched/running jobs up to max_attempts; fail permanently if exhausted."""
+        now = _utcnow_iso()
+        changed: list[JobRecord] = []
+        exhausted: list[JobRecord] = []
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM cp_jobs
+                WHERE owner_id = ? AND target_device_id = ? AND execution_target = 'local_desktop'
+                  AND status IN ('dispatched', 'running')
+                ORDER BY created_at ASC
+                """,
+                (owner_id, device_id),
+            ).fetchall()
+            for row in rows:
+                attempts = int(row["attempt_count"] or 0)
+                max_att = max(1, int(row["max_attempts"] or 3))
+                events = json.loads(row["events_json"] or "[]")
+                if attempts < max_att:
+                    next_status = "queued"
+                    events.append(
+                        JobEvent(
+                            seq=len(events) + 1,
+                            kind="requeued",
+                            message=f"{reason} Requeued for retry ({attempts}/{max_att}).",
+                            created_at=now,
+                        ).model_dump()
+                    )
+                    err_val = ""
+                else:
+                    next_status = "failed"
+                    err_val = f"{reason} Exceeded max attempts ({attempts}/{max_att})."
+                    events.append(
+                        JobEvent(
+                            seq=len(events) + 1,
+                            kind="failed",
+                            message=err_val,
+                            created_at=now,
+                        ).model_dump()
+                    )
+                events = events[-100:]
+                conn.execute(
+                    """
+                    UPDATE cp_jobs
+                    SET status = ?, dispatch_token = '', error = ?, events_json = ?, updated_at = ?
+                    WHERE job_id = ? AND owner_id = ? AND status IN ('dispatched', 'running')
+                    """,
+                    (next_status, err_val, json.dumps(events), now, str(row["job_id"]), owner_id),
+                )
+                upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (str(row["job_id"]),)).fetchone()
+                if upd:
+                    rec = self._row_to_job(upd)
+                    changed.append(rec)
+                    if next_status == "failed":
+                        exhausted.append(rec)
+        for job in exhausted:
+            self.create_notification(
+                owner_id=owner_id,
+                kind="job_failed",
+                title=f"{job.job_type} failed",
+                body=job.error,
+                job_id=job.job_id,
+            )
+        return changed
+
+    def fail_jobs_for_revoked_device(self, owner_id: str, device_id: str) -> list[JobRecord]:
+        now = _utcnow_iso()
+        failed: list[JobRecord] = []
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM cp_jobs
+                WHERE owner_id = ? AND target_device_id = ? AND status IN ('queued', 'dispatched', 'running')
+                """,
+                (owner_id, device_id),
+            ).fetchall()
+            for row in rows:
+                events = json.loads(row["events_json"] or "[]")
+                msg = f"Target device {device_id} was revoked."
+                events.append(
+                    JobEvent(seq=len(events) + 1, kind="failed", message=msg, created_at=now).model_dump()
+                )
+                events = events[-100:]
+                conn.execute(
+                    """
+                    UPDATE cp_jobs
+                    SET status = 'failed', dispatch_token = '', error = ?, events_json = ?, updated_at = ?
+                    WHERE job_id = ? AND owner_id = ?
+                    """,
+                    (msg, json.dumps(events), now, str(row["job_id"]), owner_id),
+                )
+                upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (str(row["job_id"]),)).fetchone()
+                if upd:
+                    failed.append(self._row_to_job(upd))
+        return failed
+
+    def _validate_device_job_row(
+        self,
+        row: sqlite3.Row | None,
+        *,
+        owner_id: str,
+        device_id: str,
+        job_type: str | None = None,
+        attempt: int | None = None,
+        dispatch_token: str = "",
+    ) -> str | None:
+        if row is None:
+            return "Job not found for authenticated owner."
+        if str(row["owner_id"]) != owner_id:
+            return "Job owner mismatch."
+        if str(row["execution_target"]) != "local_desktop":
+            return "Device cannot report status for non-desktop job."
+        if str(row["target_device_id"] or "") != device_id:
+            return "Job is not assigned to this device."
+        if str(row["status"]) not in {"dispatched", "running"}:
+            return f"Job is not active/dispatched (current status={row['status']})."
+        if job_type is not None and str(row["job_type"]) != str(job_type):
+            return f"Job type mismatch (expected={row['job_type']}, got={job_type})."
+        expected_tok = str(row["dispatch_token"] or "")
+        if expected_tok:
+            if not dispatch_token or not hmac.compare_digest(expected_tok, dispatch_token):
+                return "Invalid or stale dispatch_token for job."
+        if attempt is not None and int(row["attempt_count"] or 0) > 0 and int(attempt) != int(row["attempt_count"]):
+            return f"Job attempt mismatch (expected={row['attempt_count']}, got={attempt})."
+        return None
+
+    def validate_and_record_device_progress(
+        self,
+        job_id: str,
+        owner_id: str,
+        device_id: str,
+        *,
+        job_type: str | None = None,
+        attempt: int | None = None,
+        dispatch_token: str = "",
+        event_id: str = "",
+        kind: str = "step",
+        message: str = "",
+        data: dict[str, Any] | None = None,
+    ) -> tuple[JobRecord | None, str]:
+        now = _utcnow_iso()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ?",
+                (job_id, owner_id),
+            ).fetchone()
+            err = self._validate_device_job_row(
+                row,
+                owner_id=owner_id,
+                device_id=device_id,
+                job_type=job_type,
+                attempt=attempt,
+                dispatch_token=dispatch_token,
+            )
+            if err:
+                return None, err
+            dedupe = json.loads(row["dedupe_event_ids_json"] or "[]")
+            if event_id and event_id in dedupe:
+                return self._row_to_job(row), ""
+            if event_id:
+                dedupe.append(event_id)
+                dedupe = dedupe[-200:]
+            events = json.loads(row["events_json"] or "[]")
+            events.append(
+                JobEvent(
+                    seq=len(events) + 1,
+                    kind=kind,
+                    message=message[:500],
+                    created_at=now,
+                    data=data or {},
+                ).model_dump()
+            )
+            events = events[-100:]
+            cur = conn.execute(
+                """
+                UPDATE cp_jobs
+                SET events_json = ?, dedupe_event_ids_json = ?, status = 'running', updated_at = ?
+                WHERE job_id = ? AND owner_id = ? AND target_device_id = ? AND status IN ('dispatched', 'running')
+                """,
+                (json.dumps(events), json.dumps(dedupe), now, job_id, owner_id, device_id),
+            )
+            if cur.rowcount != 1:
+                return None, "Job state changed concurrently."
+            upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_job(upd), ""
+
+    def validate_and_complete_device_job(
+        self,
+        job_id: str,
+        owner_id: str,
+        device_id: str,
+        *,
+        ok: bool,
+        message: str = "",
+        job_type: str | None = None,
+        attempt: int | None = None,
+        dispatch_token: str = "",
+        synced_run: SyncedRunPayload | None = None,
+    ) -> tuple[JobRecord | None, SyncedRunPayload | None, str]:
+        now = _utcnow_iso()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ?",
+                (job_id, owner_id),
+            ).fetchone()
+            err = self._validate_device_job_row(
+                row,
+                owner_id=owner_id,
+                device_id=device_id,
+                job_type=job_type,
+                attempt=attempt,
+                dispatch_token=dispatch_token,
+            )
+            if err:
+                return None, None, err
+
+            actual_job_type = str(row["job_type"])
+            job_payload = json.loads(row["payload_json"] or "{}")
+            expected_run_id = str(job_payload.get("run_id") or "")
+            expected_finding_id = str(job_payload.get("finding_id") or "")
+            result_run_id: str | None = None
+            saved_run: SyncedRunPayload | None = None
+
+            if synced_run is not None:
+                if synced_run.owner_id not in {"", "local", owner_id}:
+                    return None, None, "Synced run owner_id mismatch."
+                if synced_run.device_id not in {"", device_id}:
+                    return None, None, "Synced run device_id mismatch."
+                if actual_job_type in {"verify_sandbox", "decision", "apply_patch"} and expected_run_id:
+                    if synced_run.run_id != expected_run_id:
+                        return None, None, f"Synced run_id mismatch (expected={expected_run_id}, got={synced_run.run_id})."
+                if actual_job_type == "apply_patch" and ok:
+                    target_f = next((f for f in synced_run.findings if f.id == expected_finding_id), None)
+                    if target_f is None:
+                        return None, None, "apply_patch result missing target finding."
+                    if not (
+                        target_f.human_decision == "applied"
+                        and target_f.sandbox_mode == "docker"
+                        and target_f.sandbox_ran is True
+                        and target_f.sandbox_ok is True
+                        and target_f.sandbox_status == "verified"
+                    ):
+                        return None, None, "apply_patch result failed server-side Docker-verified proof check."
+                existing_run = conn.execute(
+                    "SELECT owner_id, device_id FROM cp_synced_runs WHERE run_id = ?",
+                    (synced_run.run_id,),
+                ).fetchone()
+                if existing_run is not None:
+                    if str(existing_run["owner_id"]) != owner_id or str(existing_run["device_id"]) != device_id:
+                        return None, None, "Synced run_id belongs to a different owner or device."
+                synced_run.owner_id = owner_id
+                synced_run.device_id = device_id
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO cp_synced_runs (run_id, owner_id, device_id, created_at, payload_json)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (synced_run.run_id, owner_id, device_id, synced_run.created_at, synced_run.model_dump_json()),
+                )
+                result_run_id = synced_run.run_id
+                saved_run = synced_run
+
+            status_val: JobStatus = "completed" if ok else "failed"
+            events = json.loads(row["events_json"] or "[]")
+            events.append(
+                JobEvent(
+                    seq=len(events) + 1,
+                    kind=status_val,
+                    message=(message or status_val)[:500],
+                    created_at=now,
+                ).model_dump()
+            )
+            events = events[-100:]
+            cur = conn.execute(
+                """
+                UPDATE cp_jobs
+                SET status = ?, error = ?, result_run_id = COALESCE(?, result_run_id),
+                    dispatch_token = '', events_json = ?, updated_at = ?
+                WHERE job_id = ? AND owner_id = ? AND target_device_id = ? AND status IN ('dispatched', 'running')
+                """,
+                (status_val, "" if ok else message, result_run_id, json.dumps(events), now, job_id, owner_id, device_id),
+            )
+            if cur.rowcount != 1:
+                return None, None, "Duplicate or stale terminal job result rejected."
+            upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_job(upd), saved_run, ""
+
+    def validate_and_fail_device_job(
+        self,
+        job_id: str,
+        owner_id: str,
+        device_id: str,
+        *,
+        error: str,
+        job_type: str | None = None,
+        attempt: int | None = None,
+        dispatch_token: str = "",
+    ) -> tuple[JobRecord | None, str]:
+        now = _utcnow_iso()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ?",
+                (job_id, owner_id),
+            ).fetchone()
+            err = self._validate_device_job_row(
+                row,
+                owner_id=owner_id,
+                device_id=device_id,
+                job_type=job_type,
+                attempt=attempt,
+                dispatch_token=dispatch_token,
+            )
+            if err:
+                return None, err
+            events = json.loads(row["events_json"] or "[]")
+            events.append(
+                JobEvent(seq=len(events) + 1, kind="error", message=(error or "Execution error")[:500], created_at=now).model_dump()
+            )
+            events = events[-100:]
+            cur = conn.execute(
+                """
+                UPDATE cp_jobs
+                SET status = 'failed', error = ?, dispatch_token = '', events_json = ?, updated_at = ?
+                WHERE job_id = ? AND owner_id = ? AND target_device_id = ? AND status IN ('dispatched', 'running')
+                """,
+                ((error or "Execution error")[:500], json.dumps(events), now, job_id, owner_id, device_id),
+            )
+            if cur.rowcount != 1:
+                return None, "Duplicate or stale job error rejected."
+            upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_job(upd), ""
+
     def save_synced_run(self, owner_id: str, device_id: str, payload: SyncedRunPayload) -> SyncedRunPayload:
+        if payload.owner_id not in {"", "local", owner_id}:
+            raise ValueError("Synced run owner_id does not match authenticated owner.")
+        if payload.device_id not in {"", device_id}:
+            raise ValueError("Synced run device_id does not match authenticated device.")
         payload.owner_id = owner_id
         payload.device_id = device_id
         with self._session() as conn:
+            existing = conn.execute(
+                "SELECT owner_id, device_id FROM cp_synced_runs WHERE run_id = ?",
+                (payload.run_id,),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["owner_id"]) != owner_id or str(existing["device_id"]) != device_id:
+                    raise ValueError("Refusing to overwrite synced run owned by another user or device.")
             conn.execute(
                 """
                 INSERT OR REPLACE INTO cp_synced_runs (run_id, owner_id, device_id, created_at, payload_json)
@@ -815,12 +1242,30 @@ class ControlPlaneStore:
             return cur.rowcount > 0
 
 
+_EVENT_REQUIRED_SCOPE: dict[str, str] = {
+    "job_update": "jobs:read",
+    "run_update": "runs:read",
+    "notification": "notifications:read",
+    "device_update": "devices:read",
+}
+
+
+class _ClientSubscriber:
+    __slots__ = ("ws", "device_id", "auth_method", "scopes")
+
+    def __init__(self, ws: WebSocket, *, device_id: str | None, auth_method: str, scopes: frozenset[str]) -> None:
+        self.ws = ws
+        self.device_id = device_id
+        self.auth_method = auth_method
+        self.scopes = scopes
+
+
 class DeviceConnectionHub:
-    """In-memory asyncio WebSocket registry for connected desktop devices and mobile/web subscribers."""
+    """In-memory asyncio WebSocket registry with scope-enforced broadcasts for devices and clients."""
 
     def __init__(self) -> None:
         self._devices: dict[tuple[str, str], WebSocket] = {}
-        self._clients: dict[str, set[WebSocket]] = {}
+        self._clients: dict[str, list[_ClientSubscriber]] = {}
         self._lock = asyncio.Lock()
 
     async def register_device(self, owner_id: str, device_id: str, ws: WebSocket) -> None:
@@ -840,9 +1285,24 @@ class DeviceConnectionHub:
         return (owner_id, device_id) in self._devices
 
     async def disconnect_device(self, owner_id: str, device_id: str) -> None:
+        to_close: list[WebSocket] = []
         async with self._lock:
-            ws = self._devices.pop((owner_id, device_id), None)
-        if ws is not None:
+            worker_ws = self._devices.pop((owner_id, device_id), None)
+            if worker_ws is not None:
+                to_close.append(worker_ws)
+            group = self._clients.get(owner_id)
+            if group is not None:
+                keep: list[_ClientSubscriber] = []
+                for sub in group:
+                    if sub.device_id == device_id:
+                        to_close.append(sub.ws)
+                    else:
+                        keep.append(sub)
+                if keep:
+                    self._clients[owner_id] = keep
+                else:
+                    self._clients.pop(owner_id, None)
+        for ws in to_close:
             try:
                 await ws.close(code=4001, reason="Device revoked")
             except Exception:
@@ -859,25 +1319,47 @@ class DeviceConnectionHub:
             await self.unregister_device(owner_id, device_id, ws)
             return False
 
-    async def register_client(self, owner_id: str, ws: WebSocket) -> None:
+    async def register_client(
+        self,
+        owner_id: str,
+        ws: WebSocket,
+        *,
+        device_id: str | None = None,
+        auth_method: str = "bearer",
+        scopes: list[str] | tuple[str, ...] | frozenset[str] = (),
+    ) -> None:
         async with self._lock:
-            self._clients.setdefault(owner_id, set()).add(ws)
+            self._clients.setdefault(owner_id, []).append(
+                _ClientSubscriber(ws, device_id=device_id, auth_method=auth_method, scopes=frozenset(scopes))
+            )
 
     async def unregister_client(self, owner_id: str, ws: WebSocket) -> None:
         async with self._lock:
             group = self._clients.get(owner_id)
             if group is not None:
-                group.discard(ws)
-                if not group:
+                keep = [sub for sub in group if sub.ws is not ws]
+                if keep:
+                    self._clients[owner_id] = keep
+                else:
                     self._clients.pop(owner_id, None)
 
-    async def broadcast_to_owner(self, owner_id: str, event: dict[str, Any]) -> None:
-        targets = list(self._clients.get(owner_id, set()))
+    async def broadcast_to_owner(
+        self,
+        owner_id: str,
+        event: dict[str, Any],
+        *,
+        required_scope: str | None = None,
+    ) -> None:
+        needed = required_scope or _EVENT_REQUIRED_SCOPE.get(str(event.get("type") or ""))
+        async with self._lock:
+            targets = list(self._clients.get(owner_id, []))
         stale: list[WebSocket] = []
-        for ws in targets:
+        for sub in targets:
+            if sub.auth_method == "device" and needed and needed not in sub.scopes:
+                continue
             try:
-                await ws.send_json(event)
+                await sub.ws.send_json(event)
             except Exception:
-                stale.append(ws)
+                stale.append(sub.ws)
         for ws in stale:
             await self.unregister_client(owner_id, ws)
