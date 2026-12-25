@@ -33,6 +33,15 @@ if TYPE_CHECKING:
     from .trajectory import VeriPRTrajectLayer
 
 
+class ReviewCancelled(Exception):
+    """Raised when a review is stopped because the client disconnected."""
+
+
+def _raise_if_cancelled(should_stop: Callable[[], bool] | None) -> None:
+    if should_stop is not None and should_stop():
+        raise ReviewCancelled("Review cancelled")
+
+
 class ChatBackend(Protocol):
     def create_completion(
         self,
@@ -505,11 +514,20 @@ class VeriPRAgent:
         max_files: int = 12,
         owner_id: str = "local",
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> ReviewRun:
+        _raise_if_cancelled(should_stop)
         resolved_dir, resolved_pr, is_remote = resolve_target_input(str(repo_path), pr_ref=pr_ref)
         if resolved_pr:
             diff_files, label = fetch_github_pr_diff(resolved_pr)
-            return self.review_diff_files(resolved_dir, diff_files, target_label=label, owner_id=owner_id, on_event=on_event)
+            return self.review_diff_files(
+                resolved_dir,
+                diff_files,
+                target_label=label,
+                owner_id=owner_id,
+                on_event=on_event,
+                should_stop=should_stop,
+            )
 
         effective_mode = mode
         if is_remote and mode in ("workspace", "staged"):
@@ -526,7 +544,14 @@ class VeriPRAgent:
             exclude_globs=exclude_globs,
             max_files=max_files,
         )
-        return self.review_diff_files(resolved_dir, diff_files, target_label=target_label, owner_id=owner_id, on_event=on_event)
+        return self.review_diff_files(
+            resolved_dir,
+            diff_files,
+            target_label=target_label,
+            owner_id=owner_id,
+            on_event=on_event,
+            should_stop=should_stop,
+        )
 
     def review_diff_files(
         self,
@@ -540,6 +565,7 @@ class VeriPRAgent:
         rule_override_text: str | None = None,
         prompt_override: str | None = None,
         branch_name: str = "main",
+        should_stop: Callable[[], bool] | None = None,
     ) -> ReviewRun:
         return self._execute_review(
             Path(repo_path).resolve(),
@@ -551,6 +577,7 @@ class VeriPRAgent:
             rule_override_text=rule_override_text,
             prompt_override=prompt_override,
             branch_name=branch_name,
+            should_stop=should_stop,
         )
 
     def branch_review(
@@ -697,13 +724,17 @@ class VeriPRAgent:
         seed_rules_matched: dict[str, str] | None = None,
         preserved_checkpoints: list[TrajectoryStepCheckpoint] | None = None,
         start_round: int = 0,
+        should_stop: Callable[[], bool] | None = None,
     ) -> ReviewRun:
         def _emit(event: dict[str, Any]) -> None:
+            _raise_if_cancelled(should_stop)
             if on_event is not None:
                 try:
                     on_event(event)
                 except Exception:
                     pass
+
+        _raise_if_cancelled(should_stop)
         started = time.perf_counter()
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         created_at = datetime.now(timezone.utc).isoformat()
@@ -750,6 +781,7 @@ class VeriPRAgent:
                     summary_markdown="No changes detected in target diff.",
                     metrics=ReviewMetrics(duration_ms=round((time.perf_counter() - started) * 1000, 2)),
                 )
+                _raise_if_cancelled(should_stop)
                 self.memory.save_run(run)
                 return run
 
@@ -865,6 +897,7 @@ class VeriPRAgent:
 
             # Stage 2: Tool-calling agent loop (+ grace round)
             for round_idx in range(start_round, self.max_rounds + 1):
+                _raise_if_cancelled(should_stop)
                 is_grace = round_idx == self.max_rounds
                 active_tools = (
                     [t for t in tools if t["function"]["name"] in ("submit_finding", "task_done")]
@@ -890,6 +923,7 @@ class VeriPRAgent:
                         tools=active_tools,
                     )
                     llm_calls += 1
+                    _raise_if_cancelled(should_stop)
                     usage = getattr(resp, "usage", None)
                     if usage is not None:
                         p_tok, c_tok, round_tokens = _usage_counts(usage)
@@ -1351,6 +1385,7 @@ class VeriPRAgent:
         from .trajectory import VeriPRTrajectLayer
 
         layer = self.traject_layer or VeriPRTrajectLayer()
+        _raise_if_cancelled(should_stop)
         layer.record_run(run)
         self.memory.save_run(run)
         return run

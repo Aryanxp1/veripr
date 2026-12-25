@@ -10,6 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BINARIES_DIR = ROOT / "desktop" / "src-tauri" / "binaries"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
 def _detect_target_triples() -> list[str]:
@@ -29,9 +31,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-frontend", action="store_true", help="Reuse existing veripr/web assets")
     args = parser.parse_args(argv)
 
-    if not args.skip_frontend and not (ROOT / "veripr" / "web" / "index.html").is_file():
-        print("Building frontend assets first...", flush=True)
-        subprocess.run(["npm", "run", "build"], cwd=str(ROOT / "frontend"), check=True, shell=(sys.platform == "win32"))
+    if not args.skip_frontend:
+        from veripr.web_bundle import ensure_frontend_bundle
+
+        ensure_frontend_bundle()
 
     BINARIES_DIR.mkdir(parents=True, exist_ok=True)
     dist_dir = ROOT / "build" / "sidecar_dist"

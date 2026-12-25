@@ -426,3 +426,41 @@ def test_desktop_mode_requires_ephemeral_token_and_allows_tauri_origin(tmp_path:
         json={"model": "bad"},
     )
     assert r_evil.status_code == 403
+
+
+def test_desktop_named_session_cookie_is_cross_site_and_outranks_sidecar_token(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("VERIPR_PUBLIC_DEPLOY", "0")
+    monkeypatch.setenv("VERIPR_DESKTOP_MODE", "1")
+    monkeypatch.setenv("VERIPR_DESKTOP_TOKEN", "ephemeral-desktop-secret-123")
+    monkeypatch.setenv("VERIPR_API_KEYS", json.dumps({"bob": "tok_bob_2"}))
+    monkeypatch.setenv("VERIPR_SESSION_SECRET", "unit-test-secret-xyz")
+    monkeypatch.setenv("VERIPR_DISABLE_RATE_LIMIT", "1")
+
+    client = TestClient(create_app(db_path=tmp_path / "desk-auth.db"))
+    desktop_headers = {"X-VeriPR-Token": "ephemeral-desktop-secret-123", "Origin": "http://tauri.localhost"}
+
+    health = client.get("/api/health", headers=desktop_headers)
+    assert health.status_code == 200
+    assert health.json()["authenticated"] is False
+
+    assert client.get("/api/runs", headers=desktop_headers).status_code == 401
+
+    login = client.post(
+        "/api/auth/login",
+        json={"token": "tok_bob_2"},
+        headers={"Origin": "http://tauri.localhost"},
+    )
+    assert login.status_code == 200
+    cookie_hdr = login.headers.get("set-cookie", "").lower()
+    assert "samesite=none" in cookie_hdr
+    assert "secure" in cookie_hdr
+    session = login.cookies.get("veripr_session")
+    assert session
+
+    runs = client.get(
+        "/api/runs",
+        headers={**desktop_headers, "Cookie": f"veripr_session={session}"},
+    )
+    assert runs.status_code == 200
+    me = client.get("/api/health", headers={**desktop_headers, "Cookie": f"veripr_session={session}"})
+    assert me.json()["user_id"] == "bob"

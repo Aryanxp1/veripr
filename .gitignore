@@ -5,6 +5,8 @@ __pycache__/
 .env
 *.db
 .veripr/runs/
+.veripr/demo_counterfactual_repo/
+pytest-of-Aryan/
 dist/
 build/
 *.egg-info/

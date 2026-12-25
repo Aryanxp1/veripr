@@ -1,10 +1,13 @@
 use rand::RngCore;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, RunEvent, State};
+use tauri::{AppHandle, Manager, RunEvent, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
+
+const MAX_SIDECAR_RESTARTS: u32 = 3;
 
 #[derive(Clone, Serialize)]
 struct BackendConnection {
@@ -24,6 +27,8 @@ struct SidecarState {
     base_url: Arc<Mutex<String>>,
     error: Arc<Mutex<String>>,
     child: Arc<Mutex<Option<CommandChild>>>,
+    restarts: Arc<AtomicU32>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 fn generate_ephemeral_token() -> String {
@@ -73,8 +78,113 @@ fn get_sidecar_status(state: State<'_, SidecarState>) -> SidecarStatus {
 
 #[tauri::command]
 async fn pick_local_repo_folder(app: tauri::AppHandle) -> Option<String> {
-    let folder = app.dialog().file().blocking_pick_folder()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog().file().pick_folder(move |folder| {
+        let _ = tx.send(folder);
+    });
+    let folder = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .ok()
+        .flatten()?;
     folder.into_path().ok().map(|p| p.to_string_lossy().to_string())
+}
+
+fn launch_sidecar(
+    app: AppHandle,
+    token: String,
+    base_url: Arc<Mutex<String>>,
+    error: Arc<Mutex<String>>,
+    child_slot: Arc<Mutex<Option<CommandChild>>>,
+    restarts: Arc<AtomicU32>,
+    shutting_down: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let cmd = app
+        .shell()
+        .sidecar("veripr-backend")
+        .map_err(|e| format!("Failed to locate veripr-backend sidecar: {e}"))?
+        .args(["--host", "127.0.0.1", "--port", "0"])
+        .env("VERIPR_DESKTOP_MODE", "1")
+        .env("VERIPR_DESKTOP_TOKEN", &token)
+        .env("VERIPR_PUBLIC_DEPLOY", "0");
+
+    let (mut rx, child) = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn veripr-backend sidecar: {e}"))?;
+
+    if let Ok(mut guard) = child_slot.lock() {
+        *guard = Some(child);
+    }
+
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            match event {
+                CommandEvent::Stdout(line_bytes) => {
+                    let line = String::from_utf8_lossy(&line_bytes);
+                    if let Some(json_part) = line.trim().strip_prefix("VERIPR_SIDECAR_READY ") {
+                        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(json_part) {
+                            if let Some(port) = parsed.get("port").and_then(|p| p.as_u64()) {
+                                if let Ok(mut guard) = base_url.lock() {
+                                    *guard = format!("http://127.0.0.1:{port}");
+                                }
+                                if let Ok(mut guard) = error.lock() {
+                                    guard.clear();
+                                }
+                            }
+                        }
+                    }
+                }
+                CommandEvent::Stderr(line_bytes) => {
+                    let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
+                    let ready = base_url.lock().map(|g| !g.is_empty()).unwrap_or(false);
+                    if !line.is_empty() && !ready {
+                        if let Ok(mut guard) = error.lock() {
+                            if guard.is_empty() {
+                                *guard = line;
+                            }
+                        }
+                    }
+                }
+                CommandEvent::Terminated(_) => {
+                    if let Ok(mut guard) = base_url.lock() {
+                        guard.clear();
+                    }
+                    if let Ok(mut guard) = child_slot.lock() {
+                        guard.take();
+                    }
+                    if shutting_down.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let attempt = restarts.fetch_add(1, Ordering::SeqCst) + 1;
+                    if attempt > MAX_SIDECAR_RESTARTS {
+                        if let Ok(mut guard) = error.lock() {
+                            *guard = "Local VeriPR sidecar exited and could not be restarted.".to_string();
+                        }
+                        break;
+                    }
+                    if let Ok(mut guard) = error.lock() {
+                        *guard = format!("Local VeriPR sidecar exited; restarting ({attempt}/{MAX_SIDECAR_RESTARTS}).");
+                    }
+                    if let Err(err) = launch_sidecar(
+                        app.clone(),
+                        token.clone(),
+                        base_url.clone(),
+                        error.clone(),
+                        child_slot.clone(),
+                        restarts.clone(),
+                        shutting_down.clone(),
+                    ) {
+                        if let Ok(mut guard) = error.lock() {
+                            *guard = err;
+                        }
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -85,11 +195,15 @@ pub fn run() {
         base_url: Arc::new(Mutex::new(String::new())),
         error: Arc::new(Mutex::new(String::new())),
         child: Arc::new(Mutex::new(None)),
+        restarts: Arc::new(AtomicU32::new(0)),
+        shutting_down: Arc::new(AtomicBool::new(false)),
     };
 
     let base_url_ref = state.base_url.clone();
     let err_ref = state.error.clone();
     let child_ref = state.child.clone();
+    let restarts_ref = state.restarts.clone();
+    let shutting_down_ref = state.shutting_down.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -101,53 +215,15 @@ pub fn run() {
             pick_local_repo_folder
         ])
         .setup(move |app| {
-            let cmd = app
-                .shell()
-                .sidecar("veripr-backend")
-                .map_err(|e| format!("Failed to locate veripr-backend sidecar: {e}"))?
-                .args(["--host", "127.0.0.1", "--port", "0"])
-                .env("VERIPR_DESKTOP_MODE", "1")
-                .env("VERIPR_DESKTOP_TOKEN", &token)
-                .env("VERIPR_PUBLIC_DEPLOY", "0");
-
-            let (mut rx, child) = cmd
-                .spawn()
-                .map_err(|e| format!("Failed to spawn veripr-backend sidecar: {e}"))?;
-
-            if let Ok(mut guard) = child_ref.lock() {
-                *guard = Some(child);
-            }
-
-            let url_slot = base_url_ref.clone();
-            let err_slot = err_ref.clone();
-            tauri::async_runtime::spawn(async move {
-                while let Some(event) = rx.recv().await {
-                    match event {
-                        CommandEvent::Stdout(line_bytes) => {
-                            let line = String::from_utf8_lossy(&line_bytes);
-                            if let Some(json_part) = line.trim().strip_prefix("VERIPR_SIDECAR_READY ") {
-                                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(json_part) {
-                                    if let Some(port) = parsed.get("port").and_then(|p| p.as_u64()) {
-                                        if let Ok(mut guard) = url_slot.lock() {
-                                            *guard = format!("http://127.0.0.1:{port}");
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        CommandEvent::Stderr(line_bytes) => {
-                            let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-                            if !line.is_empty() {
-                                if let Ok(mut guard) = err_slot.lock() {
-                                    *guard = line;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            });
-
+            launch_sidecar(
+                app.handle().clone(),
+                token.clone(),
+                base_url_ref.clone(),
+                err_ref.clone(),
+                child_ref.clone(),
+                restarts_ref.clone(),
+                shutting_down_ref.clone(),
+            )?;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -156,6 +232,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             let state: State<'_, SidecarState> = app_handle.state();
+            state.shutting_down.store(true, Ordering::SeqCst);
             if let Ok(mut guard) = state.child.lock() {
                 if let Some(child) = guard.take() {
                     let _ = child.kill();

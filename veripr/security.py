@@ -163,34 +163,38 @@ def resolve_request_principal(
     tokens = configured_user_tokens()
     desktop_tok = (os.getenv("VERIPR_DESKTOP_TOKEN") or "").strip() if is_desktop_mode() else ""
 
+    desktop_ok = False
     auth_header = (request.headers.get("authorization") or "").strip()
     if auth_header.lower().startswith("bearer "):
         supplied = auth_header[7:].strip()
         if desktop_tok and hmac.compare_digest(supplied, desktop_tok):
-            return AuthPrincipal(user_id="local", auth_method="desktop", is_admin=True), ""
-        if supplied.startswith("vprd_") and device_token_resolver is not None:
+            desktop_ok = True
+        elif supplied.startswith("vprd_") and device_token_resolver is not None:
             dev_principal = device_token_resolver(supplied)
             if dev_principal is not None:
                 return dev_principal, ""
             return None, "Unauthorized: invalid or revoked device token."
-        principal = verify_token(supplied, auth_method="bearer")
-        if principal is not None:
-            return principal, ""
-        return None, "Unauthorized: invalid Bearer token."
+        else:
+            principal = verify_token(supplied, auth_method="bearer")
+            if principal is not None:
+                return principal, ""
+            return None, "Unauthorized: invalid Bearer token."
 
-    header_tok = (request.headers.get("x-veripr-token") or "").strip()
-    if header_tok:
-        if desktop_tok and hmac.compare_digest(header_tok, desktop_tok):
-            return AuthPrincipal(user_id="local", auth_method="desktop", is_admin=True), ""
-        if header_tok.startswith("vprd_") and device_token_resolver is not None:
-            dev_principal = device_token_resolver(header_tok)
-            if dev_principal is not None:
-                return dev_principal, ""
-            return None, "Unauthorized: invalid or revoked device token."
-        principal = verify_token(header_tok, auth_method="header")
-        if principal is not None:
-            return principal, ""
-        return None, "Unauthorized: invalid X-VeriPR-Token."
+    if not desktop_ok:
+        header_tok = (request.headers.get("x-veripr-token") or "").strip()
+        if header_tok:
+            if desktop_tok and hmac.compare_digest(header_tok, desktop_tok):
+                desktop_ok = True
+            elif header_tok.startswith("vprd_") and device_token_resolver is not None:
+                dev_principal = device_token_resolver(header_tok)
+                if dev_principal is not None:
+                    return dev_principal, ""
+                return None, "Unauthorized: invalid or revoked device token."
+            else:
+                principal = verify_token(header_tok, auth_method="header")
+                if principal is not None:
+                    return principal, ""
+                return None, "Unauthorized: invalid X-VeriPR-Token."
 
     cookie_tok = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
     if cookie_tok:
@@ -200,6 +204,10 @@ def resolve_request_principal(
         if tokens or is_public_deployment():
             return None, "Unauthorized: invalid or expired session cookie."
 
+    if desktop_ok:
+        if tokens or is_public_deployment():
+            return None, "Authentication required: supply Bearer token, X-VeriPR-Token, or sign in via /api/auth/login."
+        return AuthPrincipal(user_id="local", auth_method="desktop", is_admin=True), ""
     if desktop_tok:
         return None, "Desktop authentication required: supply X-VeriPR-Token."
     if tokens:

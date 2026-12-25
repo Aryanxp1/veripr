@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -119,6 +121,29 @@ async def forward_trajectdb_request(
     return Response(content=resp.content, status_code=resp.status_code, headers=resp_headers)
 
 
+def studio_origin_for(request: Request) -> str:
+    configured = (os.getenv("VERIPR_STUDIO_ORIGIN") or "").strip().rstrip("/")
+    if configured:
+        return configured
+    host = (request.headers.get("host") or "127.0.0.1").split(":", 1)[0] or "127.0.0.1"
+    port_env = (os.getenv("VERIPR_STUDIO_PORT") or "").strip()
+    ports = [int(port_env)] if port_env.isdigit() else list(range(8787, 8808))
+    for port in ports:
+        try:
+            with urllib.request.urlopen(f"http://{host}:{port}/api/health", timeout=0.15) as resp:
+                if resp.status == 200:
+                    return f"http://{host}:{port}"
+        except Exception:
+            continue
+    return f"http://{host}:8787"
+
+
+def _observatory_html(request: Request) -> str:
+    html = (_WEB_DIR / "index.html").read_text(encoding="utf-8")
+    snippet = f"<script>window.__VERIPR_STUDIO_ORIGIN__={json.dumps(studio_origin_for(request))};</script>"
+    return html.replace("</head>", snippet + "\n</head>", 1)
+
+
 def create_observatory_proxy_app(upstream_url: str = "http://127.0.0.1:4319") -> FastAPI:
     app = FastAPI(title="TrajectDB Observatory (VeriPR)", docs_url=None, redoc_url=None)
     if _ASSETS_DIR.is_dir():
@@ -161,19 +186,19 @@ def create_observatory_proxy_app(upstream_url: str = "http://127.0.0.1:4319") ->
         if request.method == "GET" and not has_ch_query:
             html_file = _WEB_DIR / "index.html"
             if html_file.is_file():
-                return HTMLResponse(html_file.read_text(encoding="utf-8"))
+                return HTMLResponse(_observatory_html(request))
         return await forward_trajectdb_request(request, upstream_url, "/")
 
     @app.get("/ui", response_class=HTMLResponse)
     @app.get("/observatory", response_class=HTMLResponse)
-    def observatory_page() -> Response:
+    def observatory_page(request: Request) -> Response:
         html_file = _WEB_DIR / "index.html"
         if not html_file.is_file():
             return JSONResponse(
                 {"detail": "Observatory web bundle is not built yet. Run `cd frontend && npm run build`."},
                 status_code=503,
             )
-        return HTMLResponse(html_file.read_text(encoding="utf-8"))
+        return HTMLResponse(_observatory_html(request))
 
     @app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
     async def proxy_all(full_path: str, request: Request) -> Response:
@@ -188,6 +213,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=4318)
     parser.add_argument("--upstream", default=os.getenv("TRAJECTDB_ENGINE_URL") or "http://127.0.0.1:4319")
     args = parser.parse_args(argv)
+    from .web_bundle import ensure_frontend_bundle
+
+    try:
+        ensure_frontend_bundle()
+    except Exception as exc:
+        print(f"Could not prepare the Observatory web bundle: {exc}", file=sys.stderr)
+        return 1
     uvicorn.run(create_observatory_proxy_app(args.upstream), host=args.host, port=args.port, log_level="warning")
     return 0
 

@@ -63,3 +63,7 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
+      - name: Fail when the committed Studio bundle drifts from frontend source
+        run: |
+          git diff --exit-code -- veripr/web
+          test -z "$(git ls-files --others --exclude-standard -- veripr/web)"

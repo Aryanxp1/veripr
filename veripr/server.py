@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import queue
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .agent import VeriPRAgent
+from .agent import ReviewCancelled, VeriPRAgent
 from .anchor import anchor_or_relocate, build_unified_patch, compute_line_diff, validate_patch_targets
 from .benchmark import (
     _DEFAULT_E2E_REPORT,
@@ -361,9 +362,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             response.headers["Cache-Control"] = "no-cache"
         return response
 
+    def _spa_index(request: Request) -> str:
+        html = (_WEB_DIR / "index.html").read_text(encoding="utf-8")
+        origin = f"{request.url.scheme}://{request.headers.get('host') or '127.0.0.1:8787'}"
+        snippet = f"<script>window.__VERIPR_STUDIO_ORIGIN__={json.dumps(origin)};</script>"
+        return html.replace("</head>", snippet + "\n</head>", 1)
+
     @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return (_WEB_DIR / "index.html").read_text(encoding="utf-8")
+    def index(request: Request) -> str:
+        return _spa_index(request)
 
     @app.get("/favicon.svg")
     def favicon() -> FileResponse:
@@ -379,6 +386,22 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Notice not found")
         return FileResponse(path, media_type="text/plain")
 
+    def _session_cookie_flags(request: Request) -> dict[str, object]:
+        origin = (request.headers.get("origin") or "").strip().lower()
+        tauri_origin = is_desktop_mode() and (
+            origin.startswith("tauri://localhost")
+            or origin.startswith("http://tauri.localhost")
+            or origin.startswith("https://tauri.localhost")
+        )
+        if tauri_origin:
+            return {"httponly": True, "samesite": "none", "secure": True, "path": "/"}
+        return {
+            "httponly": True,
+            "samesite": "lax",
+            "secure": request.url.scheme == "https" or is_public_deployment(),
+            "path": "/",
+        }
+
     @app.post("/api/auth/login")
     def auth_login(req: LoginRequest, request: Request) -> JSONResponse:
         principal = verify_token(req.token, auth_method="bearer")
@@ -391,18 +414,22 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         resp.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=tok,
-            httponly=True,
-            samesite="lax",
-            secure=(request.url.scheme == "https" or is_public_deployment()),
             max_age=43200,
-            path="/",
+            **_session_cookie_flags(request),
         )
         return resp
 
     @app.post("/api/auth/logout")
-    def auth_logout() -> JSONResponse:
+    def auth_logout(request: Request) -> JSONResponse:
         resp = JSONResponse({"ok": True})
-        resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        flags = _session_cookie_flags(request)
+        resp.delete_cookie(
+            key=SESSION_COOKIE_NAME,
+            path=str(flags["path"]),
+            secure=bool(flags["secure"]),
+            httponly=bool(flags["httponly"]),
+            samesite=str(flags["samesite"]),
+        )
         return resp
 
     @app.get("/api/auth/me")
@@ -927,7 +954,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/review/stream")
-    def stream_review(req: ReviewRequest, request: Request) -> StreamingResponse:
+    async def stream_review(req: ReviewRequest, request: Request) -> StreamingResponse:
         owner_id = _principal_owner_id(request)
         try:
             resolved_dir, resolved_pr, is_remote = resolve_target_input(req.repo_path, pr_ref=req.pr_ref)
@@ -938,6 +965,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         q: queue.Queue[tuple[str, Any]] = queue.Queue()
+        stop = threading.Event()
 
         def _worker() -> None:
             try:
@@ -954,21 +982,36 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     max_files=req.max_files,
                     owner_id=owner_id,
                     on_event=lambda ev: q.put(("step", ev)),
+                    should_stop=stop.is_set,
                 )
-                q.put(("complete", json.loads(run.model_dump_json())))
+                if not stop.is_set():
+                    q.put(("complete", json.loads(run.model_dump_json())))
+            except ReviewCancelled:
+                pass
             except Exception as exc:
-                q.put(("error", {"detail": str(exc)}))
+                if not stop.is_set():
+                    q.put(("error", {"detail": str(exc)}))
             finally:
                 q.put(("end", None))
 
         threading.Thread(target=_worker, daemon=True).start()
 
-        def _iter_sse():
-            while True:
-                kind, payload = q.get()
-                if kind == "end":
-                    break
-                yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+        async def _iter_sse():
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        stop.set()
+                        break
+                    try:
+                        kind, payload = q.get_nowait()
+                    except queue.Empty:
+                        await asyncio.sleep(0.05)
+                        continue
+                    if kind == "end":
+                        break
+                    yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+            finally:
+                stop.set()
 
         return StreamingResponse(_iter_sse(), media_type="text/event-stream")
 
@@ -1543,9 +1586,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return device_bridge.status()
 
     @app.get("/{full_path:path}", response_class=HTMLResponse)
-    def spa_fallback(full_path: str) -> str:
+    def spa_fallback(full_path: str, request: Request) -> str:
         if full_path.startswith(("api/", "assets/", "static/")) or full_path in {"api", "assets", "static"}:
             raise HTTPException(status_code=404, detail="Not found")
-        return (_WEB_DIR / "index.html").read_text(encoding="utf-8")
+        return _spa_index(request)
 
     return app

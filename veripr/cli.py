@@ -603,6 +603,14 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             print(f"Port {port} (and {port + 1}-{port + 20}) are busy.", file=sys.stderr)
             return 1
 
+    from .web_bundle import ensure_frontend_bundle
+
+    try:
+        ensure_frontend_bundle()
+    except Exception as exc:
+        print(f"Could not prepare the Studio web bundle: {exc}", file=sys.stderr)
+        return 1
+
     app = create_app(db_path=args.db)
     print(f"VeriPR Studio:       {studio_url}")
     print(f"TrajectDB Explorer:  http://{browser_host}:{port}/observatory")
