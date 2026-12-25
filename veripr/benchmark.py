@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .anchor import anchor_or_relocate
 from .diff_parser import parse_unified_diff
 from .evaluation import evaluate_finding
@@ -205,7 +206,7 @@ def run_benchmark(dataset_path: str | Path | None = None) -> dict[str, object]:
                 "system": "VeriPR Full 4-Layer Gate",
                 "detail": "Quote Anchor + Ledger + Future AGI Turing Evals + Symbol/Omission Traps",
                 "source": "VeriPR",
-                "version": f"v0.1.0 ({', '.join(eval_engines) or 'local'})",
+                "version": f"v{__version__} ({', '.join(eval_engines) or 'local'})",
                 "tp": veripr_verified_tp,
                 "fp": veripr_verified_fp,
                 "traps_total": naive_false_positives,
@@ -218,7 +219,7 @@ def run_benchmark(dataset_path: str | Path | None = None) -> dict[str, object]:
                 "system": "Anchoring + Ledger (No Eval Gate)",
                 "detail": "Deterministic Grounding + Citation Verification Only",
                 "source": "VeriPR",
-                "version": "v0.1.0 (no ai-evaluation)",
+                "version": f"v{__version__} (no ai-evaluation)",
                 "tp": det_only_tp,
                 "fp": det_only_fp,
                 "traps_total": naive_false_positives,

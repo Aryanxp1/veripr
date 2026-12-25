@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import httpx
 
+from . import __version__
 from .anchor import validate_patch_targets
 from .diff_parser import is_sensitive_repo_path, parse_unified_diff
 from .models import DiffFile, Finding, PatchOverrideAudit, TRUSTED_HUMAN_APPROVAL_SOURCES, compute_patch_hash
@@ -37,7 +38,7 @@ def validate_owner_repo(owner_repo: str) -> str:
 
 
 def _github_headers(accept: str = "application/vnd.github+json") -> dict[str, str]:
-    headers = {"Accept": accept, "User-Agent": "VeriPR/0.1"}
+    headers = {"Accept": accept, "User-Agent": f"VeriPR/{__version__}"}
     token = (os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -231,7 +232,7 @@ def fetch_github_pr_diff(pr_ref: str) -> tuple[list[DiffFile], str]:
         else:
             resp = httpx.get(
                 f"https://github.com/{repo}/pull/{pr_num}.diff",
-                headers={"User-Agent": "VeriPR/0.1"},
+                headers={"User-Agent": f"VeriPR/{__version__}"},
                 follow_redirects=True,
                 timeout=30.0,
             )

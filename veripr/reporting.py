@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from .memory import VeriPRMemoryStore
+from . import __version__
 from .models import Finding, ReviewRun
 
 _SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -152,7 +153,7 @@ def render_export_sarif(run: ReviewRun) -> dict[str, object]:
                 "tool": {
                     "driver": {
                         "name": "VeriPR",
-                        "version": "0.1.0",
+                        "version": __version__,
                         "informationUri": "https://github.com/Aryanxp1/veripr",
                         "rules": list(rules_by_id.values()),
                     }

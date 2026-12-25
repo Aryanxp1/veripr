@@ -118,8 +118,7 @@ jobs:
           name: veripr-vscode-extension
           path: vscode-extension/veripr-vscode-*.vsix
 
-  publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+  verify-checksums:
     needs: [windows-desktop, mobile-android-apk, vscode-extension]
     runs-on: ubuntu-latest
     steps:
@@ -139,15 +138,36 @@ jobs:
         with:
           name: veripr-vscode-extension
           path: release-assets/vscode
-      - name: Package release assets and verify SHA256 checksums
+      - name: Verify archive integrity and SHA256 checksums
         run: |
           mkdir -p release-upload
           find release-assets/windows -type f -name "*.exe" -exec cp {} release-upload/ \;
           find release-assets/mobile-apk -type f -name "*.apk" -exec cp {} release-upload/ \;
           find release-assets/vscode -type f -name "*.vsix" -exec cp {} release-upload/ \;
           (cd release-assets/mobile && zip -rq ../../release-upload/veripr-mobile-android-bundle.zip .)
+          for f in release-upload/*.apk release-upload/*.vsix release-upload/*.zip; do
+            unzip -tq "$f"
+          done
           (cd release-upload && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          cat release-upload/SHA256SUMS.txt
           ls -lh release-upload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veripr-release-bundle
+          path: release-upload/*
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify-checksums]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: veripr-release-bundle
+          path: release-upload
+      - name: Verify checksums before publishing
+        run: |
+          (cd release-upload && sha256sum -c SHA256SUMS.txt)
       - name: Upload assets to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

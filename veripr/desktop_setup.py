@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .control_plane_models import (
     DependencyCheckItem,
     DesktopDependenciesReport,
@@ -279,7 +280,7 @@ def build_device_capabilities(
         future_agi=bool(by_id.get("future_agi")),
         secret_store=store.backend_name(),
         platform=sys.platform,
-        app_version="0.1.0",
+        app_version=__version__,
     )
 
 

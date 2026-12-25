@@ -98,7 +98,7 @@ npx expo export --platform android
 ```
 
 ### Release CI
-`.github/workflows/release-desktop-mobile.yml` builds the Windows MSVC Tauri 2 + PyInstaller NSIS installer on `windows-latest`, verifies the Android production bundle + Jest suite on `ubuntu-latest`, and on `v*` tags automatically packages and attaches `VeriPR_0.1.0_x64-setup.exe`, `veripr-desktop.exe`, `veripr-mobile-android-bundle.zip`, and `SHA256SUMS.txt` directly to the GitHub Release.
+`.github/workflows/release-desktop-mobile.yml` builds the Windows MSVC Tauri 2 + PyInstaller NSIS installer on `windows-latest`, builds and tests the Android debug APK + bundle on `ubuntu-latest`, packages the VS Code/Cursor `.vsix`, runs `verify-checksums` (`SHA256SUMS.txt` + archive verification) on every `workflow_dispatch` and `v*` tag, and on `v*` tags attaches `VeriPR_0.2.0_x64-setup.exe`, `veripr-mobile-0.2.0-android-debug.apk`, `veripr-vscode-0.2.0.vsix`, `veripr-mobile-android-bundle.zip`, and `SHA256SUMS.txt` to the GitHub Release.
 
 ## 5. Deployment Persistence & Single-Instance Scope
 - **SQLite WAL + in-memory WebSocket hub:** The cloud control plane runs cleanly on a single `uvicorn` worker (`--workers 1`). Do **not** scale to multiple workers/replicas while `DeviceConnectionHub` is in-memory and storage is SQLite.

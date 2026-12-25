@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .memory import VeriPRMemoryStore
+from . import __version__
 from .models import Finding, ReviewRun
 from .paths import resolve_veripr_home
 from .reporting import finding_compare_key
@@ -380,7 +381,7 @@ class VeriPRTrajectLayer:
             "project_id": repo_id,
             "conversation_id": branch_name,
             "agent_name": "veripr",
-            "agent_version": "0.1.0",
+            "agent_version": __version__,
             "name": "veripr.run",
             "kind": "AGENT",
             "model": run.model,
