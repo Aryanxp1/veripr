@@ -56,8 +56,8 @@ veripr sessions export <run_id> --format sarif --out veripr.sarif
 veripr sessions export <run_id> --format html --out veripr-report.html
 veripr post-github <run_id> --pr owner/repo#123 --ci-verified
 veripr verify-patch <run_id> <finding_id>
-veripr decide <run_id> <finding_id> --decision approved
-veripr apply-patch <run_id> <finding_id>
+veripr decide <run_id> <finding_id> --decision rejected   # approved is refused (exit 2); approve via trusted UI
+veripr apply-patch <run_id> <finding_id> --approval-token <vpra_...>
 
 # Benchmarks
 veripr eval --require-turing                 # 24-candidate synthetic gate suite

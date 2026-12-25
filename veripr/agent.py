@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -205,10 +207,36 @@ def _normalize_severity(raw: Any) -> str:
     return _SEVERITY_SYNONYMS.get(val, "medium")
 
 
-class OpenAIChatBackend:
-    """OpenAI-compatible client automatically traced by traceai-openai, with cross-provider failover."""
+def _parse_retry_after_seconds(exc: Exception, *, cap: float = 30.0) -> float | None:
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None) if resp is not None else None
+    if headers is None:
+        return None
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        val = float(str(raw).strip())
+        if val > 0:
+            return min(cap, val)
+    except ValueError:
+        pass
+    return None
 
-    def __init__(self, api_key: str | None = None, base_url: str | None = None) -> None:
+
+class OpenAIChatBackend:
+    """OpenAI-compatible client automatically traced by traceai-openai, with bounded 429 backoff and optional failover."""
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        *,
+        allow_fallback: bool = True,
+        max_retries: int = 4,
+        min_interval_s: float = 0.0,
+        max_total_backoff_s: float = 45.0,
+    ) -> None:
         init_telemetry()
         key = api_key or os.getenv("VERIPR_API_KEY") or os.getenv("OPENAI_API_KEY")
         url = base_url or os.getenv("VERIPR_BASE_URL") or os.getenv("OPENAI_BASE_URL")
@@ -221,19 +249,42 @@ class OpenAIChatBackend:
             kwargs["base_url"] = url
         self._client = OpenAI(**kwargs)
         self._base_url = url or ""
+        self._allow_fallback = bool(allow_fallback)
+        self._max_retries = max(0, int(max_retries))
+        self._min_interval_s = max(0.0, float(min_interval_s))
+        self._max_total_backoff_s = max(1.0, float(max_total_backoff_s))
+        self._rate_lock = threading.Lock()
+        self._next_request_at = 0.0
+        self._cooldown_until = 0.0
 
         fb_key = os.getenv("VERIPR_FALLBACK_API_KEY")
         fb_url = os.getenv("VERIPR_FALLBACK_BASE_URL")
         fb_model = os.getenv("VERIPR_FALLBACK_MODEL")
         self._fallback_model = fb_model or ""
         self._fallback_url = fb_url or ""
-        if fb_key and (fb_key != key or fb_url != url):
+        if self._allow_fallback and fb_key and (fb_key != key or fb_url != url):
             fb_kwargs: dict[str, Any] = {"api_key": fb_key, "timeout": 45.0}
             if fb_url:
                 fb_kwargs["base_url"] = fb_url
             self._fallback_client: OpenAI | None = OpenAI(**fb_kwargs)
         else:
             self._fallback_client = None
+
+    def _wait_rate_slot(self) -> None:
+        with self._rate_lock:
+            now = time.monotonic()
+            target = max(now, self._next_request_at, self._cooldown_until)
+            if self._min_interval_s > 0:
+                self._next_request_at = target + self._min_interval_s
+            wait_s = target - now
+        if wait_s > 0:
+            time.sleep(wait_s)
+
+    def _record_rate_cooldown(self, delay_s: float) -> None:
+        with self._rate_lock:
+            until = time.monotonic() + max(0.0, delay_s)
+            if until > self._cooldown_until:
+                self._cooldown_until = until
 
     def _prefers_fallback_client(self, model: str) -> bool:
         if self._fallback_client is None:
@@ -277,21 +328,29 @@ class OpenAIChatBackend:
             return False
 
         last_err: Exception | None = None
-        try:
-            return primary_client.chat.completions.create(**kwargs)
-        except Exception as exc:
-            if not _is_transient(exc):
-                raise
-            last_err = exc
-            time.sleep(1.2)
+        total_slept = 0.0
+        for attempt in range(self._max_retries + 1):
+            self._wait_rate_slot()
             try:
                 return primary_client.chat.completions.create(**kwargs)
-            except Exception as retry_exc:
-                if not _is_transient(retry_exc):
+            except Exception as exc:
+                if not _is_transient(exc):
                     raise
-                last_err = retry_exc
+                last_err = exc
+                if attempt >= self._max_retries:
+                    break
+                retry_after = _parse_retry_after_seconds(exc, cap=30.0)
+                exp_delay = min(16.0, 2.0 * (2 ** attempt)) + random.uniform(0.0, 1.0)
+                delay = retry_after if retry_after is not None else exp_delay
+                remaining_budget = self._max_total_backoff_s - total_slept
+                if remaining_budget <= 0:
+                    break
+                delay = min(delay, remaining_budget)
+                self._record_rate_cooldown(delay)
+                time.sleep(delay)
+                total_slept += delay
 
-        if model.endswith(":free") and model != "openrouter/free":
+        if self._allow_fallback and model.endswith(":free") and model != "openrouter/free":
             try:
                 free_kwargs = dict(kwargs, model="openrouter/free")
                 return primary_client.chat.completions.create(**free_kwargs)
@@ -300,7 +359,7 @@ class OpenAIChatBackend:
                     raise
                 last_err = free_exc
 
-        if primary_client is self._client and self._fallback_client is not None:
+        if self._allow_fallback and primary_client is self._client and self._fallback_client is not None:
             fb_model = self._fallback_model or model
             fb_messages = (
                 _sanitize_messages_for_gemini(messages)
@@ -327,7 +386,7 @@ Rules:
 1. Review any pre-seeded `[[obs-xxxxxx]]` diff hunks directly. Call `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, or `inspect_python_symbols` only when needed to inspect unseeded files or verify callers/surrounding code.
 2. Every `submit_finding` call MUST cite real observation IDs from this run in `citations` (one ID per list item, e.g. `["obs-000001"]`) and copy `existing_code` verbatim from the diff or file.
 3. Only wrap identifiers that literally appear in the observed code in backticks (`name`); mention suggested external libraries or replacements in plain text or inside `suggestion_code`.
-4. Prioritize concrete bugs, regressions, crashes, security flaws, concurrency races, and memory leaks over style comments.
+4. Prioritize concrete bugs, regressions, crashes, security flaws, concurrency races, and memory leaks over style comments. Check explicitly for: invalid/deprecated API keyword arguments or missing methods, non-hashable/None/iterator/generator edge cases, caching decorators retaining `self` on instance methods, shell/quoting/loop mistakes, exception/type mismatches, and concurrency races.
 5. Respect repository memory and team rules.
 6. Finish promptly with `task_done`, citing `[[obs-xxxxxx]]` for factual claims."""
 
@@ -406,7 +465,7 @@ def _normalize_citation_ids(raw_cites: Any) -> list[str]:
 def _build_llm_messages_window(
     messages: list[dict[str, Any]],
     max_old_tool_chars: int = 900,
-    max_old_preseed_chars: int = 1800,
+    max_old_preseed_chars: int = 12000,
 ) -> list[dict[str, Any]]:
     """Compact earlier tool outputs and round-1 pre-seeded diffs to cut prompt tokens without mutating the ledger."""
     last_assistant_idx = -1

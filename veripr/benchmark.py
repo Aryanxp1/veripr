@@ -1147,7 +1147,7 @@ def run_public_pr_benchmark(
     eff_model = model or os.getenv("VERIPR_MODEL") or "gpt-4o-mini"
     eff_runs = max(1, int(runs or 1))
     eff_workers = max(1, min(8, int(workers or 1)))
-    shared_backend = backend or OpenAIChatBackend()
+    shared_backend = backend or OpenAIChatBackend(allow_fallback=False, max_retries=4, min_interval_s=0.35)
     adjudications = _load_adjudications()
 
     started = time.perf_counter()
@@ -1257,22 +1257,32 @@ def run_public_pr_benchmark(
         b_adj_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
         v_adj_fp_by_case: dict[str, list[int]] = {p["case"]["id"]: [] for p in prepared_cases}
         b_adj_fp_by_case: dict[str, list[int]] = {p["case"]["id"]: [] for p in prepared_cases}
+        v_ok_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
+        b_ok_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
         last_case_results: list[dict[str, object]] = []
 
         def _score_subset(results_list: list[dict[str, object]], sys_key: str, hit_field: str, fp_field: str) -> dict[str, Any]:
             n = len(results_list)
-            found = sum(1 for r in results_list if bool(r[sys_key][hit_field]))
-            fps = sum(int(r[sys_key][fp_field]) for r in results_list)
+            failed = sum(1 for r in results_list if bool(r[sys_key].get("error")))
+            succeeded = n - failed
+            found = sum(1 for r in results_list if not r[sys_key].get("error") and bool(r[sys_key][hit_field]))
+            fps = sum(int(r[sys_key][fp_field]) for r in results_list if not r[sys_key].get("error"))
             p_tok = sum(int(r[sys_key]["prompt_tokens"]) for r in results_list)
             c_tok = sum(int(r[sys_key]["completion_tokens"]) for r in results_list)
             tot_tok = sum(int(r[sys_key]["tokens"]) for r in results_list)
             stats = _pr_f1(found, fps, n)
+            succ_recall = round((found / succeeded) * 100.0, 2) if succeeded > 0 else 0.0
             return {
                 "cases": n,
+                "attempted_cases": n,
+                "successful_cases": succeeded,
+                "failed_cases": failed,
+                "coverage_pct": round((succeeded / max(1, n)) * 100.0, 2),
                 "bugs_found": found,
-                "bugs_missed": n - found,
+                "bugs_missed": max(0, succeeded - found),
                 "false_alarms": fps,
                 "recall_pct": stats["recall"],
+                "successful_only_recall_pct": succ_recall,
                 "precision_pct": stats["precision"],
                 "f1_pct": stats["f1"],
                 "prompt_tokens": p_tok,
@@ -1292,6 +1302,13 @@ def run_public_pr_benchmark(
             b_prec_list = [r["plain_baseline"]["precision_pct"] for r in per_run_summaries]
             b_found_list = [r["plain_baseline"]["bugs_found"] for r in per_run_summaries]
             b_fp_list = [r["plain_baseline"]["false_alarms"] for r in per_run_summaries]
+            b_err_list = [r["plain_baseline"]["errors"] for r in per_run_summaries]
+            v_succ_list = [r["veripr"]["successful_cases"] for r in per_run_summaries]
+            b_succ_list = [r["plain_baseline"]["successful_cases"] for r in per_run_summaries]
+            v_cov_list = [r["veripr"]["coverage_pct"] for r in per_run_summaries]
+            b_cov_list = [r["plain_baseline"]["coverage_pct"] for r in per_run_summaries]
+            v_adj_succ_rec_list = [r["adjudicated"]["veripr"]["successful_only_recall_pct"] for r in per_run_summaries]
+            b_adj_succ_rec_list = [r["adjudicated"]["plain_baseline"]["successful_only_recall_pct"] for r in per_run_summaries]
 
             v_adj_recall_list = [r["adjudicated"]["veripr"]["recall_pct"] for r in per_run_summaries]
             v_adj_prec_list = [r["adjudicated"]["veripr"]["precision_pct"] for r in per_run_summaries]
@@ -1314,8 +1331,12 @@ def run_public_pr_benchmark(
                     "repo": p["case"]["repo"],
                     "split": p["split"],
                     "runs": len(v_adj_hits_by_case[p["case"]["id"]]),
+                    "veripr_successful_runs": sum(1 for ok in v_ok_by_case[p["case"]["id"]] if ok),
+                    "veripr_failed_runs": sum(1 for ok in v_ok_by_case[p["case"]["id"]] if not ok),
                     "veripr_adj_hits": sum(1 for h in v_adj_hits_by_case[p["case"]["id"]] if h),
                     "veripr_adj_false_alarms_total": sum(v_adj_fp_by_case[p["case"]["id"]]),
+                    "baseline_successful_runs": sum(1 for ok in b_ok_by_case[p["case"]["id"]] if ok),
+                    "baseline_failed_runs": sum(1 for ok in b_ok_by_case[p["case"]["id"]] if not ok),
                     "baseline_adj_hits": sum(1 for h in b_adj_hits_by_case[p["case"]["id"]] if h),
                     "baseline_adj_false_alarms_total": sum(b_adj_fp_by_case[p["case"]["id"]]),
                 }
@@ -1415,6 +1436,11 @@ def run_public_pr_benchmark(
                         "bugs_found": _mean_std(v_adj_found_list),
                         "false_alarms": _mean_std(v_adj_fp_list),
                         "recall_pct": _mean_std(v_adj_recall_list),
+                        "successful_only_recall_pct": _mean_std(v_adj_succ_rec_list),
+                        "coverage_pct": _mean_std(v_cov_list),
+                        "attempted_cases_total": total_cases * len(per_run_summaries),
+                        "successful_cases_total": sum(v_succ_list),
+                        "failed_cases_total": sum(v_err_list),
                         "precision_pct": _mean_std(v_adj_prec_list),
                         "f1_pct": _mean_std(v_adj_f1_list),
                         "pass_at_k": v_adj_pass_at_k,
@@ -1431,6 +1457,11 @@ def run_public_pr_benchmark(
                         "bugs_found": _mean_std(b_adj_found_list),
                         "false_alarms": _mean_std(b_adj_fp_list),
                         "recall_pct": _mean_std(b_adj_recall_list),
+                        "successful_only_recall_pct": _mean_std(b_adj_succ_rec_list),
+                        "coverage_pct": _mean_std(b_cov_list),
+                        "attempted_cases_total": total_cases * len(per_run_summaries),
+                        "successful_cases_total": sum(b_succ_list),
+                        "failed_cases_total": sum(b_err_list),
                         "precision_pct": _mean_std(b_adj_prec_list),
                         "f1_pct": _mean_std(b_adj_f1_list),
                         "pass_at_k": b_adj_pass_at_k,
@@ -1704,41 +1735,55 @@ def run_public_pr_benchmark(
                 v_unverified += out["v_uv"]
                 if out["v_err"]:
                     v_errors += 1
-                v_hits_by_case[cid].append(out["v_hit"])
-                v_adj_hits_by_case[cid].append(out["v_adj_hit"])
-                v_adj_fp_by_case[cid].append(out["v_adj_fp"])
-                if out["v_hit"]:
-                    v_found += 1
+                    v_ok_by_case[cid].append(False)
+                    v_hits_by_case[cid].append(False)
+                    v_adj_hits_by_case[cid].append(False)
+                    v_adj_fp_by_case[cid].append(0)
                 else:
-                    v_missed += 1
-                v_false_alarms += out["v_fp"]
-                if out["v_adj_hit"]:
-                    v_adj_found += 1
-                else:
-                    v_adj_missed += 1
-                v_adj_false_alarms += out["v_adj_fp"]
+                    v_ok_by_case[cid].append(True)
+                    v_hits_by_case[cid].append(out["v_hit"])
+                    v_adj_hits_by_case[cid].append(out["v_adj_hit"])
+                    v_adj_fp_by_case[cid].append(out["v_adj_fp"])
+                    if out["v_hit"]:
+                        v_found += 1
+                    else:
+                        v_missed += 1
+                    v_false_alarms += out["v_fp"]
+                    if out["v_adj_hit"]:
+                        v_adj_found += 1
+                    else:
+                        v_adj_missed += 1
+                    v_adj_false_alarms += out["v_adj_fp"]
 
                 b_p_tok += out["b_p"]
                 b_c_tok += out["b_c"]
                 b_tok_total += out["b_tok"]
                 if out["b_err"]:
                     b_errors += 1
-                b_hits_by_case[cid].append(out["b_hit"])
-                b_adj_hits_by_case[cid].append(out["b_adj_hit"])
-                b_adj_fp_by_case[cid].append(out["b_adj_fp"])
-                if out["b_hit"]:
-                    b_found += 1
+                    b_ok_by_case[cid].append(False)
+                    b_hits_by_case[cid].append(False)
+                    b_adj_hits_by_case[cid].append(False)
+                    b_adj_fp_by_case[cid].append(0)
                 else:
-                    b_missed += 1
-                b_false_alarms += out["b_fp"]
-                if out["b_adj_hit"]:
-                    b_adj_found += 1
-                else:
-                    b_adj_missed += 1
-                b_adj_false_alarms += out["b_adj_fp"]
+                    b_ok_by_case[cid].append(True)
+                    b_hits_by_case[cid].append(out["b_hit"])
+                    b_adj_hits_by_case[cid].append(out["b_adj_hit"])
+                    b_adj_fp_by_case[cid].append(out["b_adj_fp"])
+                    if out["b_hit"]:
+                        b_found += 1
+                    else:
+                        b_missed += 1
+                    b_false_alarms += out["b_fp"]
+                    if out["b_adj_hit"]:
+                        b_adj_found += 1
+                    else:
+                        b_adj_missed += 1
+                    b_adj_false_alarms += out["b_adj_fp"]
                 run_case_results.append(out["row"])
 
             total_cases = len(prepared_cases)
+            v_succ = total_cases - v_errors
+            b_succ = total_cases - b_errors
             last_case_results = run_case_results
             dev_rows = [r for r in run_case_results if r["split"] == "dev"]
             held_rows = [r for r in run_case_results if r["split"] == "held_out"]
@@ -1749,10 +1794,15 @@ def run_public_pr_benchmark(
                     "run_index": run_num,
                     "trace_ids": run_traces,
                     "veripr": {
+                        "attempted_cases": total_cases,
+                        "successful_cases": v_succ,
+                        "failed_cases": v_errors,
+                        "coverage_pct": round((v_succ / max(1, total_cases)) * 100.0, 2),
                         "bugs_found": v_found,
                         "bugs_missed": v_missed,
                         "false_alarms": v_false_alarms,
                         "recall_pct": round((v_found / max(1, total_cases)) * 100.0, 2),
+                        "successful_only_recall_pct": round((v_found / v_succ) * 100.0, 2) if v_succ > 0 else 0.0,
                         "precision_pct": round((v_found / max(1, v_found + v_false_alarms)) * 100.0, 2),
                         "hallucinations_quarantined": v_quarantined,
                         "turing_eval_count": v_turing,
@@ -1765,10 +1815,15 @@ def run_public_pr_benchmark(
                         "estimated_cost_usd": estimate_llm_cost_usd(eff_model, v_p_tok, v_c_tok),
                     },
                     "plain_baseline": {
+                        "attempted_cases": total_cases,
+                        "successful_cases": b_succ,
+                        "failed_cases": b_errors,
+                        "coverage_pct": round((b_succ / max(1, total_cases)) * 100.0, 2),
                         "bugs_found": b_found,
                         "bugs_missed": b_missed,
                         "false_alarms": b_false_alarms,
                         "recall_pct": round((b_found / max(1, total_cases)) * 100.0, 2),
+                        "successful_only_recall_pct": round((b_found / b_succ) * 100.0, 2) if b_succ > 0 else 0.0,
                         "precision_pct": round((b_found / max(1, b_found + b_false_alarms)) * 100.0, 2),
                         "errors": b_errors,
                         "prompt_tokens": b_p_tok,
@@ -1778,18 +1833,28 @@ def run_public_pr_benchmark(
                     },
                     "adjudicated": {
                         "veripr": {
+                            "attempted_cases": total_cases,
+                            "successful_cases": v_succ,
+                            "failed_cases": v_errors,
+                            "coverage_pct": round((v_succ / max(1, total_cases)) * 100.0, 2),
                             "bugs_found": v_adj_found,
                             "bugs_missed": v_adj_missed,
                             "false_alarms": v_adj_false_alarms,
                             "recall_pct": v_adj_stats["recall"],
+                            "successful_only_recall_pct": round((v_adj_found / v_succ) * 100.0, 2) if v_succ > 0 else 0.0,
                             "precision_pct": v_adj_stats["precision"],
                             "f1_pct": v_adj_stats["f1"],
                         },
                         "plain_baseline": {
+                            "attempted_cases": total_cases,
+                            "successful_cases": b_succ,
+                            "failed_cases": b_errors,
+                            "coverage_pct": round((b_succ / max(1, total_cases)) * 100.0, 2),
                             "bugs_found": b_adj_found,
                             "bugs_missed": b_adj_missed,
                             "false_alarms": b_adj_false_alarms,
                             "recall_pct": b_adj_stats["recall"],
+                            "successful_only_recall_pct": round((b_adj_found / b_succ) * 100.0, 2) if b_succ > 0 else 0.0,
                             "precision_pct": b_adj_stats["precision"],
                             "f1_pct": b_adj_stats["f1"],
                         },

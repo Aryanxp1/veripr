@@ -387,6 +387,11 @@ interface PublicPRReport {
       bugs_found: { mean: number; std: number; variance?: number };
       false_alarms: { mean: number; std: number; variance?: number };
       recall_pct: { mean: number; std: number; variance?: number };
+      successful_only_recall_pct?: { mean: number; std: number; variance?: number };
+      coverage_pct?: { mean: number; std: number; variance?: number };
+      attempted_cases_total?: number;
+      successful_cases_total?: number;
+      failed_cases_total?: number;
       precision_pct: { mean: number; std: number; variance?: number };
       f1_pct?: { mean: number; std: number; variance?: number };
       pass_at_k: number;
@@ -403,6 +408,11 @@ interface PublicPRReport {
       bugs_found: { mean: number; std: number; variance?: number };
       false_alarms: { mean: number; std: number; variance?: number };
       recall_pct: { mean: number; std: number; variance?: number };
+      successful_only_recall_pct?: { mean: number; std: number; variance?: number };
+      coverage_pct?: { mean: number; std: number; variance?: number };
+      attempted_cases_total?: number;
+      successful_cases_total?: number;
+      failed_cases_total?: number;
       precision_pct: { mean: number; std: number; variance?: number };
       f1_pct?: { mean: number; std: number; variance?: number };
       pass_at_k: number;
@@ -824,7 +834,7 @@ export default function BenchmarkPage() {
                       <th style={{ padding: '8px 10px' }}>Dev (12) / Held-Out (12)</th>
                       <th style={{ padding: '8px 10px' }}>Auto Fix-Diff (All 24)</th>
                       <th style={{ padding: '8px 10px' }}>False Alarms / run</th>
-                      <th style={{ padding: '8px 10px' }}>Errors</th>
+                      <th style={{ padding: '8px 10px' }}>Coverage / Errors</th>
                       <th style={{ padding: '8px 10px' }}>Tokens</th>
                       <th style={{ padding: '8px 10px' }}>Est. Cost (USD)</th>
                     </tr>
@@ -834,7 +844,7 @@ export default function BenchmarkPage() {
                       <td style={{ padding: '8px 10px', color: '#2BDE5E', fontWeight: 600 }}>VeriPR Full Agent</td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
                         {adjAgg
-                          ? `${adjAgg.veripr.bugs_found.mean.toFixed(1)} ± ${adjAgg.veripr.bugs_found.std.toFixed(1)} (${adjAgg.veripr.recall_pct.mean.toFixed(1)}%, pass@k ${adjAgg.veripr.pass_at_k}/${publicPrReport.cases_evaluated})`
+                          ? `${adjAgg.veripr.bugs_found.mean.toFixed(1)} ± ${adjAgg.veripr.bugs_found.std.toFixed(1)} (${adjAgg.veripr.recall_pct.mean.toFixed(1)}%${(adjAgg.veripr.failed_cases_total ?? 0) > 0 && adjAgg.veripr.successful_only_recall_pct ? ` · succ-only ${adjAgg.veripr.successful_only_recall_pct.mean.toFixed(1)}%` : ''}, pass@k ${adjAgg.veripr.pass_at_k}/${publicPrReport.cases_evaluated})`
                           : 'n/a'}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
@@ -853,8 +863,10 @@ export default function BenchmarkPage() {
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
                         {adjAgg ? `${adjAgg.veripr.false_alarms.mean.toFixed(2)} ± ${adjAgg.veripr.false_alarms.std.toFixed(2)}` : `${publicPrReport.veripr.false_alarms}`}
                       </td>
-                      <td style={{ padding: '8px 10px', color: (agg ? agg.veripr.errors.mean : publicPrReport.veripr.errors) === 0 ? '#2BDE5E' : '#f87171' }}>
-                        {agg ? `${agg.veripr.errors.mean.toFixed(1)}` : publicPrReport.veripr.errors}
+                      <td style={{ padding: '8px 10px', color: (adjAgg?.veripr.failed_cases_total ?? (agg ? agg.veripr.errors.mean : publicPrReport.veripr.errors)) === 0 ? '#2BDE5E' : '#f87171' }}>
+                        {adjAgg?.veripr.attempted_cases_total !== undefined && adjAgg?.veripr.successful_cases_total !== undefined && adjAgg?.veripr.coverage_pct
+                          ? `${adjAgg.veripr.successful_cases_total}/${adjAgg.veripr.attempted_cases_total} (${adjAgg.veripr.coverage_pct.mean.toFixed(1)}%) · ${adjAgg.veripr.failed_cases_total ?? 0} err`
+                          : (agg ? `${agg.veripr.errors.mean.toFixed(1)}` : publicPrReport.veripr.errors)}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#9ca3af' }}>
                         {(agg ? agg.veripr.total_tokens : publicPrReport.veripr.total_tokens).toLocaleString()}
@@ -867,7 +879,7 @@ export default function BenchmarkPage() {
                       <td style={{ padding: '8px 10px', color: '#cbd5e1', fontWeight: 600 }}>Plain Single-Prompt Baseline</td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
                         {adjAgg
-                          ? `${adjAgg.plain_baseline.bugs_found.mean.toFixed(1)} ± ${adjAgg.plain_baseline.bugs_found.std.toFixed(1)} (${adjAgg.plain_baseline.recall_pct.mean.toFixed(1)}%, pass@k ${adjAgg.plain_baseline.pass_at_k}/${publicPrReport.cases_evaluated})`
+                          ? `${adjAgg.plain_baseline.bugs_found.mean.toFixed(1)} ± ${adjAgg.plain_baseline.bugs_found.std.toFixed(1)} (${adjAgg.plain_baseline.recall_pct.mean.toFixed(1)}%${(adjAgg.plain_baseline.failed_cases_total ?? 0) > 0 && adjAgg.plain_baseline.successful_only_recall_pct ? ` · succ-only ${adjAgg.plain_baseline.successful_only_recall_pct.mean.toFixed(1)}%` : ''}, pass@k ${adjAgg.plain_baseline.pass_at_k}/${publicPrReport.cases_evaluated})`
                           : 'n/a'}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
@@ -886,8 +898,10 @@ export default function BenchmarkPage() {
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
                         {adjAgg ? `${adjAgg.plain_baseline.false_alarms.mean.toFixed(2)} ± ${adjAgg.plain_baseline.false_alarms.std.toFixed(2)}` : `${publicPrReport.plain_baseline.false_alarms}`}
                       </td>
-                      <td style={{ padding: '8px 10px', color: publicPrReport.plain_baseline.errors === 0 ? '#2BDE5E' : '#f87171' }}>
-                        {publicPrReport.plain_baseline.errors}
+                      <td style={{ padding: '8px 10px', color: (adjAgg?.plain_baseline.failed_cases_total ?? publicPrReport.plain_baseline.errors) === 0 ? '#2BDE5E' : '#f87171' }}>
+                        {adjAgg?.plain_baseline.attempted_cases_total !== undefined && adjAgg?.plain_baseline.successful_cases_total !== undefined && adjAgg?.plain_baseline.coverage_pct
+                          ? `${adjAgg.plain_baseline.successful_cases_total}/${adjAgg.plain_baseline.attempted_cases_total} (${adjAgg.plain_baseline.coverage_pct.mean.toFixed(1)}%) · ${adjAgg.plain_baseline.failed_cases_total ?? 0} err`
+                          : publicPrReport.plain_baseline.errors}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#9ca3af' }}>
                         {(agg ? agg.plain_baseline.total_tokens : publicPrReport.plain_baseline.total_tokens).toLocaleString()}

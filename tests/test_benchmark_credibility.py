@@ -315,3 +315,54 @@ def test_compute_rate_limit_cooldown_honors_future_reset_at() -> None:
     far_iso = (datetime.now(timezone.utc) + timedelta(hours=5)).isoformat()
     assert _compute_rate_limit_cooldown_s(f'{{"reset_at": "{far_iso}"}}') == 3600.0
     assert _compute_rate_limit_cooldown_s("plain 429 without timestamp") == 120.0
+
+
+def test_retry_after_and_exponential_backoff_and_failed_case_accounting(monkeypatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from openai import RateLimitError
+    from veripr.agent import OpenAIChatBackend, _parse_retry_after_seconds
+    from veripr.benchmark import run_public_pr_benchmark
+
+    class _FakeResp:
+        def __init__(self, headers):
+            self.headers = headers
+            self.status_code = 429
+            self.request = None
+
+    fake_exc = SimpleNamespace(response=_FakeResp({"Retry-After": "12"}))
+    assert _parse_retry_after_seconds(fake_exc, cap=30.0) == 12.0  # type: ignore[arg-type]
+    assert _parse_retry_after_seconds(SimpleNamespace(response=_FakeResp({"Retry-After": "999"})), cap=30.0) == 30.0  # type: ignore[arg-type]
+
+    # Verify failed API calls are accounted separately and NEVER counted as successful evaluations
+    class _Always429Backend:
+        def __init__(self):
+            self.calls = 0
+
+        def create_completion(self, *, model, messages, tools=None, temperature=0.0):
+            self.calls += 1
+            raise RuntimeError("429 quota exceeded")
+
+    monkeypatch.delenv("FI_API_KEY", raising=False)
+    monkeypatch.delenv("FI_SECRET_KEY", raising=False)
+    out_file = tmp_path / "cov.json"
+    rep = run_public_pr_benchmark(
+        backend=_Always429Backend(),
+        model="stub",
+        limit=2,
+        runs=1,
+        checkout_repos=False,
+        save_path=out_file,
+    )
+    run0 = rep["per_run_summaries"][0]  # type: ignore[index]
+    assert run0["veripr"]["attempted_cases"] == 2
+    assert run0["veripr"]["successful_cases"] == 0
+    assert run0["veripr"]["failed_cases"] == 2
+    assert run0["veripr"]["coverage_pct"] == 0.0
+    assert run0["plain_baseline"]["attempted_cases"] == 2
+    assert run0["plain_baseline"]["successful_cases"] == 0
+    assert run0["plain_baseline"]["failed_cases"] == 2
+    assert run0["plain_baseline"]["coverage_pct"] == 0.0
+    assert rep["adjudicated_aggregate"]["veripr"]["failed_cases_total"] == 2  # type: ignore[index]
+    assert rep["adjudicated_aggregate"]["veripr"]["successful_cases_total"] == 0  # type: ignore[index]
+    assert rep["per_case_summary"][0]["veripr_failed_runs"] == 1  # type: ignore[index]
+    assert rep["per_case_summary"][0]["veripr_successful_runs"] == 0  # type: ignore[index]
