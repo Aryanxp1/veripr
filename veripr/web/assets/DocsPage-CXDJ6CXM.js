@@ -1,4 +1,4 @@
-import{u as O,j as e,N as H,F}from"./index-Bta3CWhQ.js";import{f as G,h as D,b as l,L as V}from"./react-D-0ZoiCv.js";import{u as q,e as B,a as M,S as N,M as W,d as Y}from"./docs-markdown-DMzBPfoW.js";import{s as K}from"./icon-search-BOR7nAmq.js";const x={quickstart:{slug:"quickstart",title:"QuickStart",markdown:`
+import{u as O,j as e,N as H,F}from"./index-CpXr1LSM.js";import{f as G,h as D,b as l,L as V}from"./react-D-0ZoiCv.js";import{u as q,e as B,a as M,S as N,M as W,d as Y}from"./docs-markdown-BIpoJGcw.js";import{s as K}from"./icon-search-BOR7nAmq.js";const x={quickstart:{slug:"quickstart",title:"QuickStart",markdown:`
 VeriPR is a grounded PR review and safe-patch agent engineered to prevent and quarantine LLM hallucinations before findings reach your team.
 
 ## 1. Clone and Install
