@@ -64,9 +64,28 @@ jobs:
           name: veripr-mobile-android-bundle
           path: mobile/dist/
 
+  vscode-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Compile, test, and package VS Code / Cursor extension (.vsix)
+        working-directory: vscode-extension
+        run: |
+          npm ci
+          npm run compile
+          npm test
+          npx --yes @vscode/vsce package --no-dependencies --out veripr-vscode-0.1.0.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veripr-vscode-extension
+          path: vscode-extension/veripr-vscode-0.1.0.vsix
+
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows-desktop, mobile-android-bundle]
+    needs: [windows-desktop, mobile-android-bundle, vscode-extension]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -77,10 +96,15 @@ jobs:
         with:
           name: veripr-mobile-android-bundle
           path: release-assets/mobile
+      - uses: actions/download-artifact@v4
+        with:
+          name: veripr-vscode-extension
+          path: release-assets/vscode
       - name: Package release assets and checksums
         run: |
           mkdir -p release-upload
           find release-assets/windows -type f -name "*.exe" -exec cp {} release-upload/ \;
+          find release-assets/vscode -type f -name "*.vsix" -exec cp {} release-upload/ \;
           (cd release-assets/mobile && zip -rq ../../release-upload/veripr-mobile-android-bundle.zip .)
           (cd release-upload && sha256sum * > SHA256SUMS.txt)
           ls -lh release-upload

@@ -63,6 +63,22 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
+
+  vscode-extension-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: vscode-extension/package-lock.json
+      - name: Compile and test VS Code / Cursor extension
+        working-directory: vscode-extension
+        run: |
+          npm ci
+          npm run compile
+          npm test
       - name: Fail when the committed Studio bundle drifts from frontend source
         run: |
           git diff --exit-code -- veripr/web

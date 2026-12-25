@@ -28,3 +28,6 @@ mobile/.expo/
 mobile/dist/
 mobile/android/app/build/
 mobile/ios/build/
+vscode-extension/node_modules/
+vscode-extension/out/
+*.vsix

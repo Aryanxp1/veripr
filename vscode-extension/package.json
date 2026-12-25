@@ -1,0 +1,149 @@
+{
+  "name": "veripr-vscode",
+  "displayName": "VeriPR — Grounded PR Review & Docker Gate",
+  "description": "Zero-hallucination code review inside VS Code and Cursor: verbatim [[obs-id]] evidence, Future AGI Turing check labels, and fail-closed Docker sandbox patch verification.",
+  "version": "0.1.0",
+  "publisher": "aryanxp1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Aryanxp1/veripr.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Testing",
+    "Other"
+  ],
+  "keywords": [
+    "veripr",
+    "code review",
+    "security",
+    "docker",
+    "future agi",
+    "trajectdb",
+    "cursor"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "node --test test/*.test.mjs"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "veripr",
+          "title": "VeriPR",
+          "icon": "media/veripr-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "veripr": [
+        {
+          "id": "veriprFindings",
+          "name": "Verified & Quarantined Findings"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "veripr.reviewWorkspace",
+        "title": "VeriPR: Review Workspace Changes",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "veripr.reviewStaged",
+        "title": "VeriPR: Review Staged Changes"
+      },
+      {
+        "command": "veripr.approveFinding",
+        "title": "VeriPR: Approve Finding"
+      },
+      {
+        "command": "veripr.rejectFinding",
+        "title": "VeriPR: Reject / Dismiss Finding"
+      },
+      {
+        "command": "veripr.verifyFindingDocker",
+        "title": "VeriPR: Verify Patch in Docker Sandbox"
+      },
+      {
+        "command": "veripr.applyVerifiedFix",
+        "title": "VeriPR: Apply Verified Fix"
+      },
+      {
+        "command": "veripr.openFinding",
+        "title": "VeriPR: Jump to Finding"
+      },
+      {
+        "command": "veripr.openStudio",
+        "title": "VeriPR: Open Web Studio"
+      },
+      {
+        "command": "veripr.openObservatory",
+        "title": "VeriPR: Open TrajectDB Observatory"
+      },
+      {
+        "command": "veripr.clearDiagnostics",
+        "title": "VeriPR: Clear Review Findings"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "veripr.reviewWorkspace",
+          "when": "view == veriprFindings",
+          "group": "navigation"
+        },
+        {
+          "command": "veripr.openStudio",
+          "when": "view == veriprFindings",
+          "group": "navigation"
+        },
+        {
+          "command": "veripr.clearDiagnostics",
+          "when": "view == veriprFindings",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "VeriPR",
+      "properties": {
+        "veripr.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8787",
+          "description": "Local or remote VeriPR server URL."
+        },
+        "veripr.apiToken": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Bearer token when connecting to an authenticated VeriPR server."
+        },
+        "veripr.defaultMode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "workspace",
+            "staged"
+          ],
+          "default": "auto",
+          "description": "Default diff scope for VeriPR reviews."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.7.2"
+  }
+}
