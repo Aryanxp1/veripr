@@ -13,7 +13,7 @@ from veripr.diff_parser import load_git_diff
 from veripr.evaluation import evaluate_finding
 from veripr.github_bridge import apply_approved_patch
 from veripr.memory import VeriPRMemoryStore
-from veripr.models import AnchorResult, DiffFile, EvalVerdict, Finding, SandboxVerificationResult
+from veripr.models import AnchorResult, DiffFile, EvalVerdict, Finding, SandboxVerificationResult, compute_patch_hash
 from veripr.sandbox import verify_patch_in_sandbox
 
 
@@ -103,11 +103,13 @@ def test_sandbox_four_states_and_apply_refuses_failed_sandbox(tmp_path: Path, mo
         anchor=AnchorResult(anchored=True, anchor_side="new_file", resolved_path="mod.py", start_line=1, end_line=1),
         status="verified",
         human_decision="approved",
+        human_decision_source="studio_ui",
     )
+    f_nongit.approved_patch_hash = compute_patch_hash(f_nongit)
     sb_unavail = verify_patch_in_sandbox(nongit, f_nongit)
     assert sb_unavail.verification_status == "unverified"
     assert sb_unavail.ok is False
-    app_ok, app_msg = apply_approved_patch(nongit, f_nongit)
+    app_ok, app_msg = apply_approved_patch(nongit, f_nongit, require_authorization=False)
     assert app_ok is False
     assert "not a git repository" in app_msg.lower()
 
@@ -137,7 +139,9 @@ def test_sandbox_four_states_and_apply_refuses_failed_sandbox(tmp_path: Path, mo
         anchor=AnchorResult(anchored=True, anchor_side="new_hunk", resolved_path="calc.py", start_line=2, end_line=2),
         status="verified",
         human_decision="approved",
+        human_decision_source="studio_ui",
     )
+    f_partial.approved_patch_hash = compute_patch_hash(f_partial)
 
     monkeypatch.setattr("veripr.sandbox.docker_daemon_available", lambda timeout=5.0: (False, "daemon stopped"))
     sb_unverified = verify_patch_in_sandbox(repo, f_partial)
@@ -150,6 +154,7 @@ def test_sandbox_four_states_and_apply_refuses_failed_sandbox(tmp_path: Path, mo
     f_broken = f_partial.model_copy(
         update={
             "patch_diff": bad_syntax_patch,
+            "approved_patch_hash": compute_patch_hash(f_partial.model_copy(update={"patch_diff": bad_syntax_patch})),
             "sandbox_verification": SandboxVerificationResult(
                 ran=True,
                 ok=False,
@@ -161,7 +166,7 @@ def test_sandbox_four_states_and_apply_refuses_failed_sandbox(tmp_path: Path, mo
             ),
         }
     )
-    refuse_ok, refuse_msg = apply_approved_patch(repo, f_broken)
+    refuse_ok, refuse_msg = apply_approved_patch(repo, f_broken, require_authorization=False)
     assert refuse_ok is False
     assert "sandbox verification failed" in refuse_msg.lower()
 

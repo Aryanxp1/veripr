@@ -10,7 +10,7 @@ from veripr.anchor import validate_patch_targets
 from veripr.diff_parser import is_sensitive_repo_path, load_git_diff, load_scan_files, validate_git_ref
 from veripr.github_bridge import apply_approved_patch, parse_pr_reference, validate_owner_repo
 from veripr.memory import VeriPRMemoryStore
-from veripr.models import AnchorResult, EvalVerdict, Finding, ReviewMetrics, ReviewRun
+from veripr.models import AnchorResult, EvalVerdict, Finding, ReviewMetrics, ReviewRun, compute_patch_hash
 from veripr.observatory_proxy import create_observatory_proxy_app
 from veripr.rules import TeamRuleEngine
 from veripr.sandbox import verify_patch_in_sandbox
@@ -140,13 +140,15 @@ def test_patch_target_containment_in_sandbox_and_apply(tmp_path: Path) -> None:
         eval_verdict=EvalVerdict(faithfulness_score=0.95, groundedness_score=0.95, citation_valid=True, passed=True),
         status="verified",
         human_decision="approved",
+        human_decision_source="studio_ui",
     )
+    finding.approved_patch_hash = compute_patch_hash(finding)
 
     sb = verify_patch_in_sandbox(repo, finding)
     assert sb.ok is False
     assert sb.ran is False
 
-    applied_ok, applied_msg = apply_approved_patch(repo, finding)
+    applied_ok, applied_msg = apply_approved_patch(repo, finding, require_authorization=False)
     assert applied_ok is False
     assert "other.py" in applied_msg
     assert (repo / "other.py").read_text(encoding="utf-8") == "y = 1\n"

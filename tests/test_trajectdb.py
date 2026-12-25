@@ -493,12 +493,24 @@ def test_live_trajectdb_server_otlp_sql_hitl_branch_and_demo(
         assert q_scores["row_count"] >= 3
 
         # FastAPI HTTP API end-to-end against live TrajectDB server
-        client = TestClient(create_app(db_path=db_path))
+        app = create_app(db_path=db_path)
+        client = TestClient(app)
 
-        # HITL approve links +1.0 HUMAN score to TrajectDB
+        # Unlock trusted UI session -> approval challenge -> HITL approve links +1.0 HUMAN score to TrajectDB
+        r_unlock = client.post("/api/auth/ui-session", json={"unlock_code": app.state.local_ui_unlock_code})
+        assert r_unlock.status_code == 200
+        r_chal = client.post(f"/api/runs/{base_run.run_id}/findings/f-001/approval-challenge")
+        assert r_chal.status_code == 200
+        chal = r_chal.json()
         r_hitl = client.post(
             f"/api/runs/{base_run.run_id}/findings/f-001/decision",
-            json={"decision": "approved", "reason": "Confirmed real SQLi"},
+            json={
+                "decision": "approved",
+                "reason": "Confirmed real SQLi",
+                "challenge_id": chal["challenge_id"],
+                "confirm_code": chal["confirm_code"],
+                "patch_hash": chal["patch_hash"],
+            },
         )
         assert r_hitl.status_code == 200
 
