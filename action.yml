@@ -112,12 +112,23 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
         REPO_SLUG: ${{ github.repository }}
         PR_REF_NUM: ${{ github.event.pull_request.number }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set +e
         OUT_JSON="$(mktemp)"
-        ARGS=(review --repo . --mode "$INPUT_MODE" --max-files "$INPUT_MAX_FILES" --sarif "$INPUT_SARIF_FILE" --step-summary --json)
-        if [ -n "$INPUT_BASE_REF" ]; then ARGS+=(--base "$INPUT_BASE_REF"); fi
-        if [ -n "$INPUT_HEAD_REF" ]; then ARGS+=(--head "$INPUT_HEAD_REF"); fi
+        EFFECTIVE_MODE="$INPUT_MODE"
+        EFFECTIVE_BASE="$INPUT_BASE_REF"
+        EFFECTIVE_HEAD="$INPUT_HEAD_REF"
+        if [ "$EVENT_NAME" = "pull_request" ] && [ "$INPUT_MODE" = "auto" ] && [ -z "$EFFECTIVE_BASE" ] && [ -z "$EFFECTIVE_HEAD" ] && [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
+          EFFECTIVE_MODE="range"
+          EFFECTIVE_BASE="$PR_BASE_SHA"
+          EFFECTIVE_HEAD="$PR_HEAD_SHA"
+        fi
+
+        ARGS=(review --repo . --mode "$EFFECTIVE_MODE" --max-files "$INPUT_MAX_FILES" --sarif "$INPUT_SARIF_FILE" --step-summary --json)
+        if [ -n "$EFFECTIVE_BASE" ]; then ARGS+=(--base "$EFFECTIVE_BASE"); fi
+        if [ -n "$EFFECTIVE_HEAD" ]; then ARGS+=(--head "$EFFECTIVE_HEAD"); fi
         if [ -n "$INPUT_FAIL_ON" ]; then ARGS+=(--fail-on "$INPUT_FAIL_ON"); fi
         if [ -n "$VERIPR_MODEL" ]; then ARGS+=(--model "$VERIPR_MODEL"); fi
 
@@ -148,7 +159,7 @@ runs:
         if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_REF_NUM" ]; then
           RUN_ID="$(python -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('run_id',''))" "$OUT_JSON" 2>/dev/null || true)"
           if [ -n "$RUN_ID" ]; then
-            veripr post-github "$RUN_ID" --pr "${REPO_SLUG}#${PR_REF_NUM}" || true
+            veripr post-github "$RUN_ID" --pr "${REPO_SLUG}#${PR_REF_NUM}" --ci-verified || true
           fi
         fi
 

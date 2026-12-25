@@ -274,17 +274,33 @@ def fetch_github_pr_diff(pr_ref: str) -> tuple[list[DiffFile], str]:
     return files, f"PR {repo}#{pr_num}"
 
 
-def format_pr_review_markdown(findings: list[Finding]) -> str:
-    """Format only human-approved, verified findings into a GitHub PR review body."""
-    approved = [f for f in findings if f.status == "verified" and f.human_decision in ("approved", "applied")]
-    if not approved:
+def format_pr_review_markdown(
+    findings: list[Finding],
+    *,
+    include_verified_pending: bool = False,
+) -> str:
+    """Format verified findings into a GitHub PR review body (human-approved only by default)."""
+    if include_verified_pending:
+        selected = [f for f in findings if f.status == "verified"]
+        quarantined = [f for f in findings if f.status != "verified"]
+        heading = "## VeriPR Grounded Review (CI Verified Findings)"
+    else:
+        selected = [f for f in findings if f.status == "verified" and f.human_decision in ("approved", "applied")]
+        quarantined = []
+        heading = "## VeriPR Grounded Review (Human-Approved Findings)"
+
+    if not selected:
         return ""
-    lines = ["## VeriPR Grounded Review (Human-Approved Findings)", ""]
-    for f in approved:
+    lines = [heading, ""]
+    for f in selected:
         loc = f"`{f.anchor.resolved_path}:{f.anchor.start_line}-{f.anchor.end_line}`"
-        cites = ", ".join(f"`[[{c}]]`" for c in f.citations)
+        cites = ", ".join(f"`[[{c}]]`" for c in f.citations) or "—"
+        check_lbl = f.eval_verdict.check_label or "local fallback"
         lines.append(f"### [{f.severity.upper()}] {f.title} ({loc})")
-        lines.append(f"- **Category:** {f.category} | **Rule:** `{f.rule_matched}` | **Faithfulness:** `{f.eval_verdict.faithfulness_score:.2f}` | **Citations:** {cites}")
+        lines.append(
+            f"- **Category:** {f.category} | **Rule:** `{f.rule_matched}` | **Check:** `{check_lbl}` "
+            f"| **Faithfulness:** `{f.eval_verdict.faithfulness_score:.2f}` | **Citations:** {cites}"
+        )
         lines.append("")
         lines.append(f.content)
         if f.suggestion_code.strip():
@@ -293,15 +309,28 @@ def format_pr_review_markdown(findings: list[Finding]) -> str:
             lines.append(f.suggestion_code.rstrip())
             lines.append("```")
         lines.append("")
+    if quarantined:
+        lines.append(f"> *{len(quarantined)} ungrounded candidate(s) automatically blocked by VeriPR verification gates.*")
+        lines.append("")
     return "\n".join(lines)
 
 
-def post_github_pr_comment(pr_ref: str, findings: list[Finding]) -> tuple[bool, str]:
-    """Post human-approved findings to a GitHub PR via `gh pr comment` or GITHUB_TOKEN REST API."""
+def post_github_pr_comment(
+    pr_ref: str,
+    findings: list[Finding],
+    *,
+    include_verified_pending: bool = False,
+) -> tuple[bool, str]:
+    """Post verified findings to a GitHub PR via `gh pr comment` or GITHUB_TOKEN REST API."""
     repo, pr_num = parse_pr_reference(pr_ref)
-    body = format_pr_review_markdown(findings)
+    body = format_pr_review_markdown(findings, include_verified_pending=include_verified_pending)
     if not body:
-        return False, "No human-approved verified findings to post."
+        return (
+            False,
+            "No verified findings to post."
+            if include_verified_pending
+            else "No human-approved verified findings to post.",
+        )
 
     rc, stdout, stderr = _run_gh(["pr", "comment", pr_num, "--repo", repo, "--body", body], timeout=30)
     if rc == 0:

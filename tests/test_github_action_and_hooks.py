@@ -173,3 +173,22 @@ def test_review_step_summary_flag_writes_file(tmp_path: Path, monkeypatch) -> No
     content = summary_file.read_text(encoding="utf-8")
     assert "VeriPR Grounded Review Summary" in content
     assert "SQL injection via f-string" in content
+
+
+def test_ci_verified_pr_comment_and_action_range_mode() -> None:
+    from veripr.github_bridge import format_pr_review_markdown
+
+    run = _sample_run("/tmp/repo")
+    # Default mode requires human approval (fail-closed)
+    assert format_pr_review_markdown(run.findings) == ""
+    # Explicit CI mode posts verified findings with check label and blocked count
+    ci_md = format_pr_review_markdown(run.findings, include_verified_pending=True)
+    assert "CI Verified Findings" in ci_md
+    assert "Check:** `turing`" in ci_md
+    assert "1 ungrounded candidate(s) automatically blocked" in ci_md
+
+    root = Path(__file__).resolve().parents[1]
+    action_text = (root / "action.yml").read_text(encoding="utf-8")
+    assert "PR_BASE_SHA" in action_text
+    assert "PR_HEAD_SHA" in action_text
+    assert "--ci-verified" in action_text

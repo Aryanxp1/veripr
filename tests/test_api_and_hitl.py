@@ -104,8 +104,17 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
     assert len([ln for ln in wt_list.splitlines() if ln.strip()]) == 1
 
     applied = client.post("/api/runs/run_hitl_1/findings/f-001/apply")
-    assert applied.status_code == 200
-    assert "return 0" in f.read_text(encoding="utf-8")
+    if sb_payload["sandbox_mode"] == "docker":
+        assert applied.status_code == 200
+        assert "return 0" in f.read_text(encoding="utf-8")
+    else:
+        assert applied.status_code == 409
+        overridden = client.post(
+            "/api/runs/run_hitl_1/findings/f-001/apply",
+            json={"allow_unverified_override": True, "override_reason": "Docker daemon offline in local test"},
+        )
+        assert overridden.status_code == 200
+        assert "return 0" in f.read_text(encoding="utf-8")
 
 
 def test_viewer_replica_endpoints_compare_and_export(tmp_path: Path) -> None:

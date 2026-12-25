@@ -372,8 +372,9 @@ def _cmd_install_hook(args: argparse.Namespace) -> int:
 
     fail_on = str(args.fail_on or "high").strip().lower()
     chain_line = (
-        f'if [ -f "{backup_path.name}" ]; then\n'
-        f'  sh "$(dirname "$0")/{backup_path.name}" "$@" || exit $?\n'
+        f'HOOK_DIR="$(dirname "$0")"\n'
+        f'if [ -f "$HOOK_DIR/{backup_path.name}" ]; then\n'
+        f'  sh "$HOOK_DIR/{backup_path.name}" "$@" || exit $?\n'
         f"fi\n"
         if backup_path.is_file()
         else ""
@@ -382,7 +383,17 @@ def _cmd_install_hook(args: argparse.Namespace) -> int:
         "#!/bin/sh\n"
         f"{_HOOK_START}\n"
         f"{chain_line}"
-        f'veripr review --repo . --mode staged --fail-on "{fail_on}"\n'
+        'if command -v veripr >/dev/null 2>&1; then\n'
+        f'  veripr review --repo . --mode staged --fail-on "{fail_on}"\n'
+        'elif [ -x ".venv/Scripts/python.exe" ]; then\n'
+        f'  .venv/Scripts/python.exe -m veripr.cli review --repo . --mode staged --fail-on "{fail_on}"\n'
+        'elif [ -x ".venv/bin/python" ]; then\n'
+        f'  .venv/bin/python -m veripr.cli review --repo . --mode staged --fail-on "{fail_on}"\n'
+        'elif command -v python3 >/dev/null 2>&1; then\n'
+        f'  python3 -m veripr.cli review --repo . --mode staged --fail-on "{fail_on}"\n'
+        'else\n'
+        f'  python -m veripr.cli review --repo . --mode staged --fail-on "{fail_on}"\n'
+        "fi\n"
         f"{_HOOK_END}\n"
     )
     hook_path.write_text(hook_script, encoding="utf-8", newline="\n")
@@ -636,7 +647,11 @@ def _cmd_post_github(args: argparse.Namespace) -> int:
     if run is None:
         print(f"Run not found: {args.run_id}", file=sys.stderr)
         return 1
-    ok, msg = post_github_pr_comment(args.pr, run.findings)
+    ok, msg = post_github_pr_comment(
+        args.pr,
+        run.findings,
+        include_verified_pending=bool(getattr(args, "ci_verified", False)),
+    )
     if ok:
         print(msg)
         return 0
@@ -1057,9 +1072,14 @@ def main(argv: list[str] | None = None) -> int:
     p_vp.add_argument("--json", action="store_true")
     p_vp.set_defaults(func=_cmd_verify_patch)
 
-    p_gh = sub.add_parser("post-github", help="Post human-approved verified findings to a GitHub PR")
+    p_gh = sub.add_parser("post-github", help="Post verified findings to a GitHub PR")
     p_gh.add_argument("run_id")
     p_gh.add_argument("--pr", required=True, help="owner/repo#123 or PR URL")
+    p_gh.add_argument(
+        "--ci-verified",
+        action="store_true",
+        help="Include verified findings even before human approval (for automated CI PR comments)",
+    )
     p_gh.set_defaults(func=_cmd_post_github)
 
     p_srv = sub.add_parser("serve", help="Start VeriPR Web Portal & Studio")
