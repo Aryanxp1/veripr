@@ -1,8 +1,11 @@
 import * as vscode from 'vscode';
 import { isFindingApplyEligible, VeriPRClient } from './client';
+import { VeriPRCodeActionProvider } from './codeActions';
 import { VeriPRCodeLensProvider } from './codeLens';
 import { applyRunDiagnostics, resolveFindingUri } from './diagnostics';
+import { VeriPRHoverProvider } from './hover';
 import { VeriPRTreeProvider } from './treeView';
+import { VeriPRInspectorPanel } from './webviewPanel';
 import type { FindingItem, ReviewRun } from './types';
 
 function getConfig(): { serverUrl: string; apiToken: string; defaultMode: 'auto' | 'workspace' | 'staged' } {
@@ -19,9 +22,22 @@ function makeClient(): VeriPRClient {
   return new VeriPRClient(cfg.serverUrl, cfg.apiToken);
 }
 
+function extractFinding(arg: unknown): FindingItem | undefined {
+  if (!arg || typeof arg !== 'object') return undefined;
+  if ('finding' in arg && arg.finding && typeof arg.finding === 'object') {
+    return arg.finding as FindingItem;
+  }
+  if ('id' in arg && 'path' in arg) {
+    return arg as FindingItem;
+  }
+  return undefined;
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const diagnostics = vscode.languages.createDiagnosticCollection('veripr');
   const codeLens = new VeriPRCodeLensProvider();
+  const hoverProvider = new VeriPRHoverProvider();
+  const codeActions = new VeriPRCodeActionProvider();
   const tree = new VeriPRTreeProvider();
   let currentRun: ReviewRun | null = null;
 
@@ -35,7 +51,10 @@ export function activate(context: vscode.ExtensionContext): void {
     currentRun = run;
     applyRunDiagnostics(diagnostics, run);
     codeLens.setRun(run);
+    hoverProvider.setRun(run);
+    codeActions.setRun(run);
     tree.setRun(run);
+    VeriPRInspectorPanel.syncIfOpen(run);
     if (!run) {
       statusBar.text = '$(shield) VeriPR';
       return;
@@ -77,24 +96,105 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const withFinding = async (
-    findingArg: FindingItem | undefined,
+    findingArg: unknown,
     action: (run: ReviewRun, finding: FindingItem, client: VeriPRClient) => Promise<void>,
   ) => {
-    if (!currentRun || !findingArg) {
+    const finding = extractFinding(findingArg);
+    if (!currentRun || !finding) {
       vscode.window.showWarningMessage('Run a VeriPR review and select a finding first.');
       return;
     }
     try {
-      await action(currentRun, findingArg, makeClient());
+      await action(currentRun, finding, makeClient());
     } catch (err) {
       vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const jumpToFinding = async (findingArg: unknown) => {
+    const finding = extractFinding(findingArg);
+    if (!currentRun || !finding) {
+      return;
+    }
+    const uri = resolveFindingUri(currentRun.repo_path, finding);
+    const doc = await vscode.workspace.openTextDocument(uri);
+    const editor = await vscode.window.showTextDocument(doc);
+    const line = Math.max(0, (finding.anchor?.start_line || 1) - 1);
+    const pos = new vscode.Position(line, 0);
+    editor.selection = new vscode.Selection(pos, pos);
+    editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+  };
+
+  const approveAction = (arg: unknown) =>
+    withFinding(arg, async (run, f, client) => {
+      const updated = await client.decide(run.run_id, f.id, 'approved');
+      syncUi(updated);
+      vscode.window.showInformationMessage(`Approved finding "${f.title}".`);
+    });
+
+  const rejectAction = (arg: unknown) =>
+    withFinding(arg, async (run, f, client) => {
+      const updated = await client.decide(run.run_id, f.id, 'rejected', 'Dismissed from VS Code');
+      syncUi(updated);
+      vscode.window.showInformationMessage(`Dismissed finding "${f.title}" (recorded in repo memory).`);
+    });
+
+  const verifyAction = (arg: unknown) =>
+    withFinding(arg, async (run, f, client) => {
+      const resp = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: 'VeriPR: Testing patch in offline Docker (--network=none)…',
+        },
+        () => client.verifySandbox(run.run_id, f.id),
+      );
+      syncUi(resp.run);
+      const status = resp.result?.verification_status || 'unverified';
+      vscode.window.showInformationMessage(
+        `Docker sandbox result: ${status} — ${resp.result?.summary || ''}`,
+      );
+    });
+
+  const applyAction = (arg: unknown) =>
+    withFinding(arg, async (run, f, client) => {
+      const latest = currentRun?.findings.find((x) => x.id === f.id) || f;
+      if (!isFindingApplyEligible(latest)) {
+        vscode.window.showWarningMessage(
+          'Patch apply is locked (fail-closed): finding must be Approved AND verified in offline Docker (--network=none).',
+        );
+        return;
+      }
+      const res = await client.applyPatch(run.run_id, latest.id);
+      if (res.run) {
+        syncUi(res.run);
+      }
+      vscode.window.showInformationMessage(res.message || 'Patch applied.');
+    });
+
+  const inspectAction = async (arg: unknown) => {
+    const finding = extractFinding(arg);
+    if (!currentRun || !finding) {
+      return;
+    }
+    const latest = currentRun.findings.find((x) => x.id === finding.id) || finding;
+    await jumpToFinding(latest);
+    VeriPRInspectorPanel.show(currentRun, latest, {
+      onApprove: (f) => { void approveAction(f); },
+      onReject: (f) => { void rejectAction(f); },
+      onVerifyDocker: (f) => { void verifyAction(f); },
+      onApplyPatch: (f) => { void applyAction(f); },
+      onJumpToFile: (f) => { void jumpToFinding(f); },
+    });
   };
 
   context.subscriptions.push(
     diagnostics,
     statusBar,
     vscode.languages.registerCodeLensProvider({ scheme: 'file' }, codeLens),
+    vscode.languages.registerHoverProvider({ scheme: 'file' }, hoverProvider),
+    vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, codeActions, {
+      providedCodeActionKinds: VeriPRCodeActionProvider.providedCodeActionKinds,
+    }),
     vscode.window.registerTreeDataProvider('veriprFindings', tree),
     vscode.commands.registerCommand('veripr.reviewWorkspace', () => runReview('workspace')),
     vscode.commands.registerCommand('veripr.reviewStaged', () => runReview('staged')),
@@ -107,64 +207,12 @@ export function activate(context: vscode.ExtensionContext): void {
       const base = getConfig().serverUrl.replace(/\/+$/, '');
       vscode.env.openExternal(vscode.Uri.parse(`${base}/observatory`));
     }),
-    vscode.commands.registerCommand('veripr.openFinding', async (finding?: FindingItem) => {
-      if (!currentRun || !finding) {
-        return;
-      }
-      const uri = resolveFindingUri(currentRun.repo_path, finding);
-      const doc = await vscode.workspace.openTextDocument(uri);
-      const editor = await vscode.window.showTextDocument(doc);
-      const line = Math.max(0, (finding.anchor?.start_line || 1) - 1);
-      const pos = new vscode.Position(line, 0);
-      editor.selection = new vscode.Selection(pos, pos);
-      editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
-    }),
-    vscode.commands.registerCommand('veripr.approveFinding', (finding?: FindingItem) =>
-      withFinding(finding, async (run, f, client) => {
-        const updated = await client.decide(run.run_id, f.id, 'approved');
-        syncUi(updated);
-        vscode.window.showInformationMessage(`Approved finding "${f.title}".`);
-      }),
-    ),
-    vscode.commands.registerCommand('veripr.rejectFinding', (finding?: FindingItem) =>
-      withFinding(finding, async (run, f, client) => {
-        const updated = await client.decide(run.run_id, f.id, 'rejected', 'Dismissed from VS Code');
-        syncUi(updated);
-        vscode.window.showInformationMessage(`Dismissed finding "${f.title}" (recorded in repo memory).`);
-      }),
-    ),
-    vscode.commands.registerCommand('veripr.verifyFindingDocker', (finding?: FindingItem) =>
-      withFinding(finding, async (run, f, client) => {
-        const updated = await vscode.window.withProgress(
-          {
-            location: vscode.ProgressLocation.Notification,
-            title: `VeriPR: Testing patch in offline Docker (--network=none)…`,
-          },
-          () => client.verifySandbox(run.run_id, f.id),
-        );
-        syncUi(updated);
-        const match = updated.findings.find((item) => item.id === f.id);
-        const status = match?.sandbox_verification?.verification_status || 'unverified';
-        vscode.window.showInformationMessage(
-          `Docker sandbox result: ${status} — ${match?.sandbox_verification?.summary || ''}`,
-        );
-      }),
-    ),
-    vscode.commands.registerCommand('veripr.applyVerifiedFix', (finding?: FindingItem) =>
-      withFinding(finding, async (run, f, client) => {
-        if (!isFindingApplyEligible(f)) {
-          vscode.window.showWarningMessage(
-            'Patch apply is locked (fail-closed): finding must be Approved AND verified in offline Docker (--network=none).',
-          );
-          return;
-        }
-        const res = await client.applyPatch(run.run_id, f.id);
-        if (res.run) {
-          syncUi(res.run);
-        }
-        vscode.window.showInformationMessage(res.message || 'Patch applied.');
-      }),
-    ),
+    vscode.commands.registerCommand('veripr.openFinding', jumpToFinding),
+    vscode.commands.registerCommand('veripr.inspectFinding', inspectAction),
+    vscode.commands.registerCommand('veripr.approveFinding', approveAction),
+    vscode.commands.registerCommand('veripr.rejectFinding', rejectAction),
+    vscode.commands.registerCommand('veripr.verifyFindingDocker', verifyAction),
+    vscode.commands.registerCommand('veripr.applyVerifiedFix', applyAction),
   );
 }
 

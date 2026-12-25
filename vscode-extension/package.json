@@ -80,6 +80,11 @@
         "title": "VeriPR: Apply Verified Fix"
       },
       {
+        "command": "veripr.inspectFinding",
+        "title": "VeriPR: Inspect Finding Details",
+        "icon": "$(eye)"
+      },
+      {
         "command": "veripr.openFinding",
         "title": "VeriPR: Jump to Finding"
       },
@@ -112,6 +117,33 @@
           "command": "veripr.clearDiagnostics",
           "when": "view == veriprFindings",
           "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "veripr.inspectFinding",
+          "when": "view == veriprFindings && (viewItem == veriprVerifiedFinding || viewItem == veriprQuarantinedFinding)",
+          "group": "inline"
+        },
+        {
+          "command": "veripr.approveFinding",
+          "when": "view == veriprFindings && viewItem == veriprVerifiedFinding",
+          "group": "veripr@1"
+        },
+        {
+          "command": "veripr.verifyFindingDocker",
+          "when": "view == veriprFindings && viewItem == veriprVerifiedFinding",
+          "group": "veripr@2"
+        },
+        {
+          "command": "veripr.applyVerifiedFix",
+          "when": "view == veriprFindings && viewItem == veriprVerifiedFinding",
+          "group": "veripr@3"
+        },
+        {
+          "command": "veripr.rejectFinding",
+          "when": "view == veriprFindings && viewItem == veriprVerifiedFinding",
+          "group": "veripr@4"
         }
       ]
     },

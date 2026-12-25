@@ -19,6 +19,7 @@ class FindingNode extends vscode.TreeItem {
     super(finding.title, vscode.TreeItemCollapsibleState.None);
     const line = finding.anchor?.start_line ? `:L${finding.anchor.start_line}` : '';
     const label = finding.status === 'verified' ? humanCheckLabel(finding) : finding.status;
+    this.contextValue = finding.status === 'verified' ? 'veriprVerifiedFinding' : 'veriprQuarantinedFinding';
     this.description = `${finding.severity} · ${label}${line}`;
     this.tooltip = new vscode.MarkdownString(
       `**${finding.title}**\n\n` +
@@ -34,8 +35,8 @@ class FindingNode extends vscode.TreeItem {
           : 'warning',
     );
     this.command = {
-      command: 'veripr.openFinding',
-      title: 'Jump to Finding',
+      command: 'veripr.inspectFinding',
+      title: 'Inspect Finding',
       arguments: [finding],
     };
   }

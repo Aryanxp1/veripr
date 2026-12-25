@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
 import {
   findingLineRange,
@@ -83,6 +84,69 @@ test('humanCheckLabel, findingLineRange, and formatDiagnosticMessage format accu
   const msg = formatDiagnosticMessage(baseFinding());
   assert.match(msg, /check: turing/);
   assert.match(msg, /\[\[obs-000001\]\]/);
+});
+
+test('VeriPRClient hits exact backend contract paths and unwraps verify/apply payloads', async () => {
+  const seen = [];
+  const sampleRun = {
+    run_id: 'run_123',
+    repo_path: '/repo',
+    target_label: 'workspace',
+    model: 'gemini',
+    findings: [baseFinding()],
+  };
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/api/runs/run_123/findings/f-1/verify-sandbox') {
+        res.end(JSON.stringify({ ok: true, result: sampleRun.findings[0].sandbox_verification, run: sampleRun }));
+        return;
+      }
+      if (req.url === '/api/runs/run_123/findings/f-1/apply') {
+        res.end(JSON.stringify({ ok: true, message: 'Patch applied cleanly.', run: sampleRun }));
+        return;
+      }
+      if (req.url === '/api/runs/run_123/findings/f-1/decision') {
+        res.end(JSON.stringify(sampleRun));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ detail: `Unexpected route ${req.url}` }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const client = new VeriPRClient(`http://127.0.0.1:${addr.port}`, 'tok-abc');
+  try {
+    const decided = await client.decide('run_123', 'f-1', 'approved');
+    assert.equal(decided.run_id, 'run_123');
+
+    const verified = await client.verifySandbox('run_123', 'f-1');
+    assert.equal(verified.ok, true);
+    assert.equal(verified.result.verification_status, 'verified');
+    assert.equal(verified.run.run_id, 'run_123');
+
+    const applied = await client.applyPatch('run_123', 'f-1');
+    assert.equal(applied.ok, true);
+    assert.equal(applied.run.run_id, 'run_123');
+    assert.equal(JSON.parse(seen[2].body).allow_unverified_override, false);
+
+    assert.deepEqual(
+      seen.map((s) => `${s.method} ${s.url}`),
+      [
+        'POST /api/runs/run_123/findings/f-1/decision',
+        'POST /api/runs/run_123/findings/f-1/verify-sandbox',
+        'POST /api/runs/run_123/findings/f-1/apply',
+      ],
+    );
+    assert.ok(seen.every((s) => s.auth === 'Bearer tok-abc'));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test('VeriPRClient reports clear startup guidance on connection failure', async () => {

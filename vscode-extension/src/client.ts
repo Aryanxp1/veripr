@@ -1,4 +1,4 @@
-import type { FindingItem, HealthInfo, ReviewRun } from './types';
+import type { FindingItem, HealthInfo, ReviewRun, SandboxVerificationInfo } from './types';
 
 export function humanCheckLabel(f: FindingItem): string {
   const ev = f.eval_verdict;
@@ -39,6 +39,18 @@ export function formatDiagnosticMessage(f: FindingItem): string {
     ? ` [${f.citations.map((c) => `[[${c}]]`).join(' ')}]`
     : '';
   return `${f.title} (${humanCheckLabel(f)})${cites}\n${f.content}`;
+}
+
+export interface VerifySandboxResponse {
+  ok: boolean;
+  result: SandboxVerificationInfo;
+  run: ReviewRun;
+}
+
+export interface ApplyPatchResponse {
+  ok: boolean;
+  message: string;
+  run?: ReviewRun;
 }
 
 export class VeriPRClient {
@@ -93,6 +105,14 @@ export class VeriPRClient {
     return this.requestJson<HealthInfo>('/api/health');
   }
 
+  listRuns(): Promise<Array<{ run_id: string; repo_path: string; target_label: string; created_at: string }>> {
+    return this.requestJson('/api/runs');
+  }
+
+  getRun(runId: string): Promise<ReviewRun> {
+    return this.requestJson<ReviewRun>(`/api/runs/${encodeURIComponent(runId)}`);
+  }
+
   review(repoPath: string, mode: 'auto' | 'workspace' | 'staged'): Promise<ReviewRun> {
     return this.requestJson<ReviewRun>('/api/review', {
       method: 'POST',
@@ -110,16 +130,16 @@ export class VeriPRClient {
     );
   }
 
-  verifySandbox(runId: string, findingId: string): Promise<ReviewRun> {
-    return this.requestJson<ReviewRun>(
+  verifySandbox(runId: string, findingId: string): Promise<VerifySandboxResponse> {
+    return this.requestJson<VerifySandboxResponse>(
       `/api/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/verify-sandbox`,
       { method: 'POST', body: '{}' },
     );
   }
 
-  applyPatch(runId: string, findingId: string): Promise<{ ok: boolean; message: string; run?: ReviewRun }> {
-    return this.requestJson<{ ok: boolean; message: string; run?: ReviewRun }>(
-      `/api/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/apply-patch`,
+  applyPatch(runId: string, findingId: string): Promise<ApplyPatchResponse> {
+    return this.requestJson<ApplyPatchResponse>(
+      `/api/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/apply`,
       { method: 'POST', body: JSON.stringify({ allow_unverified_override: false }) },
     );
   }
