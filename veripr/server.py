@@ -51,7 +51,7 @@ from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_gith
 from .paths import resolve_veripr_home
 from .memory import VeriPRMemoryStore
 from .models import Finding, ReviewRun
-from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_same_origin_request
+from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_desktop_ui_origin, is_same_origin_request
 from .remote_worker import execute_remote_pr_job, validate_remote_pr_ref
 from .reporting import build_compare_payload, render_export_html, render_export_sarif
 from .rules import TeamRuleEngine
@@ -299,11 +299,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if not is_allowed_host(host_header):
             return JSONResponse({"detail": f"Forbidden Host header: {host_header}"}, status_code=403)
         req_origin = (request.headers.get("origin") or "").strip()
-        is_tauri_desktop_origin = is_desktop_mode() and (
-            req_origin.startswith("tauri://localhost")
-            or req_origin.startswith("http://tauri.localhost")
-            or req_origin.startswith("https://tauri.localhost")
-        )
+        is_tauri_desktop_origin = is_desktop_mode() and is_desktop_ui_origin(req_origin)
         if request.method.upper() == "OPTIONS" and is_tauri_desktop_origin:
             return Response(
                 status_code=204,
@@ -593,7 +589,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.post("/api/trajectories/{run_id}/branch/stream")
-    def branch_trajectory_stream(run_id: str, req: BranchReviewRequest, request: Request) -> StreamingResponse:
+    async def branch_trajectory_stream(run_id: str, req: BranchReviewRequest, request: Request) -> StreamingResponse:
         owner_id = _principal_owner_id(request)
         parent_run = memory.get_run(run_id, owner_id=owner_id)
         if parent_run is None:
@@ -603,6 +599,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         q: queue.Queue[tuple[str, Any]] = queue.Queue()
+        stop = threading.Event()
 
         def _worker() -> None:
             try:
@@ -620,22 +617,37 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     enable_fact_check=req.enable_fact_check,
                     owner_id=owner_id,
                     on_event=lambda ev: q.put(("step", ev)),
+                    should_stop=stop.is_set,
                 )
-                diff = layer.diff_trajectories(parent_run, branched)
-                q.put(("complete", {"run": json.loads(branched.model_dump_json()), "diff": diff}))
+                if not stop.is_set():
+                    diff = layer.diff_trajectories(parent_run, branched)
+                    q.put(("complete", {"run": json.loads(branched.model_dump_json()), "diff": diff}))
+            except ReviewCancelled:
+                pass
             except Exception as exc:
-                q.put(("error", {"detail": str(exc)}))
+                if not stop.is_set():
+                    q.put(("error", {"detail": str(exc)}))
             finally:
                 q.put(("end", None))
 
         threading.Thread(target=_worker, daemon=True).start()
 
-        def _iter_sse():
-            while True:
-                kind, payload = q.get()
-                if kind == "end":
-                    break
-                yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+        async def _iter_sse():
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        stop.set()
+                        break
+                    try:
+                        kind, payload = q.get_nowait()
+                    except queue.Empty:
+                        await asyncio.sleep(0.05)
+                        continue
+                    if kind == "end":
+                        break
+                    yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+            finally:
+                stop.set()
 
         return StreamingResponse(_iter_sse(), media_type="text/event-stream")
 

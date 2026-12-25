@@ -264,6 +264,9 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const [sqlBusy, setSqlBusy] = useState(false);
   const sqlSeq = useRef(0);
   const acSeq = useRef(0);
+  const statsSeq = useRef(0);
+  const tracesSeq = useRef(0);
+  const inspectSeq = useRef(0);
   const [sortCol, setSortCol] = useState<string>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -307,6 +310,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   );
 
   const loadRecentTraces = useCallback(async () => {
+    const seq = ++tracesSeq.current;
     try {
       const res = await apiReq<QueryPayload>('/api/v1/query', {
         method: 'POST',
@@ -315,6 +319,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           query: 'SELECT trace_id, agent_name, span_count, ROUND(duration_ms, 2) AS duration_ms, error_count FROM traces ORDER BY duration_ms DESC LIMIT 15',
         }),
       });
+      if (seq !== tracesSeq.current) return;
       if (res.columns && Array.isArray(res.rows)) {
         const list = res.rows
           .map((r) => rowToRecentTrace(res.columns, r))
@@ -331,15 +336,17 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
 
   const refreshStats = useCallback(async () => {
     setOfflineErr('');
-    const seq = ++acSeq.current;
+    const seq = ++statsSeq.current;
+    const acRequestSeq = acSeq.current;
     try {
       const [s, ac, br] = await Promise.all([
         apiReq<ObservatoryStats>('/api/v1/stats'),
         apiReq<AutocompletePayload>(`/api/v1/autocomplete?prefix=${encodeURIComponent(acInput.trim())}&limit=8`).catch(() => null),
         apiReq<{ branches?: BranchSummary[] }>('/api/v1/branches').catch(() => ({ branches: [] })),
       ]);
+      if (seq !== statsSeq.current) return;
       setStats(s);
-      if (ac && seq === acSeq.current) setAcData(ac);
+      if (ac && acRequestSeq === acSeq.current) setAcData(ac);
       const list = br.branches || [];
       setBranches(list);
       if (list.length > 0 && !diffTargetBranch) {
@@ -348,6 +355,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
       }
       await loadRecentTraces();
     } catch (err) {
+      if (seq !== statsSeq.current) return;
       setStats(null);
       setOfflineErr(err instanceof Error ? err.message : 'TrajectDB unreachable');
     }
@@ -464,6 +472,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   async function inspectTrace(overrideTid?: string) {
     const tid = (overrideTid ?? traceIdInput).trim();
     if (!tid) return;
+    const seq = ++inspectSeq.current;
     if (overrideTid) setTraceIdInput(overrideTid);
     setSection('traces');
     setInspectorTab('span');
@@ -476,6 +485,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         apiReq<Record<string, unknown>>(`/api/v1/traces/${enc}/tree`),
         apiReq<Record<string, unknown>>(`/api/v1/traces/${enc}/cache`),
       ]);
+      if (seq !== inspectSeq.current) return;
       setTraceTreeOut(tr);
       setTraceCacheOut(ca);
       const nodes = normalizeTraceNodes(tr);
@@ -484,6 +494,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         setReplayStep(nodes[0].stepIndex);
       }
     } catch (err) {
+      if (seq !== inspectSeq.current) return;
       setTraceTreeOut(null);
       setTraceCacheOut(null);
       setTraceErr(err instanceof Error ? err.message : 'Trace lookup failed');
@@ -1365,7 +1376,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           )}
         </main>
       </div>
-      <Footer variant="magenta" />
+      <Footer variant="magenta" standalone={standalonePort4318} />
     </div>
   );
 }

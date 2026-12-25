@@ -400,6 +400,24 @@ def test_remote_worker_rejects_local_paths_and_runs_github_pr_in_tempdir(tmp_pat
     assert len(cp.list_notifications("alice")) == 1
 
 
+def test_desktop_mode_allows_vite_dev_origin(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("VERIPR_PUBLIC_DEPLOY", "0")
+    monkeypatch.setenv("VERIPR_DESKTOP_MODE", "1")
+    monkeypatch.setenv("VERIPR_DESKTOP_TOKEN", "ephemeral-desktop-secret-123")
+    monkeypatch.delenv("VERIPR_API_KEYS", raising=False)
+    monkeypatch.setenv("VERIPR_DISABLE_RATE_LIMIT", "1")
+    client = TestClient(create_app(db_path=tmp_path / "desk-vite.db"))
+    preflight = client.options(
+        "/api/health",
+        headers={
+            "Origin": "http://127.0.0.1:3030",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert preflight.status_code == 204
+    assert preflight.headers.get("access-control-allow-origin") == "http://127.0.0.1:3030"
+
+
 def test_desktop_mode_requires_ephemeral_token_and_allows_tauri_origin(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("VERIPR_PUBLIC_DEPLOY", "0")
     monkeypatch.setenv("VERIPR_DESKTOP_MODE", "1")
@@ -418,6 +436,13 @@ def test_desktop_mode_requires_ephemeral_token_and_allows_tauri_origin(tmp_path:
     )
     assert r_ok.status_code == 200
     assert r_ok.headers.get("access-control-allow-origin") == "http://tauri.localhost"
+
+    r_dev = client.get(
+        "/api/desktop/dependencies",
+        headers={"X-VeriPR-Token": "ephemeral-desktop-secret-123", "Origin": "http://localhost:3030"},
+    )
+    assert r_dev.status_code == 200
+    assert r_dev.headers.get("access-control-allow-origin") == "http://localhost:3030"
 
     # Cross-origin non-tauri request still blocked
     r_evil = client.post(

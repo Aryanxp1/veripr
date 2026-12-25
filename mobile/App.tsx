@@ -18,6 +18,7 @@ import NotificationsScreen from './src/screens/NotificationsScreen';
 import PairScreen from './src/screens/PairScreen';
 import RunDetailScreen from './src/screens/RunDetailScreen';
 import RunsScreen from './src/screens/RunsScreen';
+import { registerForPushNotifications } from './src/notifications/push';
 import { clearCredentials, loadCredentials } from './src/storage/secure';
 import type { StoredPairingCredentials } from './src/types/contracts';
 
@@ -97,7 +98,7 @@ function SignedInApp({
         tabBarLabelStyle: { fontSize: 12.5, fontWeight: '600' },
       }}
     >
-      <Tab.Screen name="Devices">
+      <Tab.Screen name="Devices" options={{ tabBarAccessibilityLabel: 'Devices' }}>
         {({ navigation }) => (
           <DevicesScreen
             client={client}
@@ -106,13 +107,15 @@ function SignedInApp({
           />
         )}
       </Tab.Screen>
-      <Tab.Screen name="Jobs">
+      <Tab.Screen name="Jobs" options={{ tabBarAccessibilityLabel: 'Jobs' }}>
         {({ navigation }) => (
           <JobsScreen client={client} onOpenRun={(runId) => openRun(navigation, runId)} />
         )}
       </Tab.Screen>
-      <Tab.Screen name="Runs">{() => <RunsStackScreen client={client} />}</Tab.Screen>
-      <Tab.Screen name="Alerts">
+      <Tab.Screen name="Runs" options={{ tabBarAccessibilityLabel: 'Runs' }}>
+        {() => <RunsStackScreen client={client} />}
+      </Tab.Screen>
+      <Tab.Screen name="Alerts" options={{ tabBarAccessibilityLabel: 'Notifications' }}>
         {({ navigation }) => (
           <NotificationsScreen client={client} onOpenRun={(runId) => openRun(navigation, runId)} />
         )}
@@ -135,6 +138,11 @@ export default function App() {
     () => (creds ? new VeriPRCloudClient(creds.cloudUrl, creds.deviceToken) : null),
     [creds],
   );
+
+  useEffect(() => {
+    if (!client || !creds) return;
+    void registerForPushNotifications(client, creds.deviceId);
+  }, [client, creds]);
 
   async function handleUnpair() {
     await clearCredentials();

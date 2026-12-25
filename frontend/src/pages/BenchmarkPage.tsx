@@ -535,9 +535,7 @@ export default function BenchmarkPage() {
     setRunningLive(true);
     setLiveError('');
     try {
-      const res = await apiFetch('/api/benchmark');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await apiJson<LiveBenchResult>('/api/benchmark');
       setLiveResult(data);
     } catch (err) {
       setLiveError(err instanceof Error ? err.message : 'Failed to run benchmark');

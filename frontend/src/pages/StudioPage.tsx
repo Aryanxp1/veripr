@@ -458,6 +458,8 @@ export default function StudioPage() {
       }
     } catch (err) {
       if (seq !== routeLoadSeq.current) return;
+      setRun(null);
+      setCompareData(null);
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load Studio data');
     } finally {
       if (seq === routeLoadSeq.current) setLoading(false);
@@ -477,6 +479,36 @@ export default function StudioPage() {
       reviewAbortRef.current?.abort();
     };
   }, [location.pathname]);
+
+  async function downloadRunExport(runId: string, kind: 'html' | 'sarif') {
+    const suffix = kind === 'html' ? 'export' : 'export.sarif';
+    try {
+      const res = await apiFetch(`/api/runs/${encodeURIComponent(runId)}/${suffix}`);
+      if (!res.ok) {
+        const text = await res.text();
+        let detail = `HTTP ${res.status}`;
+        try {
+          detail = JSON.parse(text).detail || detail;
+        } catch {}
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = kind === 'html' ? `veripr-${runId}.html` : `veripr-${runId}.sarif.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Export failed');
+    }
+  }
+
+  function handleCancelReview() {
+    reviewAbortRef.current?.abort();
+    setLauncherStatus('');
+    setLauncherErr('Review cancelled.');
+  }
 
   function notify(msg: string) {
     setToastMsg(msg);
@@ -1329,9 +1361,15 @@ export default function StudioPage() {
             <button type="button" className="ocr-btn" style={{ height: 36 }} disabled={runningReview} onClick={handleDryRun}>
               Preview files
             </button>
-            <button type="button" className="vp-btn-emerald" disabled={runningReview} onClick={handleStartReview}>
-              {runningReview ? 'Reviewing…' : 'Start Review'}
-            </button>
+            {runningReview ? (
+              <button type="button" className="ocr-btn" style={{ height: 36 }} onClick={handleCancelReview}>
+                Cancel
+              </button>
+            ) : (
+              <button type="button" className="vp-btn-emerald" onClick={handleStartReview}>
+                Start Review
+              </button>
+            )}
           </div>
         </div>
 
@@ -1542,9 +1580,15 @@ export default function StudioPage() {
                     onChange={(e) => (sourceTab === 'github' ? setRepoInput(e.target.value) : setLocalRepoInput(e.target.value))}
                     placeholder={sourceTab === 'github' ? 'Paste GitHub PR or repo URL…' : 'Local repo folder path…'}
                   />
-                  <button type="button" className="vp-btn-emerald" disabled={runningReview} onClick={handleStartReview}>
-                    {runningReview ? 'Reviewing…' : 'Start Review'}
-                  </button>
+                  {runningReview ? (
+                    <button type="button" className="ocr-btn" style={{ height: 36 }} onClick={handleCancelReview}>
+                      Cancel
+                    </button>
+                  ) : (
+                    <button type="button" className="vp-btn-emerald" onClick={handleStartReview}>
+                      Start Review
+                    </button>
+                  )}
                   <button type="button" className="ocr-btn" style={{ height: 36 }} onClick={() => setShowFullComposer(true)}>
                     More options
                   </button>
@@ -1916,8 +1960,8 @@ export default function StudioPage() {
                     >
                       {workbenchMode === 'triage' ? 'View Full File Diff' : 'Back to Triage Queue'}
                     </button>
-                    <a className="ocr-btn" style={{ height: 30, fontSize: 12 }} href={`/api/runs/${encodeURIComponent(run.run_id)}/export`} download>HTML</a>
-                    <a className="ocr-btn" style={{ height: 30, fontSize: 12 }} href={`/api/runs/${encodeURIComponent(run.run_id)}/export.sarif`} download>SARIF</a>
+                    <button type="button" className="ocr-btn" style={{ height: 30, fontSize: 12 }} onClick={() => void downloadRunExport(run.run_id, 'html')}>HTML</button>
+                    <button type="button" className="ocr-btn" style={{ height: 30, fontSize: 12 }} onClick={() => void downloadRunExport(run.run_id, 'sarif')}>SARIF</button>
                     <button type="button" className="vp-btn-emerald" style={{ height: 30, padding: '0 11px', fontSize: 12 }} onClick={handlePostGithub}>
                       Post PR
                     </button>

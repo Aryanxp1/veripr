@@ -58,6 +58,8 @@ export default function NotificationsScreen({
           <TouchableOpacity
             style={[styles.card, !item.read && styles.unread]}
             onPress={() => handleTap(item)}
+            accessibilityRole="button"
+            accessibilityLabel={item.title}
           >
             <Text style={styles.nTitle}>{item.title}</Text>
             <Text style={styles.nBody}>{item.body}</Text>

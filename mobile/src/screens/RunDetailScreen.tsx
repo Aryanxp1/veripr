@@ -99,7 +99,7 @@ export default function RunDetailScreen({
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={{ paddingBottom: 32 }}>
-      <TouchableOpacity onPress={onBack} style={styles.backBtn}>
+      <TouchableOpacity onPress={onBack} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Back to runs">
         <Text style={styles.backText}>← Back to Runs</Text>
       </TouchableOpacity>
       {loading ? <ActivityIndicator color="#2BDE5E" style={{ marginTop: 24 }} /> : null}
@@ -144,6 +144,8 @@ export default function RunDetailScreen({
                     style={styles.approveBtn}
                     disabled={busyId === f.id}
                     onPress={() => handleDecision(f, 'approved')}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Approve finding ${f.title}`}
                   >
                     <Text style={styles.approveText}>Approve</Text>
                   </TouchableOpacity>
@@ -151,6 +153,8 @@ export default function RunDetailScreen({
                     style={styles.rejectBtn}
                     disabled={busyId === f.id}
                     onPress={() => handleDecision(f, 'rejected')}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Reject finding ${f.title}`}
                   >
                     <Text style={styles.rejectText}>Reject</Text>
                   </TouchableOpacity>
@@ -159,6 +163,8 @@ export default function RunDetailScreen({
                       style={styles.sandboxBtn}
                       disabled={busyId === f.id}
                       onPress={() => handleVerifySandbox(f)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Verify finding ${f.title} in Docker`}
                     >
                       <Text style={styles.sandboxText}>Docker Verify</Text>
                     </TouchableOpacity>
@@ -167,6 +173,8 @@ export default function RunDetailScreen({
                     style={[styles.applyBtn, !allowApply && styles.disabledBtn]}
                     disabled={!allowApply || busyId === f.id}
                     onPress={() => handleApplyPatch(f)}
+                    accessibilityRole="button"
+                    accessibilityLabel={allowApply ? `Apply patch for ${f.title}` : `Apply locked for ${f.title}`}
                   >
                     <Text style={styles.applyText}>{allowApply ? 'Apply Patch' : 'Apply Locked'}</Text>
                   </TouchableOpacity>

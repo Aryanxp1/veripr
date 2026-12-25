@@ -81,10 +81,15 @@ export default function DevicesScreen({
       <View style={styles.header}>
         <Text style={styles.title}>Paired Devices</Text>
         <View style={styles.headerBtns}>
-          <TouchableOpacity style={styles.primaryBtn} onPress={() => { setTarget('remote_worker'); setModalOpen(true); }}>
+          <TouchableOpacity
+            style={styles.primaryBtn}
+            onPress={() => { setTarget('remote_worker'); setModalOpen(true); }}
+            accessibilityRole="button"
+            accessibilityLabel="Start review"
+          >
             <Text style={styles.primaryBtnText}>+ Start Review</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.ghostBtn} onPress={onUnpair}>
+          <TouchableOpacity style={styles.ghostBtn} onPress={onUnpair} accessibilityRole="button" accessibilityLabel="Unpair device">
             <Text style={styles.ghostBtnText}>Unpair</Text>
           </TouchableOpacity>
         </View>
@@ -127,6 +132,8 @@ export default function DevicesScreen({
                     setInputRef(item.allowed_repos[0] || '');
                     setModalOpen(true);
                   }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Review local repo on ${item.device_name}`}
                 >
                   <Text style={styles.secondaryBtnText}>Review Local Repo on This Desktop</Text>
                 </TouchableOpacity>
@@ -144,12 +151,16 @@ export default function DevicesScreen({
               <TouchableOpacity
                 style={[styles.toggleBtn, target === 'local_desktop' && styles.toggleActive]}
                 onPress={() => setTarget('local_desktop')}
+                accessibilityRole="button"
+                accessibilityLabel="Local desktop review"
               >
                 <Text style={styles.toggleText}>Local Desktop</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.toggleBtn, target === 'remote_worker' && styles.toggleActive]}
                 onPress={() => setTarget('remote_worker')}
+                accessibilityRole="button"
+                accessibilityLabel="Remote GitHub pull request review"
               >
                 <Text style={styles.toggleText}>Remote GitHub PR</Text>
               </TouchableOpacity>
@@ -165,16 +176,24 @@ export default function DevicesScreen({
                   : 'Allowlisted local repo path'
               }
               placeholderTextColor="#6b7280"
+              accessibilityLabel={target === 'remote_worker' ? 'GitHub pull request target' : 'Local repository path'}
             />
             {err ? <Text style={styles.error}>{err}</Text> : null}
             <View style={styles.row}>
-              <TouchableOpacity style={styles.ghostBtn} onPress={() => setModalOpen(false)}>
+              <TouchableOpacity
+                style={styles.ghostBtn}
+                onPress={() => setModalOpen(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel review"
+              >
                 <Text style={styles.ghostBtnText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.primaryBtn}
                 onPress={handleStartReview}
                 disabled={submitting || !inputRef.trim()}
+                accessibilityRole="button"
+                accessibilityLabel="Launch review"
               >
                 <Text style={styles.primaryBtnText}>{submitting ? 'Dispatching…' : 'Launch Review'}</Text>
               </TouchableOpacity>

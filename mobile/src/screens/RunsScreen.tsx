@@ -47,7 +47,12 @@ export default function RunsScreen({
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} tintColor="#2BDE5E" />}
         ListEmptyComponent={<Text style={styles.empty}>No synced review runs yet.</Text>}
         renderItem={({ item }) => (
-          <TouchableOpacity style={styles.card} onPress={() => onSelectRun(item.run_id)}>
+          <TouchableOpacity
+            style={styles.card}
+            onPress={() => onSelectRun(item.run_id)}
+            accessibilityRole="button"
+            accessibilityLabel={`Open run ${item.repo_name} ${item.target_label}`}
+          >
             <View style={styles.row}>
               <Text style={styles.repo}>{item.repo_name}</Text>
               <Text style={styles.model}>{item.model}</Text>

@@ -84,6 +84,52 @@ def test_review_stream_stops_when_client_disconnects(tmp_path: Path, monkeypatch
     assert finished["value"] is False
 
 
+def test_branch_stream_stops_when_client_disconnects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store_path = tmp_path / "branch-stream.db"
+    parent = ReviewRun(
+        run_id="run_parent_branch",
+        owner_id="local",
+        repo_path=str(tmp_path / "repo"),
+        target_label="workspace",
+        created_at="2026-12-25T00:00:00+00:00",
+        model="stub",
+        metrics=ReviewMetrics(),
+    )
+    VeriPRMemoryStore(store_path).save_run(parent)
+    stopped = {"value": False}
+    finished = {"value": False}
+
+    class _SlowAgent:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def branch_review(self, parent_run: ReviewRun, **kwargs: object) -> ReviewRun:
+            should_stop = kwargs.get("should_stop")
+            deadline = time.time() + 4
+            while time.time() < deadline:
+                if callable(should_stop) and should_stop():
+                    stopped["value"] = True
+                    raise ReviewCancelled("Review cancelled")
+                time.sleep(0.05)
+            finished["value"] = True
+            return parent_run
+
+    monkeypatch.setattr("veripr.server.VeriPRAgent", _SlowAgent)
+    client = TestClient(create_app(db_path=store_path))
+    with client.stream(
+        "POST",
+        "/api/trajectories/run_parent_branch/branch/stream",
+        json={"from_step": 0},
+    ) as resp:
+        assert resp.status_code == 200
+
+    deadline = time.time() + 2
+    while time.time() < deadline and not stopped["value"]:
+        time.sleep(0.05)
+    assert stopped["value"] is True
+    assert finished["value"] is False
+
+
 def test_bundle_is_stale_when_frontend_source_is_newer(tmp_path: Path) -> None:
     frontend = tmp_path / "frontend"
     web = tmp_path / "web"

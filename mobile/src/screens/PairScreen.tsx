@@ -73,6 +73,7 @@ export default function PairScreen({
           autoCorrect={false}
           placeholder="https://your-veripr.onrender.com"
           placeholderTextColor="#6b7280"
+          accessibilityLabel="Cloud control plane URL"
         />
 
         <Text style={styles.label}>PAIRING CODE OR QR PAYLOAD JSON</Text>
@@ -85,11 +86,18 @@ export default function PairScreen({
           placeholder="AB12CD or {&quot;pairing_code&quot;:...}"
           placeholderTextColor="#6b7280"
           multiline
+          accessibilityLabel="Pairing code or QR payload"
         />
 
         {error ? <Text style={styles.error}>{error}</Text> : null}
 
-        <TouchableOpacity style={styles.btn} onPress={handlePair} disabled={busy}>
+        <TouchableOpacity
+          style={styles.btn}
+          onPress={handlePair}
+          disabled={busy}
+          accessibilityRole="button"
+          accessibilityLabel="Pair device securely"
+        >
           {busy ? (
             <ActivityIndicator color="#052e16" />
           ) : (

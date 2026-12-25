@@ -40,7 +40,9 @@ export default function StudioHeader({ observatory = false, standalone = false }
           : <Link className="studio-header-brand" to="/" aria-label="VeriPR home"><BrandMarkSvg variant={observatory ? 'magenta' : 'emerald'} size={30} /> <span>VeriPR</span></Link>}
         <span className="studio-header-divider" aria-hidden="true">/</span>
         {observatory
-          ? <Link className="studio-header-context" to="/observatory">TrajectDB</Link>
+          ? (standalone
+            ? <a className="studio-header-context" href="/observatory">TrajectDB</a>
+            : <Link className="studio-header-context" to="/observatory">TrajectDB</Link>)
           : <Link className="studio-header-context" to="/studio">Studio</Link>}
         <nav className="studio-header-links" aria-label="Product links">
           {standalone ? (

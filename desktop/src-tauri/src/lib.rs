@@ -129,6 +129,7 @@ fn launch_sidecar(
                                 if let Ok(mut guard) = error.lock() {
                                     guard.clear();
                                 }
+                                restarts.store(0, Ordering::SeqCst);
                             }
                         }
                     }

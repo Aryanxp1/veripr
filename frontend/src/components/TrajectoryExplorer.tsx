@@ -192,13 +192,17 @@ export default function TrajectoryExplorer({
   const [diffResult, setDiffResult] = useState<TrajectoryDiffPayload | null>(null);
   const [demoQuestion, setDemoQuestion] = useState('');
 
+  const refreshSeq = useRef(0);
+
   const refreshData = useCallback(async () => {
+    const seq = ++refreshSeq.current;
     setLoading(true);
     setErrMsg('');
     try {
       const stPromise = apiJson<TrajectStatus>('/api/trajectdb/status');
       const tlPromise = runId ? apiJson<TimelineData>(`/api/trajectories/${encodeURIComponent(runId)}/timeline`) : Promise.resolve(null);
       const [st, tl] = await Promise.all([stPromise, tlPromise]);
+      if (seq !== refreshSeq.current) return;
       setTdbStatus(st);
       setTimeline(tl);
       const presets = tl?.sql_presets || st.sql_presets || [];
@@ -210,6 +214,7 @@ export default function TrajectoryExplorer({
             method: 'POST',
             body: JSON.stringify({ sql: initialSql }),
           });
+          if (seq !== refreshSeq.current) return;
           setSqlResult(initialQueryRes);
         } catch {}
       }
@@ -218,13 +223,15 @@ export default function TrajectoryExplorer({
           const d = await apiJson<TrajectoryDiffPayload>(
             `/api/trajectories/diff?base=${encodeURIComponent(tl.parent_run_id)}&branch=${encodeURIComponent(runId)}`,
           );
+          if (seq !== refreshSeq.current) return;
           setDiffResult(d);
         } catch {}
       }
     } catch (err) {
+      if (seq !== refreshSeq.current) return;
       setErrMsg(err instanceof Error ? err.message : 'Failed to load TrajectDB explorer');
     } finally {
-      setLoading(false);
+      if (seq === refreshSeq.current) setLoading(false);
     }
   }, [runId]);
 

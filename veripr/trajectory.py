@@ -1174,18 +1174,20 @@ class VeriPRTrajectLayer:
             return {"ok": False, "error": f"Timed out waiting for TrajectDB engine on {engine_bind}", "status": self.status()}
 
         with log_path.open("ab") as lf:
+            proxy_args = [
+                "--host",
+                host,
+                "--port",
+                str(public_port),
+                "--upstream",
+                f"http://{engine_bind}",
+            ]
+            if getattr(sys, "frozen", False):
+                proxy_cmd = [sys.executable, "observatory", *proxy_args]
+            else:
+                proxy_cmd = [sys.executable, "-m", "veripr.observatory_proxy", *proxy_args]
             proxy_proc = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "veripr.observatory_proxy",
-                    "--host",
-                    host,
-                    "--port",
-                    str(public_port),
-                    "--upstream",
-                    f"http://{engine_bind}",
-                ],
+                proxy_cmd,
                 stdout=lf,
                 stderr=lf,
                 creationflags=creationflags,

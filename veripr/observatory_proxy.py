@@ -39,6 +39,18 @@ def is_allowed_host(host_header: str) -> bool:
     return False
 
 
+def is_desktop_ui_origin(origin: str) -> bool:
+    raw = (origin or "").strip().rstrip("/")
+    if not raw:
+        return False
+    lowered = raw.lower()
+    if lowered in {"http://localhost:3030", "http://127.0.0.1:3030"}:
+        return True
+    if lowered.startswith("tauri://localhost"):
+        return True
+    return lowered.startswith("http://tauri.localhost") or lowered.startswith("https://tauri.localhost")
+
+
 def is_same_origin_request(request: Request) -> bool:
     """Block cross-site browser Origin headers before proxying or handling state-changing endpoints."""
     origin = (request.headers.get("origin") or "").strip()
@@ -51,10 +63,7 @@ def is_same_origin_request(request: Request) -> bool:
     origin_host = (parsed.hostname or "").strip().lower()
     if not origin_host:
         return False
-    if os.getenv("VERIPR_DESKTOP_MODE") == "1" and (
-        (origin_scheme == "tauri" and origin_host == "localhost")
-        or (origin_scheme in {"http", "https"} and origin_host == "tauri.localhost")
-    ):
+    if os.getenv("VERIPR_DESKTOP_MODE") == "1" and is_desktop_ui_origin(origin):
         return True
     host_header = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
     if host_header == "testserver":

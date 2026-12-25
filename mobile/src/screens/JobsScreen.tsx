@@ -96,14 +96,24 @@ export default function JobsScreen({
               {item.error ? <Text style={styles.error}>{item.error}</Text> : null}
               <View style={[styles.row, { marginTop: 8 }]}>
                 {item.result_run_id ? (
-                  <TouchableOpacity style={styles.openBtn} onPress={() => onOpenRun(item.result_run_id!)}>
+                  <TouchableOpacity
+                    style={styles.openBtn}
+                    onPress={() => onOpenRun(item.result_run_id!)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`View synced run ${item.result_run_id}`}
+                  >
                     <Text style={styles.openBtnText}>View Synced Run →</Text>
                   </TouchableOpacity>
                 ) : (
                   <View />
                 )}
                 {isActive ? (
-                  <TouchableOpacity style={styles.cancelBtn} onPress={() => handleCancel(item.job_id)}>
+                  <TouchableOpacity
+                    style={styles.cancelBtn}
+                    onPress={() => handleCancel(item.job_id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Cancel job ${item.job_id}`}
+                  >
                     <Text style={styles.cancelBtnText}>Cancel</Text>
                   </TouchableOpacity>
                 ) : null}

@@ -594,8 +594,10 @@ class VeriPRAgent:
         enable_fact_check: bool | None = None,
         owner_id: str | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> ReviewRun:
         """Fork an existing ReviewRun at `from_step` and genuinely re-run VeriPR live."""
+        _raise_if_cancelled(should_stop)
         if not parent_run.diff_files:
             raise ValueError(f"Parent run {parent_run.run_id} has no stored diff files to branch from.")
 
@@ -696,6 +698,7 @@ class VeriPRAgent:
                 seed_rules_matched=rules_matched_seed,
                 preserved_checkpoints=preserved_checkpoints,
                 start_round=start_round,
+                should_stop=should_stop,
             )
         finally:
             self.model = orig_model

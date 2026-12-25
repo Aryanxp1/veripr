@@ -24,10 +24,16 @@ def _pick_free_port(host: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "observatory":
+        from veripr.observatory_proxy import main as observatory_main
+
+        return observatory_main(raw_argv[1:])
+
     parser = argparse.ArgumentParser(description="VeriPR Desktop Sidecar (loopback-only FastAPI backend)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
 
     host = str(args.host).strip()
     if host not in _LOOPBACK_HOSTS:
@@ -54,12 +60,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     server = uvicorn.Server(config)
 
+    start_failed = threading.Event()
+
     def _announce_ready() -> None:
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline:
             if server.started:
                 break
             time.sleep(0.05)
+        if not server.started:
+            print("VeriPR sidecar failed to start before the ready timeout.", file=sys.stderr, flush=True)
+            start_failed.set()
+            server.should_exit = True
+            return
         app.state.device_bridge.start_if_paired()
         print(
             f"VERIPR_SIDECAR_READY {json.dumps({'host': host, 'port': port})}",
@@ -74,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
             app.state.device_bridge.stop(clear_pairing=False)
         except Exception:
             pass
+    if start_failed.is_set() or not server.started:
+        return 1
     return 0
 
 
