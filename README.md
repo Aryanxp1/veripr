@@ -14,7 +14,7 @@
 
 **Future AGI Hacks — Track 02 (Engineering at Enterprise Scale)** · Author: [Aryan Vishwakarma](https://github.com/Aryanxp1)
 
-[How to Start](#how-to-start) · [TrajectDB Integration](#trajectdb-integration-problem-usage--implementation) · [Studio Workspace](#studio-workspace) · [Security](#security--fail-closed-guarantees) · [24-PR Benchmark](#real-24-public-pr-benchmark-equivalent-inputs--2424-adjudicated--independent-fresh-run) · [Desktop & Mobile](#desktop--mobile-companion)
+[How to Start](#how-to-start) · [Use Everywhere](#use-veripr-everywhere-github-action--mcp-server--vs-code--cursor) · [TrajectDB Integration](#trajectdb-integration-problem-usage--implementation) · [Studio Workspace](#studio-workspace) · [Security](#security--fail-closed-guarantees) · [24-PR Benchmark](#real-24-public-pr-benchmark-equivalent-inputs--2424-adjudicated--independent-fresh-run) · [Desktop & Mobile](#desktop--mobile-companion)
 
 </div>
 
@@ -96,6 +96,8 @@ veripr serve --open
 The same grounded, fail-closed engine plugs directly into where you already code and merge — no separate tab required:
 
 ### 1. GitHub Action (`action.yml`) + `pre-commit` Hooks
+Automatically diffs the full multi-commit PR SHA range (`PR_BASE_SHA..PR_HEAD_SHA`), writes a GitHub Job Step Summary (`--step-summary`), uploads SARIF 2.1.0 to Code Scanning, and posts verified findings as PR comments (`--ci-verified`):
+
 ```yaml
 # .github/workflows/veripr.yml
 name: VeriPR Review
@@ -127,7 +129,7 @@ veripr install-hook --repo . --fail-on high
 Also compatible with [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml) (`veripr-staged` and `veripr-staged-critical`).
 
 ### 2. Local MCP Server (`veripr mcp`) — Claude Code, Cursor, VS Code, Codex & Antigravity
-Exposes 7 real fail-closed tools over zero-dependency JSON-RPC stdio (`veripr_review_diff`, `veripr_get_evidence`, `veripr_verify_patch_docker`, `veripr_decide_finding`, `veripr_apply_patch`, `veripr_trajectdb_query`, `veripr_branch_review`):
+Zero-dependency JSON-RPC stdio server with **stdout frame isolation** (redirects library prints to `stderr`), exposing **8 real fail-closed tools** with official MCP **`annotations`** (`veripr_status`, `veripr_review_diff`, `veripr_get_evidence`, `veripr_verify_patch_docker`, `veripr_decide_finding`, `veripr_apply_patch`, `veripr_trajectdb_query`, `veripr_branch_review`), **Resources** (`veripr://health`, `veripr://runs/recent`, `veripr://runs/{run_id}`), and **Prompts** (`pre_pr_audit`, `security_counterfactual`):
 
 ```bash
 # Print ready-to-paste config for your agent
@@ -135,12 +137,14 @@ veripr mcp config --client cursor     # or: claude | vscode | codex | antigravit
 ```
 
 ### 3. VS Code & Cursor Extension ([`vscode-extension/`](vscode-extension/))
-Shows verified findings as inline squigglies, a Sidebar Findings Tree (including a **Quarantined / Blocked Hallucinations** folder), and inline CodeLens actions (`Approve` → `Verify in Docker` → `Apply Fix`, strictly locked until both checks pass).
+Shows verified findings as inline squigglies, a **Sidebar Findings Tree** (with inline actions and a **Quarantined / Blocked Hallucinations** folder), a **Stitch dark-theme Finding Inspector Webview**, **Inline Markdown Hover**, **Quick Fix Lightbulb (`CodeActionProvider`)**, and inline **CodeLens** actions (`Approve` → `Verify in Docker` → `Apply Fix`, strictly locked until both checks pass).
 
 ```bash
 cd vscode-extension && npm ci && npm run compile && npm test
 # Install packaged veripr-vscode-0.1.0.vsix via Extensions → "Install from VSIX..."
 ```
+
+> Full inputs/outputs, MCP tool annotations, resources, prompts, and VS Code setup: [`docs/integrations.md`](docs/integrations.md).
 
 ---
 
@@ -190,7 +194,11 @@ A multi-round PR review agent is a stateful execution graph — not a single pro
    - `DIFF TRAJECTORIES '<base_trace>' VS '<branch_trace>'` — Merkle DAG structural diff between a base run and a counterfactual branch.
    - Standard `SELECT` analytics over `spans` and `scores` (model latency, token totals, quarantine rates, HITL acceptance).
 3. **Genuine Step-Level Counterfactual Branching (Not Fake Replay):** From any checkpoint step (`GUARDRAIL`, `LLM`, `TOOL`), VeriPR creates a **Copy-on-Write TrajectDB branch** (`cf/...`) and **actually re-runs `VeriPRAgent.branch_review()`** from that checkpoint using a different model, prompt, or team ruleset (`default.md` vs `security_api.md`). Includes a 1-click live demo answering: *"What would VeriPR have concluded on `api/orders.py` using `security_api.md` instead of `default.md`?"*
-4. **TrajectDB Observatory UI (`/observatory` & `:4318`):** A Langfuse-style master-detail inspector built in VeriPR's inverted crimson-magenta theme featuring an auto-loaded trace picker, toggleable **Waterfall / Tree** view, 4-tab **Span Inspector** (`Span Details` with one-click **`Replay from Step N`**, `Prompt Cache` reuse bar, `Replay Plan`, `Raw JSON`), SQL/ATQL Console, and clickable Search & Cluster cards.
+4. **TrajectDB Observatory UI (`/observatory` & `:4318`):** A Langfuse-style master-detail inspector built in VeriPR's inverted crimson-magenta theme featuring the restored animated magenta **Neural Matrix Banner**, an auto-loaded trace picker, toggleable **Waterfall / Tree** view, 4-tab **Span Inspector** (`Span Details` with one-click **`Replay from Step N`**, `Prompt Cache` reuse bar, `Replay Plan`, `Raw JSON`), a line-numbered **SQL & ATQL Query Editor (`Ctrl+Enter`)** with **sortable result columns** and **`Export CSV`**, and clickable Search & Cluster cards.
+
+<p align="center">
+  <img src="docs/assets/veripr-trajectdb-flow.jpg" alt="How VeriPR Uses TrajectDB — Capture, Query, Branch & Verify" width="100%" />
+</p>
 
 ### Implementation Architecture
 
@@ -229,7 +237,10 @@ veripr trajectdb branch <run_id> --from-step 0 --rule security_api.md
 
 ## Studio Workspace
 
-- **VeriPR Studio (`/studio`):** Sidebar-driven workspace modeled on CodeRabbit and Graphite with a **Review Inbox** (`All` / `Needs Review` / `Clean`), 1-line Quick Review Bar, collapsible **PR Walkthrough** card (Merge Risk badge, Effort `N/5`, Resolution Progress), and a **2-pane split file-tree workbench** (`M`/`A`/`D` indicators, inline colored unified diff, `F` Focus Mode, `J`/`K` file stepping) plus human-gated Approve / Reject / Docker Verify / Apply Patch controls.
+- **VeriPR Studio (`/studio`) — Stitch Triage Queue Focus Workbench:** A 3-column triage workspace modeled on CodeRabbit and Graphite:
+  - **Left Navigation Sidebar:** `Review Inbox` (`All` / `Needs Review` / `Clean`), `TrajectDB`, and `Benchmarks`, plus live Turing and Docker status pills.
+  - **Center Triage Queue:** Prioritized **Verified Findings** with `J`/`K` keyboard stepping alongside a **Quarantined** group of blocked hallucinations (missing citations, quote mismatches, eval/fact-check failures).
+  - **Right Finding Inspector:** Displays the verbatim quoted code vs proposed patch diff, clickable `[[obs-xxxxxx]]` evidence, a **`View Full File Diff`** toggle, a collapsible **PR Walkthrough** card (Merge Risk badge, Effort `N/5`, Resolution Progress), an in-flight SSE **Cancel** control, and a sticky **Fail-Closed Gate Dock** (`Approve` → `Verify in Docker Sandbox` → locked `Apply Patch`).
 
 ---
 
@@ -295,6 +306,7 @@ cd mobile && npm install && npm run typecheck && npm test && npx expo export --p
 
 ## Documentation
 
+- **Everyday Integrations (GitHub Action, `pre-commit`, MCP Server & VS Code / Cursor):** [`docs/integrations.md`](docs/integrations.md) · [`vscode-extension/README.md`](vscode-extension/README.md)
 - **2–3 min judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
 - **TrajectDB & Observatory guide:** [`docs/trajectdb.md`](docs/trajectdb.md)
 - **Hybrid Desktop, Cloud Control Plane & Mobile architecture:** [`docs/hybrid-architecture.md`](docs/hybrid-architecture.md)

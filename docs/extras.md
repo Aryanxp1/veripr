@@ -40,14 +40,21 @@ veripr init --repo .
 
 # Reviews: local diffs, repository URLs, GitHub PRs, full scan + SARIF CI gate
 veripr review --repo . --mode auto
+veripr review --repo . --mode auto --step-summary    # Append Markdown summary to $GITHUB_STEP_SUMMARY
 veripr review --repo https://github.com/Aryanxp1/catizen
 veripr review --pr owner/repo#123
 veripr scan --repo . --max-files 10 --sarif veripr.sarif --fail-on high
 
-# Sessions, SARIF/HTML export, Docker sandbox patch test, HITL decision & apply
+# Everyday developer integrations (Git hook & zero-dependency MCP server)
+veripr install-hook --repo . --fail-on high           # Backup/chain .git/hooks/pre-commit (--uninstall supported)
+veripr mcp                                            # Run stdio JSON-RPC MCP server (8 tools, resources, prompts)
+veripr mcp config --client cursor                     # Print config for claude | cursor | vscode | codex | antigravity | all
+
+# Sessions, SARIF/HTML export, GitHub PR comment, Docker sandbox patch test, HITL decision & apply
 veripr sessions list
 veripr sessions export <run_id> --format sarif --out veripr.sarif
 veripr sessions export <run_id> --format html --out veripr-report.html
+veripr post-github <run_id> --pr owner/repo#123 --ci-verified
 veripr verify-patch <run_id> <finding_id>
 veripr decide <run_id> <finding_id> --decision approved
 veripr apply-patch <run_id> <finding_id>
@@ -97,11 +104,13 @@ veripr serve --open           # Direct CLI server launch with browser auto-open
 ```text
 veripr/
 ├── start.py / start.bat / start.sh  # Zero-friction cross-platform Studio launchers (auto-venv & auto-open)
+├── action.yml                       # Composite GitHub Action (PR SHA range, SARIF, --step-summary, --ci-verified)
+├── .pre-commit-hooks.yaml           # pre-commit framework hooks (veripr-staged & veripr-staged-critical)
 ├── veripr/
 │   ├── agent.py                     # Grounded tool-calling agent, checkpoints & mid-step counterfactual branching
 │   ├── anchor.py                    # Deterministic quote anchoring, cross-file relocation & git patch checks
 │   ├── benchmark.py                 # Gate suite, 6-PR synthetic E2E suite & 24 real public PR benchmark
-│   ├── cli.py                       # Full CLI (doctor, config, review, scan, sessions, eval, trajectdb, serve)
+│   ├── cli.py                       # Full CLI (doctor, config, review, scan, install-hook, mcp, sessions, eval, trajectdb, serve)
 │   ├── control_plane.py             # Cloud control plane: device pairing, job orchestration, WS hub & push notifications
 │   ├── control_plane_models.py      # Shared Pydantic v2 schemas (1:1 parity with TypeScript shared-contracts)
 │   ├── desktop_setup.py             # Dependency detector & first-run desktop setup wizard
@@ -109,26 +118,30 @@ veripr/
 │   ├── diff_parser.py               # Unified diff parser & source-prioritized repo scanner
 │   ├── evaluation.py                # Future AGI turing + local fallback + explicit check_label + symbol/omission guards
 │   ├── github_bridge.py             # Safe local/PR resolution, gh CLI integration & human-gated patch application
+│   ├── mcp_server.py                # Zero-dependency stdio MCP server (8 tools, annotations, resources, prompts)
 │   ├── memory.py                    # SQLite WAL session store (with writable fallback) & feedback memory
 │   ├── models.py                    # Pydantic models (ReviewRun, Finding, EvalVerdict, SandboxVerificationResult)
 │   ├── observatory_proxy.py         # Transparent TrajectDB gateway serving inverted VeriPR Observatory on :4318
+│   ├── paths.py                     # Shared writable runtime/config directory resolution helpers
 │   ├── remote_worker.py             # Isolated ephemeral tempdir worker for GitHub PR reviews
-│   ├── reporting.py                 # Cross-session compare, SARIF 2.1.0 & self-contained HTML export
+│   ├── reporting.py                 # Cross-session compare, SARIF 2.1.0, HTML export & GitHub Step Summary
 │   ├── rules.py                     # Glob rule matcher + security content-sniffer (.veripr/rules.json)
 │   ├── sandbox.py                   # Docker-only secret-free, network-isolated patch verification
 │   ├── secret_store.py              # Windows DPAPI / Fernet encrypted secret storage
 │   ├── security.py                  # Auth, signed cookies, owner_id scoping & sliding-window rate limits
 │   ├── server.py                    # FastAPI REST/SSE/WS portal, multi-tenant TrajectDB guards & control-plane APIs
-│   ├── sidecar_main.py              # Loopback-only (127.0.0.1) PyInstaller sidecar entrypoint for Tauri desktop
+│   ├── sidecar_main.py              # Loopback-only (127.0.0.1) PyInstaller sidecar (plus observatory & mcp subcommands)
 │   ├── telemetry.py                 # Future AGI traceAI + OpenTelemetry OTLP exporter
 │   ├── trajectory.py                # TrajectDB OTLP/SQL/ATQL/CoW branching & counterfactual demo
 │   └── web/                         # Pre-built React portal assets
 ├── frontend/                        # Vite + React 18 + TypeScript + Tailwind SPA (Studio + Observatory)
+├── vscode-extension/                # VS Code & Cursor extension (Diagnostics, CodeLens, Stitch Inspector, Hover, Quick Fix)
 ├── desktop/                         # Tauri 2 Windows shell bundling React portal + PyInstaller sidecar
 ├── mobile/                          # Expo React Native companion app (Android-first, iOS-compatible)
 ├── packages/shared-contracts/       # TypeScript interfaces matching veripr/control_plane_models.py
 ├── benchmarks/                      # real_public_prs.json, adjudications.json, original_tests_results.json, archives
-├── docs/                            # demo-script.md, trajectdb.md, hybrid-architecture.md, future-agi-trace-study.md, extras.md
+├── docs/                            # integrations.md, demo-script.md, trajectdb.md, hybrid-architecture.md, future-agi-trace-study.md, extras.md
+│   └── assets/                      # veripr-logo.svg, veripr-architecture.svg, veripr-trajectdb-flow.jpg
 ├── scripts/                         # Desktop sidecar/icon builders, benchmark Docker scripts & Render hooks
 ├── tests/                           # Automated pytest suite (security, live Docker, live TrajectDB, control plane, launchers)
 ├── .github/workflows/               # ci.yml (full backend+Docker+TrajectDB+frontend) & release-desktop-mobile.yml

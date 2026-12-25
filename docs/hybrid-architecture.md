@@ -56,7 +56,7 @@ VeriPR ships as a single unified product built around **one agent engine** (`ver
 | Unauthorized local repo reads | Local desktop `review_local` jobs validate `realpath(repo_path)` against the user's explicit `allowed_repos` allowlist |
 | Remote worker reading server disk | `review_remote_pr` rejects any local filesystem path and accepts only GitHub PR refs inside an ephemeral `TemporaryDirectory` |
 | Bypassing Docker or human approval | Remote `apply_patch` hard-codes `allow_unverified_override=False` and requires `human_decision == "approved"` plus Docker `ran=true`, `ok=true`, `verification_status="verified"` |
-| Browser CSRF against desktop sidecar | `tauri://localhost` and `http://tauri.localhost` are accepted in `is_same_origin_request` **only** when `VERIPR_DESKTOP_MODE=1` |
+| Browser CSRF against desktop sidecar | `is_same_origin_request` delegates desktop origin checks to `is_desktop_ui_origin` ([`veripr/observatory_proxy.py`](../veripr/observatory_proxy.py)), enforcing exact `urlparse` scheme/hostname/port/path matching for Tauri (`tauri://localhost`, `http://tauri.localhost`) and loopback origins while rejecting prefix-spoofed domains — enabled **only** when `VERIPR_DESKTOP_MODE=1` |
 | Leaking full source trees to cloud | `SyncedRunPayload` transmits only findings, check labels, scores, verbatim diff snippets, `[[obs-xxxxxx]]` excerpts, sandbox status, and human decisions |
 
 ## 3. Shared Contracts
@@ -80,6 +80,8 @@ python start.py            # or double-click start.bat (Windows) / ./start.sh (m
 ```
 
 ### Windows Desktop Sidecar & Tauri 2 Shell
+When packaged as `veripr-backend`, [`veripr/sidecar_main.py`](../veripr/sidecar_main.py) also exposes the `observatory` and `mcp` subcommands (`veripr-backend observatory` and `veripr-backend mcp`).
+
 ```bash
 python scripts/build_sidecar.py
 cd desktop && npm install && npm run tauri:build

@@ -14,10 +14,15 @@ VeriPR degrades gracefully when the TrajectDB binary is offline (`trajectdb_sync
 
 [`veripr/observatory_proxy.py`](../veripr/observatory_proxy.py) runs a transparent gateway in front of TrajectDB so both `/observatory` (under `veripr serve` on `:8787`) and standalone `http://127.0.0.1:4318/` share VeriPR's design system in an inverted crimson-magenta palette:
 
+- **Animated Neural Matrix Banner:** Restored animated magenta header summarizing live TrajectDB telemetry status.
 - **Left Sidebar Navigation:** Trace Inspector, SQL & ATQL Console, Branches & Merkle Diff, Search & Clusters, plus live status and one-click SQLite → TrajectDB sync.
 - **Master-Detail Trace Inspector:** Auto-loads recent traces into a dropdown picker, toggles between a proportional-latency **Waterfall** and parent-child **Tree**, and inspects any selected span in a 4-tab right pane (`Span Details` with one-click **`Replay from Step N`**, `Prompt Cache` reuse bar, `Replay Plan`, and `Raw JSON`).
+- **Line-Numbered SQL & ATQL Console (`Ctrl+Enter`):** Execute read-only queries (`SELECT`, `SHOW TREE`, `ANALYZE CACHE`, `DIFF TRAJECTORIES`) with **clickable column sorting** and **`Export CSV`**.
 - **Structured Search & Clusters:** Renders readable hit cards with direct `Inspect Trace →` links alongside collapsible raw JSON.
+- **MCP Integration:** Coding agents can run read-only SQL/ATQL queries via `veripr_trajectdb_query` and fork counterfactual runs via `veripr_branch_review` (see [`docs/integrations.md`](integrations.md)).
 - **Multi-Tenant Guard:** Global TrajectDB endpoints (`/api/trajectdb/sync`, `/api/trajectdb/query`, `/api/trajectdb/start`, `/api/v1/*`) are admin-only on public and multi-tenant deployments (`tests/test_trajectdb_multitenant.py`).
+
+![How VeriPR Uses TrajectDB — Capture, Query, Branch & Verify](assets/veripr-trajectdb-flow.jpg)
 
 ![VeriPR Trajectory Explorer and Counterfactual Branching](screenshots/studio-trajectory-explorer.png)
 

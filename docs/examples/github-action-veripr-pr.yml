@@ -19,33 +19,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: Aryanxp1/veripr@v0.1.0
         with:
-          python-version: "3.12"
-
-      - name: Install VeriPR
-        run: pip install "git+https://github.com/Aryanxp1/veripr.git"
-
-      - name: Run Grounded PR Review & Export Verified SARIF 2.1.0
-        env:
-          VERIPR_API_KEY: ${{ secrets.VERIPR_API_KEY }}
-          VERIPR_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
-          VERIPR_MODEL: gemini-3.5-flash-lite
-          FI_API_KEY: ${{ secrets.FI_API_KEY }}
-          FI_SECRET_KEY: ${{ secrets.FI_SECRET_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          veripr review \
-            --repo . \
-            --mode range \
-            --base "origin/${{ github.base_ref }}" \
-            --head HEAD \
-            --sarif veripr.sarif \
-            --fail-on high
-
-      - name: Upload Verified Findings to GitHub Code Scanning
-        if: always() && hashFiles('veripr.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: veripr.sarif
-          category: veripr-grounded-review
+          api-key: ${{ secrets.VERIPR_API_KEY }}
+          fi-api-key: ${{ secrets.FI_API_KEY }}
+          fi-secret-key: ${{ secrets.FI_SECRET_KEY }}
+          fail-on: high
+          upload-sarif: "true"
+          post-pr-comment: "true"
