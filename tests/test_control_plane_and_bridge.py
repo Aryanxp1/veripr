@@ -444,13 +444,21 @@ def test_desktop_mode_requires_ephemeral_token_and_allows_tauri_origin(tmp_path:
     assert r_dev.status_code == 200
     assert r_dev.headers.get("access-control-allow-origin") == "http://localhost:3030"
 
-    # Cross-origin non-tauri request still blocked
-    r_evil = client.post(
-        "/api/desktop/setup",
-        headers={"X-VeriPR-Token": "ephemeral-desktop-secret-123", "Origin": "https://evil.example"},
-        json={"model": "bad"},
-    )
-    assert r_evil.status_code == 403
+    # Cross-origin non-tauri request and prefix-spoofed origins still blocked
+    for spoofed in (
+        "https://evil.example",
+        "http://tauri.localhost.evil.example",
+        "https://tauri.localhost.evil.example",
+        "tauri://localhost.evil.example",
+        "http://tauri.localhost@evil.example",
+    ):
+        r_evil = client.post(
+            "/api/desktop/setup",
+            headers={"X-VeriPR-Token": "ephemeral-desktop-secret-123", "Origin": spoofed},
+            json={"model": "bad"},
+        )
+        assert r_evil.status_code == 403, f"Expected 403 for spoofed origin {spoofed!r}"
+        assert r_evil.headers.get("access-control-allow-origin") is None
 
 
 def test_desktop_named_session_cookie_is_cross_site_and_outranks_sidecar_token(tmp_path: Path, monkeypatch) -> None:

@@ -40,15 +40,27 @@ def is_allowed_host(host_header: str) -> bool:
 
 
 def is_desktop_ui_origin(origin: str) -> bool:
-    raw = (origin or "").strip().rstrip("/")
+    raw = (origin or "").strip()
     if not raw:
         return False
-    lowered = raw.lower()
-    if lowered in {"http://localhost:3030", "http://127.0.0.1:3030"}:
+    parsed = urlparse(raw)
+    if parsed.username or parsed.password or parsed.params or parsed.query or parsed.fragment:
+        return False
+    if parsed.path not in {"", "/"}:
+        return False
+    scheme = (parsed.scheme or "").strip().lower()
+    host = (parsed.hostname or "").strip().lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if scheme == "http" and host in {"localhost", "127.0.0.1"} and port == 3030:
         return True
-    if lowered.startswith("tauri://localhost"):
+    if scheme == "tauri" and host == "localhost" and port is None:
         return True
-    return lowered.startswith("http://tauri.localhost") or lowered.startswith("https://tauri.localhost")
+    if scheme in {"http", "https"} and host == "tauri.localhost":
+        return True
+    return False
 
 
 def is_same_origin_request(request: Request) -> bool:

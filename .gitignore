@@ -5,7 +5,13 @@ __pycache__/
 .env
 *.db
 .veripr/runs/
+.veripr/clones/
 .veripr/demo_counterfactual_repo/
+.veripr/trajectdb_data/
+.veripr/trajectdb.log
+.veripr/trajectdb.pid
+.veripr/secrets.enc.*
+.veripr/desktop_config.json
 pytest-of-Aryan/
 dist/
 build/
