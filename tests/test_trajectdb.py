@@ -456,6 +456,8 @@ def test_live_trajectdb_server_otlp_sql_hitl_branch_and_demo(
         monkeypatch.setenv("TRAJECTDB_URL", tdb_url)
         monkeypatch.setenv("TRAJECTDB_OTLP_ENDPOINT", f"{tdb_url}/v1/traces")
         monkeypatch.setenv("TRAJECTDB_OTLP_ENABLED", "1")
+        monkeypatch.delenv("FI_API_KEY", raising=False)
+        monkeypatch.delenv("FI_SECRET_KEY", raising=False)
         init_telemetry()
         refresh_info = refresh_trajectdb_exporter()
         assert refresh_info["trajectdb_otlp_enabled"] is True
