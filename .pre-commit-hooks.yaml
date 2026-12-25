@@ -1,0 +1,17 @@
+- id: veripr-staged
+  name: VeriPR Staged Diff Review (fail-on high)
+  description: Run VeriPR grounded review against staged git changes and fail on verified high/critical findings.
+  entry: veripr review --repo . --mode staged --fail-on high
+  language: python
+  pass_filenames: false
+  stages: [pre-commit]
+  always_run: true
+
+- id: veripr-staged-critical
+  name: VeriPR Staged Diff Review (fail-on critical)
+  description: Run VeriPR grounded review against staged git changes and fail only on verified critical findings.
+  entry: veripr review --repo . --mode staged --fail-on critical
+  language: python
+  pass_filenames: false
+  stages: [pre-commit]
+  always_run: true

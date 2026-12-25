@@ -26,6 +26,66 @@ def should_fail_ci(run: ReviewRun, fail_on: str | None) -> tuple[bool, list[Find
     return bool(triggered), triggered
 
 
+def _md_cell(value: str) -> str:
+    return (value or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+
+
+def render_github_step_summary(run: ReviewRun) -> str:
+    """Render GitHub Actions Job Summary Markdown strictly surfacing verified findings and honest check labels."""
+    verified = [f for f in run.findings if f.status == "verified"]
+    quarantined = [f for f in run.findings if f.status != "verified"]
+    m = run.metrics
+    lines: list[str] = [
+        "## VeriPR Grounded Review Summary",
+        "",
+        f"**Target:** `{run.target_label}` · **Run ID:** `{run.run_id}` · **Model:** `{run.model}`",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Files Changed | {m.files_changed} |",
+        f"| Verified Findings | **{len(verified)}** |",
+        f"| Quarantined (Blocked) | {len(quarantined)} |",
+        f"| Total Tokens | {m.total_tokens:,} |",
+        f"| Duration | {m.duration_ms:.0f} ms |",
+        "",
+    ]
+
+    if not verified:
+        lines.append("No verified findings triggered.")
+        lines.append("")
+    else:
+        lines.extend(
+            [
+                "### Verified Findings",
+                "",
+                "| Severity | Location | Finding | Check Label | Evidence | Patch Valid |",
+                "|---|---|---|---|---|---|",
+            ]
+        )
+        for f in verified:
+            loc_path = (f.anchor.resolved_path or f.path).replace("\\", "/")
+            line_no = int(f.anchor.start_line or 0)
+            loc = f"{loc_path}:L{line_no}" if line_no > 0 else loc_path
+            cites = " ".join(f"`[[{c}]]`" for c in f.citations) or "—"
+            check_lbl = f.eval_verdict.check_label or "local fallback"
+            patch_lbl = "yes" if f.patch_valid else "no"
+            lines.append(
+                f"| `{_md_cell(f.severity)}` | `{_md_cell(loc)}` | {_md_cell(f.title)} "
+                f"| `{_md_cell(check_lbl)}` | {cites} | {patch_lbl} |"
+            )
+        lines.append("")
+
+    if quarantined:
+        by_status: dict[str, int] = {}
+        for f in quarantined:
+            by_status[f.status] = by_status.get(f.status, 0) + 1
+        breakdown = ", ".join(f"`{k}`: {v}" for k, v in sorted(by_status.items()))
+        lines.append(f"**Blocked hallucinations ({len(quarantined)}):** {breakdown}")
+        lines.append("")
+
+    return "\n".join(lines)
+
+
 def render_export_sarif(run: ReviewRun) -> dict[str, object]:
     """Export ONLY verified findings as OASIS SARIF 2.1.0 for GitHub Code Scanning & CI/CD."""
     verified = [f for f in run.findings if f.status == "verified"]

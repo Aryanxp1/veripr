@@ -24,7 +24,13 @@ from .github_bridge import (
 )
 from .memory import VeriPRMemoryStore
 from .models import ReviewRun
-from .reporting import build_compare_payload, render_export_html, render_export_sarif, should_fail_ci
+from .reporting import (
+    build_compare_payload,
+    render_export_html,
+    render_export_sarif,
+    render_github_step_summary,
+    should_fail_ci,
+)
 from .rules import scaffold_repo_rules
 from .sandbox import verify_patch_in_sandbox
 from .telemetry import flush_telemetry, init_telemetry
@@ -292,6 +298,17 @@ def _cmd_review(args: argparse.Namespace) -> int:
         if not args.json:
             print(f"Wrote SARIF 2.1.0 report to {sarif_path.resolve()}", file=sys.stderr)
 
+    step_summary_arg = getattr(args, "step_summary", None)
+    if step_summary_arg is not None:
+        target_str = os.getenv("GITHUB_STEP_SUMMARY", "") if step_summary_arg == "__env__" else str(step_summary_arg)
+        if target_str.strip():
+            summary_path = Path(target_str)
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            with summary_path.open("a", encoding="utf-8") as sf:
+                sf.write(render_github_step_summary(run) + "\n")
+            if not args.json:
+                print(f"Appended GitHub step summary to {summary_path}", file=sys.stderr)
+
     if args.json:
         print(run.model_dump_json(indent=2))
     else:
@@ -306,6 +323,101 @@ def _cmd_review(args: argparse.Namespace) -> int:
             )
         return 2
     return 0
+
+
+_HOOK_START = "# VERIPR_PRE_COMMIT_HOOK_START"
+_HOOK_END = "# VERIPR_PRE_COMMIT_HOOK_END"
+
+
+def _cmd_install_hook(args: argparse.Namespace) -> int:
+    repo_dir = Path(args.repo).resolve()
+    git_dir = repo_dir / ".git"
+    if not git_dir.is_dir():
+        msg = f"Not a git repository (missing .git directory): {repo_dir}"
+        if args.json:
+            print(json.dumps({"ok": False, "error": msg}))
+        else:
+            print(msg, file=sys.stderr)
+        return 1
+
+    hooks_dir = git_dir / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook_path = hooks_dir / "pre-commit"
+    backup_path = hooks_dir / "pre-commit.veripr.bak"
+
+    if args.uninstall:
+        if backup_path.is_file():
+            hook_path.write_bytes(backup_path.read_bytes())
+            backup_path.unlink(missing_ok=True)
+            try:
+                hook_path.chmod(0o755)
+            except OSError:
+                pass
+            result = {"ok": True, "action": "restored_backup", "hook_path": str(hook_path)}
+        elif hook_path.is_file() and _HOOK_START in hook_path.read_text(encoding="utf-8", errors="replace"):
+            hook_path.unlink(missing_ok=True)
+            result = {"ok": True, "action": "removed", "hook_path": str(hook_path)}
+        else:
+            result = {"ok": True, "action": "noop", "hook_path": str(hook_path)}
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(f"VeriPR pre-commit hook {result['action']}: {hook_path}")
+        return 0
+
+    existing = hook_path.read_text(encoding="utf-8", errors="replace") if hook_path.is_file() else ""
+    already_managed = _HOOK_START in existing and _HOOK_END in existing
+    if existing and not already_managed and not backup_path.is_file():
+        backup_path.write_text(existing, encoding="utf-8")
+
+    fail_on = str(args.fail_on or "high").strip().lower()
+    chain_line = (
+        f'if [ -f "{backup_path.name}" ]; then\n'
+        f'  sh "$(dirname "$0")/{backup_path.name}" "$@" || exit $?\n'
+        f"fi\n"
+        if backup_path.is_file()
+        else ""
+    )
+    hook_script = (
+        "#!/bin/sh\n"
+        f"{_HOOK_START}\n"
+        f"{chain_line}"
+        f'veripr review --repo . --mode staged --fail-on "{fail_on}"\n'
+        f"{_HOOK_END}\n"
+    )
+    hook_path.write_text(hook_script, encoding="utf-8", newline="\n")
+    try:
+        hook_path.chmod(0o755)
+    except OSError:
+        pass
+    result = {
+        "ok": True,
+        "action": "updated" if already_managed else "installed",
+        "hook_path": str(hook_path),
+        "backup_path": str(backup_path) if backup_path.is_file() else "",
+        "fail_on": fail_on,
+    }
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"VeriPR pre-commit hook {result['action']} at {hook_path} (fail-on={fail_on})")
+    return 0
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from .mcp_server import generate_mcp_client_configs, run_stdio_server
+
+    sub = getattr(args, "mcp_cmd", None)
+    if sub == "config":
+        configs = generate_mcp_client_configs(db_path=args.db)
+        client = getattr(args, "client", "all") or "all"
+        if client != "all":
+            payload = {client: configs[client]}
+        else:
+            payload = configs
+        print(json.dumps(payload, indent=2))
+        return 0
+    return run_stdio_server(db_path=args.db)
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -818,6 +930,13 @@ def main(argv: list[str] | None = None) -> int:
     p_rev.add_argument("--model", default=None, help="Override LLM model")
     p_rev.add_argument("--min-faithfulness", type=float, default=0.45)
     p_rev.add_argument("--sarif", default=None, help="Write verified findings to a SARIF 2.1.0 file")
+    p_rev.add_argument(
+        "--step-summary",
+        nargs="?",
+        const="__env__",
+        default=None,
+        help="Append Markdown summary to a file or $GITHUB_STEP_SUMMARY",
+    )
     p_rev.add_argument("--fail-on", choices=["critical", "high", "medium", "low"], default=None, help="Exit 2 if verified findings meet/exceed severity")
     p_rev.add_argument("--dry-run", action="store_true", help="Preview files to inspect with zero LLM calls")
     p_rev.add_argument("--json", action="store_true", help="Output complete ReviewRun JSON")
@@ -831,6 +950,13 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--model", default=None)
     p_scan.add_argument("--min-faithfulness", type=float, default=0.45)
     p_scan.add_argument("--sarif", default=None, help="Write verified findings to a SARIF 2.1.0 file")
+    p_scan.add_argument(
+        "--step-summary",
+        nargs="?",
+        const="__env__",
+        default=None,
+        help="Append Markdown summary to a file or $GITHUB_STEP_SUMMARY",
+    )
     p_scan.add_argument("--fail-on", choices=["critical", "high", "medium", "low"], default=None)
     p_scan.add_argument("--dry-run", action="store_true")
     p_scan.add_argument("--json", action="store_true")
@@ -850,12 +976,31 @@ def main(argv: list[str] | None = None) -> int:
                 model=a.model,
                 min_faithfulness=a.min_faithfulness,
                 sarif=a.sarif,
+                step_summary=a.step_summary,
                 fail_on=a.fail_on,
                 dry_run=a.dry_run,
                 json=a.json,
             )
         )
     )
+
+    p_hook = sub.add_parser("install-hook", help="Install or uninstall the VeriPR git pre-commit hook")
+    p_hook.add_argument("--repo", default=".", help="Target git repository directory")
+    p_hook.add_argument("--fail-on", choices=["critical", "high", "medium", "low"], default="high")
+    p_hook.add_argument("--uninstall", action="store_true", help="Remove hook and restore backup if present")
+    p_hook.add_argument("--json", action="store_true")
+    p_hook.set_defaults(func=_cmd_install_hook)
+
+    p_mcp = sub.add_parser("mcp", help="Run VeriPR as a local stdio MCP server or print client configs")
+    mcp_sub = p_mcp.add_subparsers(dest="mcp_cmd")
+    p_mcp_cfg = mcp_sub.add_parser("config", help="Print ready-to-paste MCP configs for coding agents")
+    p_mcp_cfg.add_argument(
+        "--client",
+        choices=["all", "claude", "cursor", "vscode", "codex", "antigravity"],
+        default="all",
+    )
+    p_mcp_cfg.add_argument("--json", action="store_true")
+    p_mcp.set_defaults(func=_cmd_mcp)
 
     p_repos = sub.add_parser("repos", help="List reviewed repositories in SQLite store")
     p_repos.add_argument("--json", action="store_true")

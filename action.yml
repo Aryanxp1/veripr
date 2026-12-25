@@ -1,0 +1,162 @@
+name: "VeriPR Grounded PR Review"
+description: "Zero-hallucination PR review grounded in verbatim code quotes, [[obs-id]] citations, Future AGI eval check labels, and SARIF 2.1.0 output."
+author: "Aryan Vishwakarma"
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  api-key:
+    description: "LLM provider API key (Gemini, OpenRouter, Groq, or OpenAI)"
+    required: true
+  base-url:
+    description: "Optional OpenAI-compatible base URL"
+    required: false
+    default: ""
+  model:
+    description: "Optional model override"
+    required: false
+    default: ""
+  fi-api-key:
+    description: "Optional Future AGI API key for live turing_flash evals and TraceAI"
+    required: false
+    default: ""
+  fi-secret-key:
+    description: "Optional Future AGI secret key for live turing_flash evals and TraceAI"
+    required: false
+    default: ""
+  mode:
+    description: "Review mode (auto, range, commit, scan)"
+    required: false
+    default: "auto"
+  base-ref:
+    description: "Optional base git ref for --mode range"
+    required: false
+    default: ""
+  head-ref:
+    description: "Optional head git ref for --mode range"
+    required: false
+    default: ""
+  fail-on:
+    description: "Fail CI when verified findings meet or exceed severity (critical, high, medium, low, or empty)"
+    required: false
+    default: "high"
+  sarif-file:
+    description: "Output path for SARIF 2.1.0 report"
+    required: false
+    default: "veripr.sarif"
+  upload-sarif:
+    description: "Upload generated SARIF report to GitHub Code Scanning"
+    required: false
+    default: "false"
+  post-pr-comment:
+    description: "Post verified findings as a comment on the pull request (requires pull-requests: write)"
+    required: false
+    default: "false"
+  max-files:
+    description: "Maximum files to inspect in scan mode"
+    required: false
+    default: "12"
+  python-version:
+    description: "Python version used to run VeriPR"
+    required: false
+    default: "3.12"
+
+outputs:
+  run-id:
+    description: "VeriPR review run identifier"
+    value: ${{ steps.review.outputs.run_id }}
+  verified-count:
+    description: "Count of verified findings"
+    value: ${{ steps.review.outputs.verified_count }}
+  quarantined-count:
+    description: "Count of blocked/quarantined hallucination candidates"
+    value: ${{ steps.review.outputs.quarantined_count }}
+  sarif-path:
+    description: "Path to generated SARIF 2.1.0 report"
+    value: ${{ steps.review.outputs.sarif_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install VeriPR
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python -m pip install --upgrade pip --quiet
+        pip install --no-cache-dir "$ACTION_PATH" --quiet
+
+    - name: Run VeriPR grounded review
+      id: review
+      shell: bash
+      env:
+        VERIPR_API_KEY: ${{ inputs.api-key }}
+        VERIPR_BASE_URL: ${{ inputs.base-url }}
+        VERIPR_MODEL: ${{ inputs.model }}
+        FI_API_KEY: ${{ inputs.fi-api-key }}
+        FI_SECRET_KEY: ${{ inputs.fi-secret-key }}
+        GITHUB_TOKEN: ${{ github.token }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_HEAD_REF: ${{ inputs.head-ref }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_POST_COMMENT: ${{ inputs.post-pr-comment }}
+        INPUT_MAX_FILES: ${{ inputs.max-files }}
+        EVENT_NAME: ${{ github.event_name }}
+        REPO_SLUG: ${{ github.repository }}
+        PR_REF_NUM: ${{ github.event.pull_request.number }}
+      run: |
+        set +e
+        OUT_JSON="$(mktemp)"
+        ARGS=(review --repo . --mode "$INPUT_MODE" --max-files "$INPUT_MAX_FILES" --sarif "$INPUT_SARIF_FILE" --step-summary --json)
+        if [ -n "$INPUT_BASE_REF" ]; then ARGS+=(--base "$INPUT_BASE_REF"); fi
+        if [ -n "$INPUT_HEAD_REF" ]; then ARGS+=(--head "$INPUT_HEAD_REF"); fi
+        if [ -n "$INPUT_FAIL_ON" ]; then ARGS+=(--fail-on "$INPUT_FAIL_ON"); fi
+        if [ -n "$VERIPR_MODEL" ]; then ARGS+=(--model "$VERIPR_MODEL"); fi
+
+        veripr "${ARGS[@]}" > "$OUT_JSON"
+        REVIEW_EXIT=$?
+
+        python - "$OUT_JSON" "$INPUT_SARIF_FILE" <<'PY'
+        import json, os, sys
+        out_path, sarif_file = sys.argv[1], sys.argv[2]
+        run_id, verified, quarantined = "", 0, 0
+        try:
+            data = json.load(open(out_path, encoding="utf-8"))
+            run_id = str(data.get("run_id") or "")
+            findings = data.get("findings") or []
+            verified = sum(1 for f in findings if f.get("status") == "verified")
+            quarantined = max(0, len(findings) - verified)
+        except Exception as exc:
+            print(f"Warning: could not parse VeriPR JSON output: {exc}", file=sys.stderr)
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as fh:
+                fh.write(f"run_id={run_id}\n")
+                fh.write(f"verified_count={verified}\n")
+                fh.write(f"quarantined_count={quarantined}\n")
+                fh.write(f"sarif_path={sarif_file}\n")
+        PY
+
+        if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_REF_NUM" ]; then
+          RUN_ID="$(python -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('run_id',''))" "$OUT_JSON" 2>/dev/null || true)"
+          if [ -n "$RUN_ID" ]; then
+            veripr post-github "$RUN_ID" --pr "${REPO_SLUG}#${PR_REF_NUM}" || true
+          fi
+        fi
+
+        rm -f "$OUT_JSON"
+        exit "$REVIEW_EXIT"
+
+    - name: Upload SARIF report to GitHub Code Scanning
+      if: always() && inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
