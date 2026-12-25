@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 export interface TrajectStatus {
@@ -149,18 +149,7 @@ interface Props {
   onOpenRun?: (targetRunId: string) => void;
 }
 
-import { apiFetch } from '../lib/api';
-
-async function fetchJson<T>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await apiFetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
-  const text = await res.text();
-  let parsed: unknown = {};
-  try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { detail: text }; }
-  if (!res.ok) {
-    throw new Error((parsed as { detail?: string })?.detail || `HTTP ${res.status}`);
-  }
-  return parsed as T;
-}
+import { apiFetch, apiJson } from '../lib/api';
 
 function kindBadgeClass(kind: string, status: string): string {
   if (status === 'ERROR') return 'quarantined';
@@ -188,6 +177,8 @@ export default function TrajectoryExplorer({
   // SQL Console state
   const [sqlText, setSqlText] = useState('');
   const [sqlResult, setSqlResult] = useState<QueryResultPayload | null>(null);
+  const sqlResultRef = useRef<QueryResultPayload | null>(null);
+  sqlResultRef.current = sqlResult;
   const [sqlErr, setSqlErr] = useState('');
   const [sqlBusy, setSqlBusy] = useState(false);
 
@@ -205,17 +196,17 @@ export default function TrajectoryExplorer({
     setLoading(true);
     setErrMsg('');
     try {
-      const stPromise = fetchJson<TrajectStatus>('/api/trajectdb/status');
-      const tlPromise = runId ? fetchJson<TimelineData>(`/api/trajectories/${encodeURIComponent(runId)}/timeline`) : Promise.resolve(null);
+      const stPromise = apiJson<TrajectStatus>('/api/trajectdb/status');
+      const tlPromise = runId ? apiJson<TimelineData>(`/api/trajectories/${encodeURIComponent(runId)}/timeline`) : Promise.resolve(null);
       const [st, tl] = await Promise.all([stPromise, tlPromise]);
       setTdbStatus(st);
       setTimeline(tl);
       const presets = tl?.sql_presets || st.sql_presets || [];
       const initialSql = presets[0]?.sql || 'SELECT trace_id, model, conversation_id, status, duration_ms FROM spans LIMIT 25';
       setSqlText((prev) => prev || initialSql);
-      if (st.reachable && !sqlResult) {
+      if (st.reachable && !sqlResultRef.current) {
         try {
-          const initialQueryRes = await fetchJson<QueryResultPayload>('/api/trajectdb/query', {
+          const initialQueryRes = await apiJson<QueryResultPayload>('/api/trajectdb/query', {
             method: 'POST',
             body: JSON.stringify({ sql: initialSql }),
           });
@@ -224,7 +215,7 @@ export default function TrajectoryExplorer({
       }
       if (tl?.parent_run_id && runId) {
         try {
-          const d = await fetchJson<TrajectoryDiffPayload>(
+          const d = await apiJson<TrajectoryDiffPayload>(
             `/api/trajectories/diff?base=${encodeURIComponent(tl.parent_run_id)}&branch=${encodeURIComponent(runId)}`,
           );
           setDiffResult(d);
@@ -249,8 +240,8 @@ export default function TrajectoryExplorer({
     setErrMsg('');
     setNotice('Starting local TrajectDB engine on 127.0.0.1:4318…');
     try {
-      await fetchJson('/api/trajectdb/start', { method: 'POST' });
-      await fetchJson('/api/trajectdb/sync', { method: 'POST' });
+      await apiJson('/api/trajectdb/start', { method: 'POST' });
+      await apiJson('/api/trajectdb/sync', { method: 'POST' });
       setNotice('TrajectDB engine online and synced with SQLite review runs.');
       await refreshData();
     } catch (err) {
@@ -262,7 +253,7 @@ export default function TrajectoryExplorer({
   async function handleSyncRuns() {
     setErrMsg('');
     try {
-      const res = await fetchJson<{ total: number; synced: number; failed: number }>('/api/trajectdb/sync', { method: 'POST' });
+      const res = await apiJson<{ total: number; synced: number; failed: number }>('/api/trajectdb/sync', { method: 'POST' });
       setNotice(`Synced ${res.synced}/${res.total} runs into TrajectDB.`);
       await refreshData();
     } catch (err) {
@@ -277,7 +268,7 @@ export default function TrajectoryExplorer({
     setSqlBusy(true);
     setSqlErr('');
     try {
-      const res = await fetchJson<QueryResultPayload>('/api/trajectdb/query', {
+      const res = await apiJson<QueryResultPayload>('/api/trajectdb/query', {
         method: 'POST',
         body: JSON.stringify({ sql: q }),
       });
@@ -380,7 +371,7 @@ export default function TrajectoryExplorer({
         : 'Running live standalone counterfactual PR experiment (Baseline default rules vs Strict security_api.md)…',
     ]);
     try {
-      const res = await fetchJson<{
+      const res = await apiJson<{
         question: string;
         base_run: { run_id: string; repo_path: string };
         branch_run: { run_id: string; repo_path: string };
@@ -408,7 +399,7 @@ export default function TrajectoryExplorer({
   async function handleCompareLineage(otherRunId: string) {
     if (!runId) return;
     try {
-      const d = await fetchJson<TrajectoryDiffPayload>(
+      const d = await apiJson<TrajectoryDiffPayload>(
         `/api/trajectories/diff?base=${encodeURIComponent(runId)}&branch=${encodeURIComponent(otherRunId)}`,
       );
       setDiffResult(d);

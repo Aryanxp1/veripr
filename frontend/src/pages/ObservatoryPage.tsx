@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import Navbar from '../components/Navbar';
+import { StudioIcon } from '../components/StudioIcon';
+import StudioHeader from '../components/StudioHeader';
 import Footer from '../components/Footer';
 import NeuralMatrixCanvas from '../components/NeuralMatrixCanvas';
-import { apiFetch } from '../lib/api';
+import { apiFetch, readJsonBody, studioHref } from '../lib/api';
 import '../styles/studio.css';
 
 interface ObservatoryStats {
@@ -154,15 +155,10 @@ const CONNECT_CARDS = [
 
 async function apiReq<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(url, init);
-  const text = await res.text();
-  let parsed: unknown = {};
-  try {
-    parsed = text ? JSON.parse(text) : {};
-  } catch {
-    parsed = { error: text };
-  }
-  const errObj = parsed as { error?: string; detail?: string };
-  if (!res.ok || errObj?.error) {
+  const parsed = await readJsonBody(res);
+  const errObj = parsed as { error?: string; detail?: string; columns?: unknown; rows?: unknown };
+  const hasResult = Array.isArray(errObj?.columns) || Array.isArray(errObj?.rows);
+  if (!res.ok || (errObj?.error && !hasResult)) {
     throw new Error(errObj?.error || errObj?.detail || `HTTP ${res.status}`);
   }
   return parsed as T;
@@ -252,6 +248,7 @@ function rowToRecentTrace(columns: string[], row: Record<string, unknown> | unkn
 }
 
 export default function ObservatoryPage({ standalonePort4318 = false }: { standalonePort4318?: boolean }) {
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [section, setSection] = useState<ObsSection>('console');
   const [stats, setStats] = useState<ObservatoryStats | null>(null);
   const [offlineErr, setOfflineErr] = useState('');
@@ -265,6 +262,8 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const [sqlRes, setSqlRes] = useState<QueryPayload | null>(null);
   const [sqlErr, setSqlErr] = useState('');
   const [sqlBusy, setSqlBusy] = useState(false);
+  const sqlSeq = useRef(0);
+  const acSeq = useRef(0);
   const [sortCol, setSortCol] = useState<string>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -332,6 +331,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
 
   const refreshStats = useCallback(async () => {
     setOfflineErr('');
+    const seq = ++acSeq.current;
     try {
       const [s, ac, br] = await Promise.all([
         apiReq<ObservatoryStats>('/api/v1/stats'),
@@ -339,7 +339,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         apiReq<{ branches?: BranchSummary[] }>('/api/v1/branches').catch(() => ({ branches: [] })),
       ]);
       setStats(s);
-      if (ac) setAcData(ac);
+      if (ac && seq === acSeq.current) setAcData(ac);
       const list = br.branches || [];
       setBranches(list);
       if (list.length > 0 && !diffTargetBranch) {
@@ -356,6 +356,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const executeSql = useCallback(async (queryToRun?: string) => {
     const q = (queryToRun ?? sqlText).trim();
     if (!q) return;
+    const seq = ++sqlSeq.current;
     if (queryToRun) setSqlText(queryToRun);
     setSqlBusy(true);
     setSqlErr('');
@@ -365,16 +366,18 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: q }),
       });
+      if (seq !== sqlSeq.current) return;
       setSqlRes(res);
       const firstRow = res.rows?.[0];
       if (!traceIdInput && firstRow && !Array.isArray(firstRow) && typeof firstRow.trace_id === 'string') {
         setTraceIdInput(firstRow.trace_id);
       }
     } catch (err) {
+      if (seq !== sqlSeq.current) return;
       setSqlRes(null);
       setSqlErr(err instanceof Error ? err.message : 'Query failed');
     } finally {
-      setSqlBusy(false);
+      if (seq === sqlSeq.current) setSqlBusy(false);
     }
   }, [sqlText, traceIdInput]);
 
@@ -386,9 +389,12 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   }, []);
 
   useEffect(() => {
+    const seq = ++acSeq.current;
     const timer = window.setTimeout(() => {
       apiReq<AutocompletePayload>(`/api/v1/autocomplete?prefix=${encodeURIComponent(acInput.trim())}&limit=8`)
-        .then(setAcData)
+        .then((data) => {
+          if (seq === acSeq.current) setAcData(data);
+        })
         .catch(() => {});
     }, 150);
     return () => window.clearTimeout(timer);
@@ -658,18 +664,22 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
 
   return (
     <div className="vp-shell vp-obs-theme ocr-theme-inverted">
-      <Navbar variant="magenta" standaloneObservatory={standalonePort4318} />
+      <StudioHeader observatory standalone={standalonePort4318} />
       <div className="vp-layout">
-        {/* LEFT PANEL (Stitch Inverted Crimson-Magenta Sidebar) */}
+        {/* Observatory workspace navigation */}
         <aside className="vp-sidebar" aria-label="TrajectDB Navigation">
+          <button type="button" className="studio-workspace-toggle"
+            aria-expanded={workspaceMenuOpen} aria-controls="obs-workspace-nav"
+            onClick={() => setWorkspaceMenuOpen(open => !open)}>
+            Observatory <StudioIcon name="chevron" />
+          </button>
           <div className="vp-obs-brand-head">
-            <div style={{ minWidth: 0 }}>
+            <div>
               <div style={{ fontSize: 14, fontWeight: 700, color: '#f0f6fc', lineHeight: 1.2 }}>TrajectDB</div>
               <div style={{ fontSize: 11, fontFamily: 'ui-monospace, Menlo, monospace', color: '#fda4af' }}>Observatory</div>
             </div>
             <span className="vp-obs-port-pill">
-              <span className={`vp-health-dot ${isOnline ? 'ok' : 'warn'}`} style={{ marginRight: 0 }} />
-              :4318
+              <span className={`vp-health-dot ${isOnline ? 'ok' : 'warn'}`} style={{ marginRight: 0 }} /> :4318
             </span>
           </div>
 
@@ -696,32 +706,34 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           )}
 
           {standalonePort4318 ? (
-            <a className="vp-obs-back-btn" href="http://127.0.0.1:8787/studio">
-              <span style={{ color: '#2bde5e' }}>←</span> Back to VeriPR Studio
+            <a className="vp-obs-back-btn" href={studioHref('/studio')}>
+              <span className="studio-back-arrow"><StudioIcon name="arrow" /></span> Back to VeriPR Studio
             </a>
           ) : (
             <Link className="vp-obs-back-btn" to="/studio">
-              <span style={{ color: '#2bde5e' }}>←</span> Back to VeriPR Studio
+              <span className="studio-back-arrow"><StudioIcon name="arrow" /></span> Back to VeriPR Studio
             </Link>
           )}
 
-          <nav className="vp-sidebar-nav">
+          <div className="studio-sidebar-label">Navigation</div>
+          <nav id="obs-workspace-nav" className={`vp-sidebar-nav ${workspaceMenuOpen ? 'is-open' : ''}`}
+            aria-label="Observatory workspace" onClick={() => setWorkspaceMenuOpen(false)}>
             <button type="button" className={`vp-nav-item ${section === 'traces' ? 'is-active' : ''}`} onClick={() => setSection('traces')}>
-              <span>Trace Inspector</span>
+              <StudioIcon name="trace" /><span>Trace Inspector</span>
               {recentTraces.length > 0 && <span className="vp-nav-count">{recentTraces.length}</span>}
             </button>
             <button type="button" className={`vp-nav-item ${section === 'console' ? 'is-active' : ''}`} onClick={() => setSection('console')}>
-              <span>SQL &amp; ATQL Console</span>
+              <StudioIcon name="terminal" /><span>SQL &amp; ATQL Console</span>
             </button>
             <button type="button" className={`vp-nav-item ${section === 'branches' ? 'is-active' : ''}`} onClick={() => setSection('branches')}>
-              <span>Branches &amp; Merkle</span>
+              <StudioIcon name="graph" /><span>Branches &amp; Merkle</span>
               <span className="vp-nav-count">{branches.length}</span>
             </button>
             <button type="button" className={`vp-nav-item ${section === 'clusters' ? 'is-active' : ''}`} onClick={() => setSection('clusters')}>
-              <span>Search &amp; Clusters</span>
+              <StudioIcon name="search" /><span>Search &amp; Clusters</span>
             </button>
             <button type="button" className={`vp-nav-item ${section === 'connect' ? 'is-active' : ''}`} onClick={() => setSection('connect')}>
-              <span>Connect (OTLP / PG)</span>
+              <StudioIcon name="connect" /><span>Connect (OTLP / PG)</span>
             </button>
           </nav>
 
@@ -894,6 +906,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                   <textarea
                     rows={Math.min(10, sqlLineCount)}
                     className="vp-obs-sql-input"
+                    aria-label="TrajectDB SQL query"
                     spellCheck={false}
                     value={sqlText}
                     onChange={(e) => setSqlText(e.target.value)}
@@ -970,12 +983,12 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                       Click any column header to sort
                     </span>
                   </div>
-                  <div className="ocr-table-scroll" style={{ border: 'none', borderRadius: 0 }}>
+                  <div className="ocr-table-scroll vp-obs-results-scroll" role="region" aria-label="Query results" tabIndex={0} style={{ border: 'none', borderRadius: 0 }}>
                     <table className="ocr-table">
                       <thead>
                         <tr>
                           {sqlRes.columns.map((c) => (
-                            <th key={c}>
+                            <th key={c} aria-sort={sortCol === c ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                               <button type="button" className="vp-obs-th-btn" onClick={() => handleSortColumn(c)}>
                                 <span>{c}</span>
                                 {sortCol === c && <span style={{ color: '#fda4af' }}>{sortDir === 'asc' ? '▲' : '▼'}</span>}
@@ -1022,7 +1035,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                                   </td>
                                 );
                               }
-                              return <td key={`${col}-${colIdx}`}><span className="ocr-mono">{val}</span></td>;
+                              return <td key={`${col}-${colIdx}`}><span className="ocr-mono" title={val}>{val}</span></td>;
                             })}
                           </tr>
                         ))}

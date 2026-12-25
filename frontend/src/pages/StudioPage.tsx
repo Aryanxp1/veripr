@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import Navbar from '../components/Navbar';
+import { StudioIcon } from '../components/StudioIcon';
+import StudioHeader from '../components/StudioHeader';
 import Footer from '../components/Footer';
 import TrajectoryExplorer from '../components/TrajectoryExplorer';
 import SetupWizardModal from '../components/SetupWizardModal';
-import { apiFetch, isTauriDesktop, pickLocalRepoFolder } from '../lib/api';
+import { apiFetch, apiJson, isTauriDesktop, pickLocalRepoFolder } from '../lib/api';
 import { loginWithToken, logoutSession } from '../lib/auth';
 import searchIcon from '../assets/icons/icon-search.svg';
 import '../styles/studio.css';
@@ -212,25 +213,6 @@ interface PreviewResponse {
   files: Array<{ path: string; status: string; hunks: number }>;
 }
 
-async function apiJson<T>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await apiFetch(url, {
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    ...opts,
-  });
-  const text = await res.text();
-  let parsed: unknown = {};
-  try {
-    parsed = text ? JSON.parse(text) : {};
-  } catch {
-    parsed = { detail: text };
-  }
-  if (!res.ok) {
-    throw new Error((parsed as { detail?: string })?.detail || `HTTP ${res.status}`);
-  }
-  return parsed as T;
-}
-
 function fmtDate(iso?: string) {
   if (!iso) return '-';
   const d = new Date(iso);
@@ -305,16 +287,34 @@ const BackChevron = () => (
 
 type SidebarSection = 'home' | 'repos' | 'rules' | 'trajectory';
 
+function sidebarSectionFromParam(raw: string | null): SidebarSection {
+  if (raw === 'repos' || raw === 'rules' || raw === 'trajectory') return raw;
+  return 'home';
+}
+
+function studioSectionHref(section: SidebarSection): string {
+  return section === 'home' ? '/studio' : `/studio?section=${section}`;
+}
+
 export default function StudioPage() {
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const { repoId, runId } = useParams<{ repoId?: string; runId?: string }>();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const composerInputRef = useRef<HTMLInputElement>(null);
+  const routeLoadSeq = useRef(0);
+  const loadedRunIdRef = useRef('');
+  const reviewAbortRef = useRef<AbortController | null>(null);
 
   const isCompareRoute = Boolean(repoId && location.pathname.endsWith('/compare'));
+  const compareBefore = isCompareRoute ? (searchParams.get('before') || '') : '';
+  const compareAfter = isCompareRoute ? (searchParams.get('after') || '') : '';
+  const evidenceParam = searchParams.get('evidence') || '';
+  const evidenceParamRef = useRef(evidenceParam);
+  evidenceParamRef.current = evidenceParam;
 
-  const [section, setSection] = useState<SidebarSection>('home');
+  const section = sidebarSectionFromParam(searchParams.get('section'));
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [authTokenInput, setAuthTokenInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -323,7 +323,7 @@ export default function StudioPage() {
   // Guided Composer state
   const [sourceTab, setSourceTab] = useState<'github' | 'local'>('github');
   const [repoInput, setRepoInput] = useState('https://github.com/Aryanxp1/veripr');
-  const [localRepoInput, setLocalRepoInput] = useState('.');
+  const [localRepoInput, setLocalRepoInput] = useState('');
   const [modeInput, setModeInput] = useState<'auto' | 'workspace' | 'staged' | 'range' | 'commit' | 'scan'>('auto');
   const [baseRef, setBaseRef] = useState('');
   const [headRef, setHeadRef] = useState('');
@@ -369,6 +369,7 @@ export default function StudioPage() {
   const [rulesData, setRulesData] = useState<RulesPayload | null>(null);
   const [feedbackItems, setFeedbackItems] = useState<FeedbackItem[]>([]);
   const [quickDemoBusy, setQuickDemoBusy] = useState(false);
+  const [promptDialog, setPromptDialog] = useState<null | { kind: 'dismiss' | 'github'; findingId?: string; value: string }>(null);
 
   const tabParam = searchParams.get('tab');
   const sessionTab: 'findings' | 'files' | 'verification' | 'trajectory' =
@@ -407,53 +408,75 @@ export default function StudioPage() {
   }, [section, repoId]);
 
   const loadRouteData = useCallback(async () => {
+    const seq = ++routeLoadSeq.current;
     setLoading(true);
     setErrorMsg('');
     try {
       if (isCompareRoute && repoId) {
-        const before = searchParams.get('before') || '';
-        const after = searchParams.get('after') || '';
         const [sessRes, cmpRes] = await Promise.all([
           apiJson<{ repo: RepoEntry; sessions: SessionSummary[] }>(`/api/repos/${encodeURIComponent(repoId)}/sessions`),
-          apiJson<CompareResponse>(`/api/compare?before=${encodeURIComponent(before)}&after=${encodeURIComponent(after)}`),
+          apiJson<CompareResponse>(`/api/compare?before=${encodeURIComponent(compareBefore)}&after=${encodeURIComponent(compareAfter)}`),
         ]);
+        if (seq !== routeLoadSeq.current) return;
         setCurrentRepo(sessRes.repo);
         setSessions(sessRes.sessions);
         setCompareData(cmpRes);
+        loadedRunIdRef.current = '';
       } else if (repoId && runId) {
         const [sessRes, runRes] = await Promise.all([
           apiJson<{ repo: RepoEntry; sessions: SessionSummary[] }>(`/api/repos/${encodeURIComponent(repoId)}/sessions`),
           apiJson<ReviewRun>(`/api/runs/${encodeURIComponent(runId)}`),
         ]);
+        if (seq !== routeLoadSeq.current) return;
         setCurrentRepo(sessRes.repo);
         setSessions(sessRes.sessions);
         setRun(runRes);
-        const hasVerified = runRes.findings.some((f) => f.status === 'verified');
-        setGateFilter(hasVerified || runRes.findings.length === 0 ? 'verified' : 'all');
-        setSelectedFile('__all__');
-        setSelectedObsId(searchParams.get('evidence') || runRes.observations[0]?.obs_id || '');
+        if (loadedRunIdRef.current !== runId) {
+          const hasVerified = runRes.findings.some((f) => f.status === 'verified');
+          setGateFilter(hasVerified || runRes.findings.length === 0 ? 'verified' : 'all');
+          setSelectedFile('__all__');
+          setSelectedObsId(evidenceParamRef.current || runRes.observations[0]?.obs_id || '');
+          loadedRunIdRef.current = runId;
+        }
       } else if (repoId) {
         const sessRes = await apiJson<{ repo: RepoEntry; sessions: SessionSummary[] }>(`/api/repos/${encodeURIComponent(repoId)}/sessions`);
+        if (seq !== routeLoadSeq.current) return;
         setCurrentRepo(sessRes.repo);
         setSessions(sessRes.sessions);
+        setRun(null);
+        loadedRunIdRef.current = '';
       } else {
         const [list, runsList] = await Promise.all([
           apiJson<RepoEntry[]>('/api/repos'),
           apiJson<SessionSummary[]>('/api/runs').catch(() => [] as SessionSummary[]),
         ]);
+        if (seq !== routeLoadSeq.current) return;
         setRepos(list);
         setRecentRuns(runsList.slice(0, 8));
+        setRun(null);
+        loadedRunIdRef.current = '';
       }
     } catch (err) {
+      if (seq !== routeLoadSeq.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load Studio data');
     } finally {
-      setLoading(false);
+      if (seq === routeLoadSeq.current) setLoading(false);
     }
-  }, [isCompareRoute, repoId, runId, searchParams]);
+  }, [isCompareRoute, repoId, runId, compareBefore, compareAfter]);
 
   useEffect(() => {
     loadRouteData();
   }, [loadRouteData]);
+
+  useEffect(() => {
+    if (evidenceParam) setSelectedObsId(evidenceParam);
+  }, [evidenceParam]);
+
+  useEffect(() => {
+    return () => {
+      reviewAbortRef.current?.abort();
+    };
+  }, [location.pathname]);
 
   function notify(msg: string) {
     setToastMsg(msg);
@@ -462,12 +485,19 @@ export default function StudioPage() {
     }, 4000);
   }
 
+  function reviewTargetError(): string {
+    if (sourceTab === 'github') {
+      return repoInput.trim() ? '' : 'Enter a GitHub PR or repository URL.';
+    }
+    return localRepoInput.trim() ? '' : 'Enter a local repository folder path.';
+  }
+
   function buildReviewBody() {
     if (sourceTab === 'github') {
       const target = repoInput.trim();
       const isPrUrl = /\/pull\/\d+/i.test(target) || /^[^/\s]+\/[^/\s#]+#\d+$/.test(target);
       return {
-        repo_path: target || 'https://github.com/Aryanxp1/veripr',
+        repo_path: target,
         mode: isPrUrl ? 'auto' : modeInput === 'workspace' || modeInput === 'staged' ? 'scan' : modeInput,
         base_ref: baseRef.trim() || null,
         head_ref: headRef.trim() || null,
@@ -477,7 +507,7 @@ export default function StudioPage() {
       };
     }
     return {
-      repo_path: localRepoInput.trim() || '.',
+      repo_path: localRepoInput.trim(),
       mode: modeInput,
       base_ref: baseRef.trim() || null,
       head_ref: headRef.trim() || null,
@@ -524,6 +554,13 @@ export default function StudioPage() {
   }
 
   async function handleDryRun() {
+    const targetErr = reviewTargetError();
+    if (targetErr) {
+      setLauncherErr(targetErr);
+      setPreviewData(null);
+      setLauncherStatus('');
+      return;
+    }
     setLauncherErr('');
     setPreviewData(null);
     setLauncherStatus('Checking which files will be reviewed…');
@@ -551,6 +588,15 @@ export default function StudioPage() {
   }
 
   async function handleStartReview() {
+    const targetErr = reviewTargetError();
+    if (targetErr) {
+      setLauncherErr(targetErr);
+      setLauncherStatus('');
+      return;
+    }
+    reviewAbortRef.current?.abort();
+    const ac = new AbortController();
+    reviewAbortRef.current = ac;
     setRunningReview(true);
     setLauncherErr('');
     setPreviewData(null);
@@ -561,6 +607,7 @@ export default function StudioPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildReviewBody()),
+        signal: ac.signal,
       });
       if (!res.ok || !res.body) {
         const text = await res.text();
@@ -577,6 +624,10 @@ export default function StudioPage() {
       let created: ReviewRun | null = null;
 
       while (true) {
+        if (ac.signal.aborted) {
+          await reader.cancel();
+          return;
+        }
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -603,8 +654,10 @@ export default function StudioPage() {
         }
       }
 
+      if (ac.signal.aborted) return;
       if (!created) throw new Error('Review stream ended unexpectedly.');
-      const repoList = await apiJson<RepoEntry[]>('/api/repos');
+      const repoList = await apiJson<RepoEntry[]>('/api/repos', { signal: ac.signal });
+      if (ac.signal.aborted) return;
       const found = repoList.find((r) => r.latest_run_id === created.run_id) || repoList[0];
       if (found) {
         navigate(`/studio/r/${encodeURIComponent(found.repo_id)}/${encodeURIComponent(created.run_id)}`);
@@ -612,20 +665,20 @@ export default function StudioPage() {
         await loadRouteData();
       }
     } catch (err) {
+      if (ac.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
       setLauncherErr(err instanceof Error ? err.message : 'Review failed');
       setLauncherStatus('');
     } finally {
-      setRunningReview(false);
+      if (reviewAbortRef.current === ac) {
+        reviewAbortRef.current = null;
+        setRunningReview(false);
+      }
     }
   }
 
-  async function handleHitlDecision(findingId: string, decision: 'approved' | 'rejected') {
+  async function submitHitlDecision(findingId: string, decision: 'approved' | 'rejected', reason: string) {
     if (!run) return;
     setErrorMsg('');
-    const reason =
-      decision === 'rejected'
-        ? (window.prompt('Optional note (saved to repo memory so future reviews learn from this):') ?? 'Dismissed by reviewer')
-        : 'Approved by reviewer';
     try {
       const updated = await apiJson<ReviewRun>(
         `/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/decision`,
@@ -639,6 +692,15 @@ export default function StudioPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save decision');
     }
+  }
+
+  function handleHitlDecision(findingId: string, decision: 'approved' | 'rejected') {
+    if (!run) return;
+    if (decision === 'rejected') {
+      setPromptDialog({ kind: 'dismiss', findingId, value: '' });
+      return;
+    }
+    void submitHitlDecision(findingId, 'approved', 'Approved by reviewer');
   }
 
   async function handleVerifySandbox(findingId: string) {
@@ -694,11 +756,14 @@ export default function StudioPage() {
     }
   }
 
-  async function handlePostGithub() {
+  function handlePostGithub() {
     if (!run) return;
     const inferred = run.target_label.startsWith('PR ') ? run.target_label.replace(/^PR /, '') : prRef.trim();
-    const target = window.prompt('GitHub PR to post approved findings to (owner/repo#123 or URL):', inferred);
-    if (!target) return;
+    setPromptDialog({ kind: 'github', value: inferred });
+  }
+
+  async function submitGithubPost(target: string) {
+    if (!run || !target.trim()) return;
     try {
       const res = await apiJson<{ ok: boolean; message: string }>(
         `/api/runs/${encodeURIComponent(run.run_id)}/post-github`,
@@ -728,11 +793,12 @@ export default function StudioPage() {
     setSearchParams({ tab: 'verification', evidence: obsId });
   }
 
+  function openSection(next: SidebarSection) {
+    navigate(studioSectionHref(next));
+  }
+
   function goToNewReview() {
-    setSection('home');
-    if (repoId) {
-      navigate('/studio');
-    }
+    openSection('home');
     setTimeout(() => composerInputRef.current?.focus(), 60);
   }
 
@@ -1251,8 +1317,8 @@ export default function StudioPage() {
 
         <div className="vp-composer-foot">
           <div style={{ fontSize: 12.5 }}>
-            {launcherStatus && <span style={{ color: '#4ade80' }}>{launcherStatus}</span>}
-            {launcherErr && <span style={{ color: '#fca5a5' }}>{launcherErr}</span>}
+            {launcherStatus && <span style={{ color: '#4ade80' }} aria-live="polite">{launcherStatus}</span>}
+            {launcherErr && <span style={{ color: '#fca5a5' }} role="alert">{launcherErr}</span>}
             {!launcherStatus && !launcherErr && (
               <span style={{ color: '#8b949e' }}>
                 Using <code>{modelInput || health?.model || 'configured model'}</code>
@@ -1302,54 +1368,50 @@ export default function StudioPage() {
 
   return (
     <div className="vp-shell">
-      <Navbar />
+      <StudioHeader />
       <div className="vp-layout">
         <aside className="vp-sidebar" aria-label="Studio Navigation">
-          <button type="button" className="vp-sidebar-cta" onClick={goToNewReview}>
-            + New Review
+          <div className="studio-sidebar-heading">Workspace</div>
+          <button type="button" className="studio-workspace-toggle"
+            aria-expanded={workspaceMenuOpen} aria-controls="studio-workspace-nav"
+            onClick={() => setWorkspaceMenuOpen(open => !open)}>
+            Workspace <StudioIcon name="chevron" />
+          </button>
+          <button type="button" className="vp-sidebar-cta" onClick={() => { setWorkspaceMenuOpen(false); goToNewReview(); }}>
+            <StudioIcon name="plus" /> New review
           </button>
 
-          <nav className="vp-sidebar-nav">
+          <div className="studio-sidebar-label">Navigation</div>
+          <nav id="studio-workspace-nav" className={`vp-sidebar-nav ${workspaceMenuOpen ? 'is-open' : ''}`}
+            aria-label="Workspace" onClick={() => setWorkspaceMenuOpen(false)}>
             <button
               type="button"
               className={`vp-nav-item ${!repoId && section === 'home' ? 'is-active' : ''}`}
-              onClick={() => {
-                setSection('home');
-                if (repoId) navigate('/studio');
-              }}
+              onClick={() => openSection('home')}
             >
-              <span>Home</span>
+              <StudioIcon name="home" /><span>Home</span>
             </button>
             <button
               type="button"
               className={`vp-nav-item ${inRepoView || (!repoId && section === 'repos') ? 'is-active' : ''}`}
-              onClick={() => {
-                setSection('repos');
-                if (repoId) navigate('/studio');
-              }}
+              onClick={() => openSection('repos')}
             >
-              <span>Repositories</span>
+              <StudioIcon name="repo" /><span>Repositories</span>
               {repos.length > 0 && <span className="vp-nav-count">{repos.length}</span>}
             </button>
             <button
               type="button"
               className={`vp-nav-item ${!repoId && section === 'rules' ? 'is-active' : ''}`}
-              onClick={() => {
-                setSection('rules');
-                if (repoId) navigate('/studio');
-              }}
+              onClick={() => openSection('rules')}
             >
-              <span>Rules &amp; Memory</span>
+              <StudioIcon name="book" /><span>Rules &amp; Memory</span>
             </button>
             <button
               type="button"
               className={`vp-nav-item ${!repoId && section === 'trajectory' ? 'is-active' : ''}`}
-              onClick={() => {
-                setSection('trajectory');
-                if (repoId) navigate('/studio');
-              }}
+              onClick={() => openSection('trajectory')}
             >
-              <span>Trajectory Lab</span>
+              <StudioIcon name="graph" /><span>Trajectory Lab</span>
             </button>
             {!health?.public_deploy && (
               <button
@@ -1357,7 +1419,7 @@ export default function StudioPage() {
                 className="vp-nav-item"
                 onClick={() => setSetupWizardOpen(true)}
               >
-                <span>Settings &amp; Pairing</span>
+                <StudioIcon name="settings" /><span>Settings &amp; Pairing</span>
               </button>
             )}
           </nav>
@@ -1420,25 +1482,30 @@ export default function StudioPage() {
                   style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, width: '100%' }}
                 >
                   <span style={{ color: '#fcd34d' }}>Sign in with your API token to run reviews and view history:</span>
+                  <label htmlFor="vp-auth-token" style={{ color: '#fcd34d' }}>API token</label>
                   <input
+                    id="vp-auth-token"
                     type="password"
                     className="vp-input"
                     style={{ flex: '1 1 200px', maxWidth: 280, height: 32 }}
                     value={authTokenInput}
                     onChange={(e) => setAuthTokenInput(e.target.value)}
                     placeholder="Enter API token"
+                    autoComplete="current-password"
+                    aria-invalid={Boolean(authErr)}
+                    aria-describedby={authErr ? 'vp-auth-err' : undefined}
                   />
                   <button type="submit" className="vp-btn-emerald" style={{ height: 32 }} disabled={authBusy || !authTokenInput.trim()}>
                     {authBusy ? 'Signing in…' : 'Sign in'}
                   </button>
-                  {authErr && <span style={{ color: '#fca5a5' }}>{authErr}</span>}
+                  {authErr && <span id="vp-auth-err" role="alert" style={{ color: '#fca5a5' }}>{authErr}</span>}
                 </form>
               )}
             </div>
           )}
 
-          {toastMsg && <div className="vp-alert ok">{toastMsg}</div>}
-          {errorMsg && <div className="vp-alert err">{errorMsg}</div>}
+          {toastMsg && <div className="vp-alert ok" role="status">{toastMsg}</div>}
+          {errorMsg && <div className="vp-alert err" role="alert">{errorMsg}</div>}
           {loading && <div style={{ padding: '48px 0', textAlign: 'center', color: '#8b949e' }}>Loading…</div>}
 
           {/* HOME: Quick Bar / Composer + Graphite-style PR Inbox */}
@@ -1457,6 +1524,7 @@ export default function StudioPage() {
                 </>
               ) : (
                 <div className="vp-quick-bar">
+                  <div className="studio-quick-label"><StudioIcon name="plus" /> New review</div>
                   <div className="vp-seg-tabs" style={{ padding: 2 }}>
                     <button type="button" className={`vp-seg-tab ${sourceTab === 'github' ? 'is-active' : ''}`} style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => setSourceTab('github')}>
                       GitHub
@@ -1468,6 +1536,7 @@ export default function StudioPage() {
                   <input
                     ref={composerInputRef}
                     className="vp-input"
+                    aria-label={sourceTab === 'github' ? 'GitHub PR or repository URL' : 'Local repository folder path'}
                     style={{ flex: '1 1 260px', height: 36 }}
                     value={sourceTab === 'github' ? repoInput : localRepoInput}
                     onChange={(e) => (sourceTab === 'github' ? setRepoInput(e.target.value) : setLocalRepoInput(e.target.value))}
@@ -1482,13 +1551,14 @@ export default function StudioPage() {
                   <button type="button" className="vp-preset-pill accent" disabled={quickDemoBusy} onClick={handleRunQuickDemo}>
                     {quickDemoBusy ? 'Running…' : 'Demo PR'}
                   </button>
+                  {launcherErr && <span style={{ color: '#fca5a5', flex: '1 1 100%' }} role="alert">{launcherErr}</span>}
                 </div>
               )}
 
-              <div className="vp-section-head">
+              <div className="vp-section-head vp-inbox-head">
                 <div>
                   <h1 style={{ fontSize: 19 }}>Review Inbox</h1>
-                  <p className="vp-section-sub">Triage reviews needing attention vs. clean checks.</p>
+                  <p className="vp-section-sub">Your recent reviews, organized by status.</p>
                 </div>
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                   <div className="vp-seg-tabs" style={{ padding: 2 }}>
@@ -1503,7 +1573,7 @@ export default function StudioPage() {
                     </button>
                   </div>
                   {repos.length > 0 && (
-                    <button type="button" className="ocr-btn" onClick={() => setSection('repos')}>
+                    <button type="button" className="ocr-btn" onClick={() => openSection('repos')}>
                       Repositories
                     </button>
                   )}
@@ -1559,7 +1629,7 @@ export default function StudioPage() {
                             <td data-label="When">{fmtDate(s.created_at)}</td>
                             <td>
                               <Link className="check-link" to={`/studio/r/${encodeURIComponent(s.repo_id)}/${encodeURIComponent(s.run_id)}`}>
-                                Review →
+                                Review <StudioIcon name="arrow" />
                               </Link>
                             </td>
                           </tr>
@@ -1591,7 +1661,7 @@ export default function StudioPage() {
                 </div>
               </div>
               <div className="ocr-table-scroll">
-                <table className="ocr-table">
+                <table className="ocr-table vp-repos-table">
                   <thead>
                     <tr>
                       <th>Repository</th>
@@ -1617,15 +1687,15 @@ export default function StudioPage() {
                               {r.repo_path}
                             </div>
                           </td>
-                          <td>{r.session_count}</td>
-                          <td>
+                          <td data-label="Sessions">{r.session_count}</td>
+                          <td data-label="Findings">
                             <span className="ocr-badge verified">{r.verified_total} verified</span>{' '}
                             {r.quarantined_total > 0 && <span className="ocr-badge quarantined">{r.quarantined_total} filtered</span>}
                           </td>
-                          <td>{fmtDate(r.last_modified)}</td>
+                          <td data-label="Last review">{fmtDate(r.last_modified)}</td>
                           <td>
                             <Link className="check-link" to={`/studio/r/${encodeURIComponent(r.repo_id)}/${encodeURIComponent(r.latest_run_id)}`}>
-                              Open latest →
+                              Open latest <StudioIcon name="arrow" />
                             </Link>
                           </td>
                         </tr>
@@ -2551,6 +2621,49 @@ export default function StudioPage() {
           )}
         </main>
       </div>
+
+      {promptDialog && (
+        <div className="vp-modal-backdrop" onClick={() => setPromptDialog(null)}>
+          <form
+            className="vp-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="vp-prompt-title"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const dialog = promptDialog;
+              setPromptDialog(null);
+              if (dialog.kind === 'dismiss' && dialog.findingId) {
+                void submitHitlDecision(dialog.findingId, 'rejected', dialog.value.trim() || 'Dismissed by reviewer');
+              } else if (dialog.kind === 'github') {
+                void submitGithubPost(dialog.value);
+              }
+            }}
+          >
+            <div className="vp-modal-head">
+              <div>
+                <h2 id="vp-prompt-title">{promptDialog.kind === 'dismiss' ? 'Dismiss finding' : 'Post to GitHub'}</h2>
+                <p>{promptDialog.kind === 'dismiss' ? 'Optional note saved to repo memory so future reviews learn from this.' : 'GitHub PR to post approved findings to (owner/repo#123 or URL).'}</p>
+              </div>
+            </div>
+            <label className="vp-field-label" htmlFor="vp-prompt-input">{promptDialog.kind === 'dismiss' ? 'Note' : 'Pull request'}</label>
+            <input
+              id="vp-prompt-input"
+              className="vp-input"
+              value={promptDialog.value}
+              onChange={(e) => setPromptDialog({ ...promptDialog, value: e.target.value })}
+              autoFocus
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+              <button type="button" className="ocr-btn" onClick={() => setPromptDialog(null)}>Cancel</button>
+              <button type="submit" className="vp-btn-emerald" disabled={promptDialog.kind === 'github' && !promptDialog.value.trim()}>
+                {promptDialog.kind === 'dismiss' ? 'Dismiss' : 'Post'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <SetupWizardModal
         open={setupWizardOpen}

@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useResponsive } from '../hooks/useResponsive';
 import BrandLogo from './BrandLogo';
 import socialIcon from '../assets/icons/icon-github.svg';
-import { apiFetch } from '../lib/api';
+import { apiFetch, studioHref } from '../lib/api';
 
 const navTabs = [
   { path: '/features', label: 'Features' },
@@ -139,7 +139,7 @@ const Navbar: React.FC<NavbarProps> = ({ variant = 'emerald', standaloneObservat
         {!isMobile && standaloneObservatory && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <a
-              href="http://127.0.0.1:8787/studio"
+              href={studioHref('/studio')}
               style={{
                 padding: '8px 14px',
                 borderRadius: 8,
@@ -214,7 +214,7 @@ const Navbar: React.FC<NavbarProps> = ({ variant = 'emerald', standaloneObservat
 
           {standaloneObservatory ? (
             <a
-              href="http://127.0.0.1:8787/studio"
+              href={studioHref('/studio')}
               style={{
                 height: 32,
                 display: 'flex',

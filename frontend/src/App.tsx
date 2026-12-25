@@ -4,7 +4,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import LandingPage from './components/LandingPage';
 import FeaturesPage from './pages/FeaturesPage';
 import NotFoundPage from './pages/NotFoundPage';
-import { initApiConnection, isTauriDesktop } from './lib/api';
+import { apiConnectionError, initApiConnection, isTauriDesktop } from './lib/api';
 
 const BenchmarkPage = React.lazy(() => import('./pages/BenchmarkPage'));
 const DocsPage = React.lazy(() => import('./pages/DocsPage'));
@@ -23,17 +23,38 @@ function ScrollToTop() {
 export default function App() {
   const isStandaloneObservatory = typeof window !== 'undefined' && window.location.port === '4318';
   const [apiReady, setApiReady] = useState(() => !isTauriDesktop());
+  const [apiError, setApiError] = useState('');
+  const [apiAttempt, setApiAttempt] = useState(0);
 
   useEffect(() => {
-    if (!apiReady) {
-      initApiConnection().finally(() => setApiReady(true));
-    }
-  }, [apiReady]);
+    if (apiReady) return;
+    let cancelled = false;
+    setApiError('');
+    initApiConnection()
+      .then(() => {
+        if (!cancelled) setApiReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) setApiError(apiConnectionError() || 'Local VeriPR sidecar failed to start.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiReady, apiAttempt]);
 
   if (!apiReady) {
     return (
-      <div style={{ minHeight: '100vh', background: '#000', color: '#86efac', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'sans-serif' }}>
-        Starting local VeriPR sidecar…
+      <div style={{ minHeight: '100vh', background: '#000', color: '#86efac', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 12, fontFamily: 'sans-serif', padding: 24, textAlign: 'center' }}>
+        {apiError ? (
+          <>
+            <p style={{ color: '#fca5a5', margin: 0 }}>{apiError}</p>
+            <button type="button" onClick={() => setApiAttempt((n) => n + 1)} style={{ padding: '8px 16px', background: '#2BDE5E', color: '#052e16', border: 'none', borderRadius: 6, fontWeight: 600 }}>
+              Retry
+            </button>
+          </>
+        ) : (
+          <span>Starting local VeriPR sidecar…</span>
+        )}
       </div>
     );
   }
@@ -45,7 +66,7 @@ export default function App() {
         fallback={(_err, reset) => (
           <div style={{ minHeight: '100vh', background: '#000', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 12 }}>
             <p>Something went wrong rendering this view.</p>
-            <button type="button" onClick={reset} style={{ padding: '8px 16px', background: '#2BDE5E', color: '#052e16', border: 'none', borderRadius: 6, fontWeight: 600 }}>
+            <button type="button" onClick={() => window.location.reload()} style={{ padding: '8px 16px', background: '#2BDE5E', color: '#052e16', border: 'none', borderRadius: 6, fontWeight: 600 }}>
               Reload
             </button>
           </div>

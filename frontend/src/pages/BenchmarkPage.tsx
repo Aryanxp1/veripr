@@ -7,7 +7,7 @@ import silver from '../assets/icons/trophy-silver.svg';
 import bronze from '../assets/icons/trophy-bronze.svg';
 import veriprIcon from '../assets/images/icon-veripr-source.svg';
 import Footer from '../components/Footer';
-import { apiFetch } from '../lib/api';
+import { apiFetch, apiJson } from '../lib/api';
 import {
   editions,
   latestEdition,
@@ -459,31 +459,38 @@ export default function BenchmarkPage() {
   const [e2eRunning, setE2ERunning] = useState(false);
   const [e2eErr, setE2EErr] = useState('');
   const [publicPrReport, setPublicPrReport] = useState<PublicPRReport | null>(null);
+  const [reportLoadErr, setReportLoadErr] = useState('');
 
   useEffect(() => {
-    apiFetch('/api/benchmark/e2e')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) setE2EReport(data as E2EBenchmarkReport);
-      })
-      .catch(() => {});
-    apiFetch('/api/benchmark/public-prs')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) setPublicPrReport(data as PublicPRReport);
-      })
-      .catch(() => {});
+    let cancelled = false;
+    async function loadReport(path: string, label: string): Promise<unknown> {
+      const res = await apiFetch(path);
+      if (!res.ok) throw new Error(`${label} failed (HTTP ${res.status})`);
+      return res.json();
+    }
+    Promise.allSettled([
+      loadReport('/api/benchmark/e2e', 'End-to-end benchmark report'),
+      loadReport('/api/benchmark/public-prs', 'Public PR benchmark report'),
+    ]).then(([e2e, publicPrs]) => {
+      if (cancelled) return;
+      const errors: string[] = [];
+      if (e2e.status === 'fulfilled') setE2EReport(e2e.value as E2EBenchmarkReport);
+      else errors.push(e2e.reason instanceof Error ? e2e.reason.message : 'End-to-end benchmark report failed');
+      if (publicPrs.status === 'fulfilled') setPublicPrReport(publicPrs.value as PublicPRReport);
+      else errors.push(publicPrs.reason instanceof Error ? publicPrs.reason.message : 'Public PR benchmark report failed');
+      setReportLoadErr(errors.join(' '));
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function handleRunLiveE2E() {
     setE2ERunning(true);
     setE2EErr('');
     try {
-      const res = await apiFetch('/api/benchmark/e2e/run', { method: 'POST' });
-      const text = await res.text();
-      const parsed = text ? JSON.parse(text) : {};
-      if (!res.ok) throw new Error(parsed.detail || `HTTP ${res.status}`);
-      setE2EReport(parsed as E2EBenchmarkReport);
+      const parsed = await apiJson<E2EBenchmarkReport>('/api/benchmark/e2e/run', { method: 'POST' });
+      setE2EReport(parsed);
     } catch (err) {
       setE2EErr(err instanceof Error ? err.message : 'Live E2E benchmark failed');
     } finally {
@@ -565,15 +572,11 @@ export default function BenchmarkPage() {
     setProbeBusy(true);
     setProbeErr('');
     try {
-      const res = await apiFetch('/api/gate/probe', {
+      const parsed = await apiJson<GateProbeResult>('/api/gate/probe', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(p),
       });
-      const text = await res.text();
-      const parsed = text ? JSON.parse(text) : {};
-      if (!res.ok) throw new Error(parsed.detail || `HTTP ${res.status}`);
-      setProbeRes(parsed as GateProbeResult);
+      setProbeRes(parsed);
     } catch (err) {
       setProbeRes(null);
       setProbeErr(err instanceof Error ? err.message : 'Probe failed');
@@ -605,6 +608,12 @@ export default function BenchmarkPage() {
           </div>
           <h1>Anti-Hallucination Gate &amp; Faithfulness Benchmark</h1>
           <p>{edition.subtitle}</p>
+          {!liveResult && (
+            <p style={{ color: '#9ca3af', fontSize: 13 }}>
+              Scores below are checked-in fixture results. Run live eval to replace the ablation table.
+            </p>
+          )}
+          {reportLoadErr && <p role="alert" style={{ color: '#f87171', fontSize: 13 }}>{reportLoadErr}</p>}
         </header>
 
         <div className="leaderboard-toolbar">
