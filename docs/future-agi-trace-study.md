@@ -44,14 +44,20 @@ This document records VeriPR's live **Future AGI `traceAI` + `turing` evals** ev
 | **Plain Baseline Equivalent (`e5a1f55`, `gemini-3.5-flash-lite`)** | Diff + ±60L ctx | Adjudicated (24/24) | 2 | `2.0 ± 0.0` (`8.33%`) | `2 / 24` | `2.0 ± 0.0` | 0 | n/a | 310,355 | `$0.0314` |
 | *VeriPR Equivalent (`e5a1f55`, legacy scorer)* | *Diff + ±60L ctx* | *Auto fix-diff* | *2* | *`3.0 ± 1.41` (`12.5%`)* | *`6 / 24`* | *`3.0 ± 0.0`* | *0* | *`26 local fallback`* | *817,599* | *`$0.0891`* |
 | *Plain Baseline Equivalent (`e5a1f55`, legacy scorer)* | *Diff + ±60L ctx* | *Auto fix-diff* | *2* | *`0.5 ± 0.71` (`2.08%`)* | *`1 / 24`* | *`5.0 ± 0.0`* | *0* | *n/a* | *310,355* | *`$0.0314`* |
-| **VeriPR Equivalent (latest, `gemini-3.1-flash-lite`)\*\*** | **Diff + ±60L ctx** | **Adjudicated (24/24)** | **1** | **`6 / 24` (`25.0%`)** | **`6 / 24`** | **`2.0`** | **0** | `11 local fallback` (429) | **385,405** | **`$0.0416`** |
-| **Plain Baseline Equivalent (latest, `gemini-3.1-flash-lite`)\*\*** | **Diff + ±60L ctx** | **Adjudicated (24/24)** | **1** | **`12 / 24` (`50.0%`)** | **`12 / 24`** | **`4.0`** | 0 | n/a | **156,559** | **`$0.0163`** |
-| *VeriPR Equivalent (`gemini-3.1-flash-lite`, legacy scorer)* | *Diff + ±60L ctx* | *Auto fix-diff* | *1* | *`4 / 24` (`16.67%`)* | *`4 / 24`* | *`4.0`* | *0* | *`11 local fallback`* | *385,405* | *`$0.0416`* |
-| *Plain Baseline Equivalent (`gemini-3.1-flash-lite`, legacy scorer)* | *Diff + ±60L ctx* | *Auto fix-diff* | *1* | *`6 / 24` (`25.0%`)* | *`6 / 24`* | *`10.0`* | *0* | *n/a* | *156,559* | *`$0.0163`* |
+| **VeriPR Equivalent (`0ce001f`, `gemini-3.1-flash-lite`)\*\*** | Diff + ±60L ctx | Adjudicated (24/24) | 1 | `6 / 24` (`25.0%`) | `6 / 24` | `2.0` | **0** | `11 local fallback` (429) | 385,405 | `$0.0416` |
+| **Plain Baseline Equivalent (`0ce001f`, `gemini-3.1-flash-lite`)\*\*** | Diff + ±60L ctx | Adjudicated (24/24) | 1 | `12 / 24` (`50.0%`) | `12 / 24` | `4.0` | 0 | n/a | 156,559 | `$0.0163` |
+| *VeriPR Equivalent (`0ce001f`, legacy scorer)* | *Diff + ±60L ctx* | *Auto fix-diff* | *1* | *`4 / 24` (`16.67%`)* | *`4 / 24`* | *`4.0`* | *0* | *`11 local fallback`* | *385,405* | *`$0.0416`* |
+| *Plain Baseline Equivalent (`0ce001f`, legacy scorer)* | *Diff + ±60L ctx* | *Auto fix-diff* | *1* | *`6 / 24` (`25.0%`)* | *`6 / 24`* | *`10.0`* | *0* | *n/a* | *156,559* | *`$0.0163`* |
+| **VeriPR Equivalent (`v0.2.0`, `gemini-3.5-flash-lite`)\*\*\*** | **Identical 18.7k ctx** | **Adjudicated (24/24)** | **3** | **`6.0 ± 1.73` (`25.0%`, var `3.0`)** | **`10 / 24`** | **`0.67 ± 0.58`** | `3.67` (429) | **`21 turing`, `8 fallback`, `0 unv.`** | **1,317,707** | **`$0.1520`** |
+| **Plain Baseline Equivalent (`v0.2.0`, `gemini-3.5-flash-lite`)\*\*\*** | **Identical 18.7k ctx** | **Adjudicated (24/24)** | **3** | **`4.0 ± 1.73` (`16.67%`, var `3.0`)** | **`6 / 24`** | **`3.0 ± 4.36`** | `4.33` (429) | n/a | **482,416** | **`$0.0818`** |
+| *VeriPR Equivalent (`v0.2.0`, legacy scorer)* | *Identical 18.7k ctx* | *Auto fix-diff* | *3* | *`4.67 ± 1.53` (`19.44%`)* | *`8 / 24`* | *`2.0 ± 1.0`* | *`3.67` (429)* | *`21 turing`, `8 fallback`* | *1,317,707* | *`$0.1520`* |
+| *Plain Baseline Equivalent (`v0.2.0`, legacy scorer)* | *Identical 18.7k ctx* | *Auto fix-diff* | *3* | *`1.0 ± 1.73` (`4.17%`)* | *`3 / 24`* | *`7.0 ± 3.61`* | *`4.33` (429)* | *n/a* | *482,416* | *`$0.0818`* |
 
-\* *Estimated from published per-1M rates (`$0.10` input / `$0.40` output for both `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite`). In `e5a1f55` (2×24), VeriPR consumed `793,243` prompt + `24,356` completion tokens; Baseline consumed `308,980` prompt + `1,375` completion tokens. In the latest `gemini-3.1-flash-lite` run (1×24), VeriPR consumed `375,078` prompt + `10,327` completion tokens; Baseline consumed `154,490` prompt + `2,069` completion tokens.*
+\* *Estimated from published per-1M rates (`$0.10` input / `$0.40` output for both `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite`). In `e5a1f55` (2×24), VeriPR consumed `793,243` prompt + `24,356` completion tokens; Baseline consumed `308,980` prompt + `1,375` completion tokens. In `0ce001f` (archived verbatim at [`benchmarks/public_pr_results_archive_0ce001f.json`](../benchmarks/public_pr_results_archive_0ce001f.json)), VeriPR consumed `375,078` prompt + `10,327` completion tokens; Baseline consumed `154,490` prompt + `2,069` completion tokens. In `v0.2.0` (3×24, `2026-12-25T20:16:05Z`), VeriPR consumed `1,250,118` prompt + `67,589` completion tokens; Baseline consumed `370,500` prompt + `111,916` completion tokens.*
 
-\*\* *`runs_requested = 2`, `runs_completed = 1` (Run 2 was stopped at PR 18/24 after >1h due to sequential Gemini call latency and background OTLP span export timeouts). Switched to `gemini-3.1-flash-lite` identically for both VeriPR and Baseline after `gemini-3.5-flash-lite` hit its 500 req/day free-tier cap.*
+\*\* *`0ce001f`: `runs_requested = 2`, `runs_completed = 1` (Run 2 was stopped at PR 18/24 after >1h due to sequential Gemini call latency and background OTLP span export timeouts).*
+
+\*\*\* *`v0.2.0`: `runs_requested = 3`, `runs_completed = 3` (`24/24` full-commit checkouts, identical `18,698.7`-char initial PR context bundle for both systems; VeriPR also had repo tools & up to `5` rounds). Runs 1 & 2 had **`0` errors** on both systems (Run 1: VeriPR `7/24`, `87.5%` prec, `43.75%` F1, `1` FA, `8 turing`/`4 fallback`; Baseline `6/24`, `42.86%` prec, `31.58%` F1, `8` FA. Run 2: VeriPR `7/24`, **`100.0%` prec**, **`45.16%` F1**, **`0` FA**, `8 turing`/`4 fallback`; Baseline `3/24`, `75.0%` prec, `21.43%` F1, `1` FA). Run 3 hit a Gemini free-tier `HTTP 429` burst (`11/24` VeriPR errors, `13/24` Baseline errors; VeriPR `4/24`, `80.0%` prec, `27.59%` F1, `1` FA, `5 turing`; Baseline `3/24`, `100.0%` prec, `22.22%` F1, `0` FA).*
 
 ### Dev (12) vs. Held-Out (12) Split (Adjudicated Strict Scorer)
 
@@ -59,9 +65,40 @@ This document records VeriPR's live **Future AGI `traceAI` + `turing` evals** ev
 |---|---|---:|---:|---|---:|---:|
 | **`e5a1f55` (`gemini-3.5-flash-lite`, 2×) — Dev (12)** | `3.5 ± 0.71` | `29.16%` | `1.0 ± 0.0` | `2.0 ± 0.0` | `16.67%` | `2.0 ± 0.0` |
 | **`e5a1f55` (`gemini-3.5-flash-lite`, 2×) — Held-Out (12)** | `1.0 ± 1.41` | `8.34%` | `0.5 ± 0.71` | `0.0 ± 0.0` | `0.0%` | `0.0 ± 0.0` |
-| **Latest (`gemini-3.1-flash-lite`, 1×) — Dev (12)** | **`4 / 12`** | **`33.33%`** | **`0`** | **`6 / 12`** | **`50.0%`** | **`1`** |
-| **Latest (`gemini-3.1-flash-lite`, 1×) — Held-Out (12)** | **`2 / 12`** | **`16.67%`** | **`2`** | **`6 / 12`** | **`50.0%`** | **`3`** |
-| **Latest (`gemini-3.1-flash-lite`, 1×) — Overall (24)** | **`6 / 24`** | **`25.0%`** | **`2`** | **`12 / 24`** | **`50.0%`** | **`4`** |
+| **`0ce001f` (`gemini-3.1-flash-lite`, 1×) — Dev (12)** | `4 / 12` | `33.33%` | `0` | `6 / 12` | `50.0%` | `1` |
+| **`0ce001f` (`gemini-3.1-flash-lite`, 1×) — Held-Out (12)** | `2 / 12` | `16.67%` | `2` | `6 / 12` | `50.0%` | `3` |
+| **`v0.2.0` (`gemini-3.5-flash-lite`, 3×) — Dev (12)** | **`3.67 ± 0.58`** | **`30.55%`** | **`0.33 ± 0.58`** | **`3.33 ± 0.58`** | **`27.78%`** | **`1.0 ± 1.0`** |
+| **`v0.2.0` (`gemini-3.5-flash-lite`, 3×) — Held-Out (12)** | **`2.33 ± 1.15`** | **`19.44%`** | **`0.33 ± 0.58`** | **`0.67 ± 1.15`** | **`5.56%`** | **`2.0 ± 3.46`** |
+| **`v0.2.0` (`gemini-3.5-flash-lite`, 3×) — Overall (24)** | **`6.0 ± 1.73`** | **`25.0%`** (`var 52.08`) | **`0.67 ± 0.58`** | **`4.0 ± 1.73`** | **`16.67%`** (`var 52.08`) | **`3.0 ± 4.36`** |
+
+### Per-Case Consistency Across 3 Independent Runs (`v0.2.0`, `gemini-3.5-flash-lite`)
+
+| Case ID | Split | VeriPR Hits (FA) | Baseline Hits (FA) |
+|---|---|---:|---:|
+| `pydantic__pydantic_pr2364_fix3819` | `dev` | `0/3` (`0`) | `0/3` (`0`) |
+| `DataDog__integrations-core_pr21294_fix24807` | `dev` | **`3/3`** (`0`) | **`3/3`** (`0`) |
+| `vllm-project__vllm_pr47058_fix50137` | `held_out` | `0/3` (`0`) | `0/3` (`4`) |
+| `Hardonian__Foundry_pr18_fix20` | `dev` | **`2/3`** (`0`) | `0/3` (`0`) |
+| `vllm-project__vllm_pr51695_fix54573` | `dev` | **`3/3`** (`0`) | `1/3` (`1`) |
+| `urllib3__urllib3_pr5095_fix5260` | `held_out` | **`2/3`** (`0`) | `0/3` (`0`) |
+| `pallets__flask_pr2256_fix2737` | `held_out` | `1/3` (`0`) | `0/3` (`0`) |
+| `pallets__werkzeug_pr892_fix1097` | `held_out` | `1/3` (`0`) | `0/3` (`0`) |
+| `pallets__werkzeug_pr660_fix667` | `held_out` | `1/3` (`0`) | `0/3` (`0`) |
+| `pallets__werkzeug_pr1540_fix1542` | `dev` | `0/3` (`0`) | `0/3` (`0`) |
+| `pallets__click_pr3126_fix3504` | `dev` | `0/3` (`0`) | `0/3` (`0`) |
+| `psf__black_pr5039_fix5667` | `dev` | `0/3` (`0`) | `0/3` (`2`) |
+| `psf__black_pr5237_fix5650` | `held_out` | `0/3` (`0`) | `0/3` (`0`) |
+| `psf__black_pr5627_fix5710` | `held_out` | `0/3` (`0`) | `0/3` (`0`) |
+| `scikit-learn__scikit-learn_pr31177_fix35736` | `held_out` | `0/3` (`0`) | `0/3` (`0`) |
+| `scikit-learn__scikit-learn_pr34157_fix35489` | `held_out` | `0/3` (`0`) | `0/3` (`0`) |
+| `scikit-learn__scikit-learn_pr28822_fix29330` | `dev` | `0/3` (`0`) | `0/3` (`0`) |
+| `sympy__sympy_pr30882_fix30986` | `held_out` | `0/3` (`1`) | `1/3` (`1`) |
+| `celery__celery_pr8903_fix10408` | `held_out` | **`2/3`** (`0`) | `0/3` (`0`) |
+| `celery__celery_pr7734_fix11106` | `dev` | **`2/3`** (`0`) | `0/3` (`0`) |
+| `celery__celery_pr10769_fix10818` | `held_out` | `0/3` (`0`) | `1/3` (`1`) |
+| `marshmallow-code__marshmallow_pr1309_fix2277` | `dev` | `1/3` (`1`) | **`3/3`** (`0`) |
+| `python-attrs__attrs_pr1401_fix1417` | `dev` | `0/3` (`0`) | `0/3` (`0`) |
+| `dateutil__dateutil_pr30_fix191` | `dev` | `0/3` (`0`) | **`3/3`** (`0`) |
 
 ## 4. Paired Buggy-vs-Fixed Offline Docker Audit (`benchmarks/original_tests_results.json`)
 
@@ -84,9 +121,9 @@ All 4 `fail->pass` transitions returned `returncode=1` on the buggy commit and `
 
 ## 5. Honest Limitations & Remaining Weaknesses
 
-1. **Plain Baseline out-recalled VeriPR on `gemini-3.1-flash-lite` (`50.0%` vs `25.0%`):** When both systems received equivalent `±60L` surrounding file context, Plain Baseline caught `12/24` adjudicated bugs at `156.6k` tokens (`$0.0163`) vs. VeriPR's `6/24` at `385.4k` tokens (`$0.0416`, `2.46×` cost). VeriPR traded recall for noise reduction (`2` vs `4` adjudicated FA, `4` vs `10` auto-fix-diff FA, `0` dev FA) and strict grounding (`dateutil #30` was a genuine bug quarantined by `quarantined_fact_check`; `DataDog #21294` was quarantined by `quarantined_eval`).
-2. **Run 2 stopped at PR 18/24 (`runs_completed = 1` of `2` requested):** Running `48` sequential full-repo LLM reviews plus background OTLP span export timeouts exceeded 1 hour, so Run 2 was stopped cleanly while preserving the complete `24/24` Run 1 report verbatim.
-3. **Future AGI Turing rate limit (`HTTP 429`):** All `11` evaluations in Run 1 transparently fell back to `local fallback` (Run 1 finished at `13:43:25 UTC`, 21s before Turing's `13:43:46 UTC` quota reset). Live `turing_flash` scoring remains evidenced by the saved `6/6` E2E run and `4` earlier benchmark evals.
+1. **Run 3 Gemini free-tier `HTTP 429` burst in `v0.2.0` (`runs_completed = 3/3`):** Runs 1 and 2 completed cleanly with **`0` errors** on both systems (`VeriPR 7/24` both times, `93.75%` precision, `0.5` FA/run vs `Baseline 4.5 ± 2.12/24`, `58.93%` precision, `4.5` FA/run). Run 3 hit Gemini `429` limits (`11/24` VeriPR errors, `13/24` Baseline errors); all Run 3 numbers are preserved inside the 3-run aggregate (`VeriPR 6.0 ± 1.73`, `89.17%` prec, `38.83%` F1 vs `Baseline 4.0 ± 1.73`, `72.62%` prec, `25.08%` F1).
+2. **Model-dependent recall reversal kept visible (`0ce001f`):** On `gemini-3.1-flash-lite`, Plain Baseline out-recalled VeriPR (`12/24` vs `6/24`, `$0.0163` vs `$0.0416`) while emitting `2×` more false alarms (`4` vs `2`). On `v0.2.0` (`gemini-3.5-flash-lite`), VeriPR beat Baseline on recall, precision, F1, held-out recall, and false alarms — at **`2.73×` tokens (`1.86×` cost)** because VeriPR uses multi-round repo tools (up to `5` rounds) while Plain Baseline is single-prompt.
+3. **Partial Turing rate-limit fallback remains transparent:** In `v0.2.0` (3×24), **`21` evals ran live on Future AGI `turing_flash`**, **`8` transparently fell back to `local fallback`**, and **`0` were `unverified`**. In the earlier `0ce001f` archive, all `11` evals hit Turing `HTTP 429` (`local fallback`).
 4. **Offline Docker coverage gaps:** `10` PRs remain `unsupported` (CUDA, compiled C/Cython, or multi-service environments), `4` hit `skipped_missing_deps`, `4` have `no_regression_tests`, `1` hit `fail->fail`, and `1` timed out (`skipped_timeout`).
 5. **Known lexical-matcher caveat:** Automated keyword/line scoring still produces occasional imperfect credit — e.g. in `e5a1f55` Run 2, Baseline's `DataDog #21294` finding matched adjudicated keywords despite missing the `int(v)` non-numeric suffix crash, and VeriPR's `werkzeug #1540` finding matched on target function/line context.
 6. **High variance across runs on small models:** With `runs=2` in `e5a1f55` (`gemini-3.5-flash-lite`), VeriPR's `held_out` recall varied between `0/12` (Run 1) and `2/12` (Run 2). Single-run `gemini-3.1-flash-lite` numbers should be read with that variance caveat in mind.

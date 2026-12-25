@@ -244,22 +244,27 @@ veripr trajectdb branch <run_id> --from-step 0 --rule security_api.md
 
 ---
 
-## Real 24 Public PR Benchmark (Equivalent Inputs · 24/24 Adjudicated · Independent Fresh Run)
+## Real 24 Public PR Benchmark (Equivalent Initial Inputs · 24/24 Adjudicated · 3 Independent Runs)
 
-Evaluated across **24 real merged public GitHub PRs** checked out at their **exact `bug_commit_sha`** (`24/24 full_commit`) on **`gemini-3.1-flash-lite`** — where the Plain Single-Prompt Baseline receives a capped unified diff + `±60`-line surrounding `bug_commit_sha` file context bundle (`18,699` chars avg), while VeriPR preseeds `8,000` chars of diff hunks plus on-demand repository tools ([`benchmarks/real_public_prs.json`](benchmarks/real_public_prs.json), [`benchmarks/adjudications.json`](benchmarks/adjudications.json), [`benchmarks/public_pr_results.json`](benchmarks/public_pr_results.json); prior runs archived verbatim in [`benchmarks/public_pr_results_archive_e5a1f55.json`](benchmarks/public_pr_results_archive_e5a1f55.json) and [`benchmarks/public_pr_results_archive_afb03fe.json`](benchmarks/public_pr_results_archive_afb03fe.json)):
+Evaluated across **3 independent runs of 24 real merged public GitHub PRs** checked out at their **exact `bug_commit_sha`** (`24/24 full_commit`) on **`gemini-3.5-flash-lite`**, with **identical initial `18,698.7`-char PR context bundles** (`raw_diff` capped at `16,000` chars + `±60`-line surrounding file context capped at `12,000` chars, `initial_context_identical: true`) — while disclosing compute asymmetry (Plain Baseline is single-prompt; VeriPR has on-demand repo tools `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, `inspect_python_symbols`, up to `5` rounds, and uses `2.73×` total tokens / `1.86×` estimated cost). Archives preserved verbatim: [`public_pr_results_archive_afb03fe.json`](benchmarks/public_pr_results_archive_afb03fe.json), [`public_pr_results_archive_e5a1f55.json`](benchmarks/public_pr_results_archive_e5a1f55.json), and [`public_pr_results_archive_0ce001f.json`](benchmarks/public_pr_results_archive_0ce001f.json) (`gemini-3.1-flash-lite`).
 
-| System (`gemini-3.1-flash-lite`, 1×24 run\*\*) | Adjudicated (All 24) | Dev (12) / Held-Out (12) | Precision (Adj.) | False Alarms | Auto Fix-Diff (All 24) | Auto Precision / FA | Total Tokens | Est. Cost (USD)* |
-|---|---|---|---:|---:|---|---|---:|---:|
-| **VeriPR Full Agent** | **`6 / 24` (`25.0%`)** | **`4/12` (`33.33%`, 0 FA) / `2/12` (`16.67%`, 2 FA)** | **`75.0%`** | **`2`** | `4 / 24` (`16.67%`) | **`50.0%` / `4`** | 385,405 (`375,078` in / `10,327` out) | **`$0.0416`** |
-| **Plain Baseline (Equivalent Inputs)** | **`12 / 24` (`50.0%`)** | **`6/12` (`50.0%`, 1 FA) / `6/12` (`50.0%`, 3 FA)** | **`75.0%`** | **`4`** | `6 / 24` (`25.0%`) | **`37.5%` / `10`** | 156,559 (`154,490` in / `2,069` out) | **`$0.0163`** |
+| System (`gemini-3.5-flash-lite`, **all 3×24 runs**\*\*) | Adjudicated Found (mean ± std, var) | Recall (mean ± std) | Precision (mean ± std) | F1 (mean ± std) | False Alarms / run | Dev (12) / Held-Out (12) | `pass@3` | Total Tokens (3 runs) | Est. Cost (USD)* |
+|---|---|---:|---:|---:|---:|---|---:|---:|---:|
+| **VeriPR Full Agent** | **`6.0 ± 1.73`** (`var 3.0`) | **`25.0% ± 7.22%`** | **`89.17% ± 10.10%`** | **`38.83% ± 9.76%`** | **`0.67 ± 0.58`** | `30.55%` / `19.44%` | **`10/24` (`41.67%`)** | 1,317,707 (`1,250,118` in / `67,589` out) | **`$0.1520`** |
+| **Plain Baseline (Identical Initial Input)** | **`4.0 ± 1.73`** (`var 3.0`) | **`16.67% ± 7.22%`** | **`72.62% ± 28.64%`** | **`25.08% ± 5.65%`** | **`3.0 ± 4.36`** | `27.78%` / `5.56%` | **`6/24` (`25.0%`)** | 482,416 (`370,500` in / `111,916` out) | **`$0.0818`** |
 
-\* *Published per-1M rates (`gemini-3.1-flash-lite`: `$0.10` input / `$0.40` output). Zero crash errors across all `24/24` reviews (`24/24` traces). All `11` evals in Run 1 transparently reported `check_label = "local fallback"` (finished at `13:43:25 UTC`, 21 seconds before Future AGI Turing's `13:43:46 UTC` daily quota reset); live `turing_flash` evidence (`6/6` E2E + `4` earlier benchmark evals) is documented in [`docs/future-agi-trace-study.md`](docs/future-agi-trace-study.md).*
+| Error-Free Runs 1–2 Subset (`0` errors on both systems) | Adjudicated Found | Recall | Precision | F1 | False Alarms / run | Total Tokens (2 runs) | Est. Cost (USD)* |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **VeriPR Full Agent** (Run 2: `7/24`, `100.0%` prec, `0` FA) | **`7.0 ± 0.00 / 24`** | **`29.17%`** | **`93.75%`** | **`44.45%`** | **`0.5 ± 0.71`** | 1,099,990 | **`$0.1274`** |
+| **Plain Baseline** (Run 1: `6/24`, `8` FA · Run 2: `3/24`, `1` FA) | **`4.5 ± 2.12 / 24`** | **`18.75%`** | **`58.93%`** | **`26.50%`** | **`4.5 ± 4.95`** | 417,914 | **`$0.0752`** |
 
-\*\* *`runs_requested = 2`, `runs_completed = 1`: Run 2 was stopped at PR `18/24` after >1 hour due to sequential Gemini call latency + background OTLP span export timeouts.*
+\* *Published per-1M rates (`gemini-3.5-flash-lite`: `$0.10` input / `$0.40` output). **Eval check labels across all 3 runs (`eval_labels_total`):** **`21` live Future AGI `turing`**, **`8` `local fallback`**, **`0` `unverified`** (legacy auto fix-diff mean across 3 runs: VeriPR `4.67 ± 1.53` found, `69.4%` prec, `2.0` FA vs Plain Baseline `1.0 ± 1.73` found, `7.14%` prec, `7.0` FA).*
+
+\*\* *`runs_requested = 3`, `runs_completed = 3` (`24/24` cases each): Runs 1 & 2 completed with **`0` errors**. Run 3 hit a Gemini free-tier `HTTP 429` burst mid-run (`11/24` VeriPR errors, `13/24` Baseline errors); all Run 3 failures are kept honestly inside the 3-run aggregate above rather than dropped.*
 
 **Honest takeaways ([full study & limitations](docs/future-agi-trace-study.md)):**
-- **Plain Baseline out-recalled VeriPR on `gemini-3.1-flash-lite`:** With equivalent `±60L` surrounding file context, Plain Baseline achieved **2× higher adjudicated recall (`50.0%` vs `25.0%`)** at **`2.46×` fewer tokens** (`$0.0163` vs `$0.0416`). This is an honest tradeoff of VeriPR's strict multi-gate verification (anchoring + observation ledger + symbol checks + diff-proof fact-checking) — for example, `dateutil #30` was a genuine bug quarantined by `quarantined_fact_check`.
-- **Where VeriPR improved and reduced noise:** VeriPR emitted **2× fewer false alarms** than Plain Baseline (`2` vs `4` adjudicated; `4` vs `10` auto-fix-diff), achieved **`0` false alarms on `dev`**, higher auto-fix-diff precision (`50.0%` vs `37.5%`), caught **`3` real bugs missed by Baseline** (`werkzeug #660`, `celery #8903` on held-out, `marshmallow #1309` on dev), improved recall across archived runs (`afb03fe`: `0%` auto-fix-diff → `e5a1f55`: `18.75%` adj. / `8.34%` held-out → latest: `25.0%` adj. / `16.67%` held-out), and reduced per-run tokens by **`-5.7%`** (`408.8k` → `385.4k`) after Round-2+ preseed compaction.
+- **Stronger precision, lower noise, and higher F1 on `gemini-3.5-flash-lite`:** Across all 3 runs (including Run 3's 429 burst), VeriPR beat Plain Baseline on adjudicated recall (`25.0%` vs `16.67%`), precision (`89.17%` vs `72.62%`, `4.5×` fewer false alarms: `0.67` vs `3.0`/run), F1 (`38.83%` vs `25.08%`), held-out recall (`19.44%` vs `5.56%`), and `pass@3` (`10/24` vs `6/24`) with **`21` live `turing` evals** (`0` unverified). On the 2 error-free runs, VeriPR hit **`7/24` both times** with **`93.75%` precision** (`100%` in Run 2).
+- **Real costs, variance, and prior-model reversal kept visible:** VeriPR uses **`2.73×` more tokens** (`1.86×` estimated cost) due to multi-round repo tool calls, hit a `consistent_bugs_found` of `2/24` across all 3 runs (due to Run 3's 429 errors + LLM nondeterminism), and on the earlier single-run [`gemini-3.1-flash-lite` archive](benchmarks/public_pr_results_archive_0ce001f.json), Plain Baseline **out-recalled** VeriPR (`12/24` vs `6/24`, `$0.0163` vs `$0.0416`) while emitting `2×` more false alarms (`4` vs `2`). Strict grounding also still drops valid bugs that Plain Baseline catches (`dateutil #30`: `0/3` VeriPR vs `3/3` Baseline; `marshmallow #1309`: `1/3` vs `3/3`).
 - **Paired buggy-vs-fixed offline Docker tests ([`benchmarks/original_tests_results.json`](benchmarks/original_tests_results.json), overlaid live in `BenchmarkPage`):** Executed live under `--network=none` using identical pinned images and commands (`0` unbuilt images, `0` checkout failures): **`fail->pass: 4`**, **`fail->fail: 1`** (`werkzeug #660`), **`unsupported: 10`**, **`no_regression_tests: 4`**, **`skipped_missing_deps: 4`**, **`skipped_timeout: 1`**:
   1. `pallets/werkzeug #1540` — `veripr-bench-werkzeug:py312` (`-k test_non_hashable_exception tests/test_debug.py`, `rc 1 -> 0`)
   2. `pallets/click #3126` — `veripr-bench-click:py312` (`tests/test_shell_completion.py`, `rc 1 -> 0`)
@@ -282,8 +287,8 @@ VERIPR_REQUIRE_LIVE_TRAJECTDB=1 pytest tests -v -rs
 python scripts/build_bench_docker_images.py
 python scripts/run_original_tests_audit.py
 
-# Reproduce equivalent-input 24-PR full-checkout benchmark
-veripr eval --public-prs --checkout-repos --runs 2 --save-report
+# Reproduce equivalent-input 24-PR full-checkout benchmark (3 independent runs)
+veripr eval --public-prs --checkout-repos --runs 3 --workers 4 --save-report
 ```
 
 ## Desktop & Mobile Companion

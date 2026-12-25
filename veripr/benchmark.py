@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -1102,10 +1103,12 @@ def _run_plain_baseline_single_prompt(
 
 def _mean_std(vals: list[float]) -> dict[str, float]:
     if not vals:
-        return {"mean": 0.0, "std": 0.0}
+        return {"mean": 0.0, "std": 0.0, "variance": 0.0}
+    var = statistics.variance(vals) if len(vals) >= 2 else 0.0
     return {
         "mean": round(statistics.fmean(vals), 2),
-        "std": round(statistics.stdev(vals), 2) if len(vals) >= 2 else 0.0,
+        "std": round(math.sqrt(var), 2) if len(vals) >= 2 else 0.0,
+        "variance": round(var, 4),
     }
 
 
@@ -1120,12 +1123,14 @@ def run_public_pr_benchmark(
     runs: int = 1,
     checkout_repos: bool = False,
     run_original_tests: bool = False,
+    workers: int = 1,
     progress: bool = False,
 ) -> dict[str, object]:
     """
     Run full VeriPRAgent end-to-end AND a plain single-prompt baseline on the exact same model
     across 20+ real public GitHub PRs with validated fix-PR diff ground truth, optional full-commit
-    checkouts, optional Docker original-test checks, repeated-run mean/std/pass@k, and token/cost accounting.
+    checkouts, optional Docker original-test checks, repeated-run mean/std/variance/F1/pass@k,
+    and token/cost accounting.
     """
     from .agent import OpenAIChatBackend, VeriPRAgent, estimate_llm_cost_usd
     from .trajectory import VeriPRTrajectLayer
@@ -1140,6 +1145,7 @@ def run_public_pr_benchmark(
 
     eff_model = model or os.getenv("VERIPR_MODEL") or "gpt-4o-mini"
     eff_runs = max(1, int(runs or 1))
+    eff_workers = max(1, min(8, int(workers or 1)))
     shared_backend = backend or OpenAIChatBackend()
     adjudications = _load_adjudications()
 
@@ -1147,7 +1153,7 @@ def run_public_pr_benchmark(
     tmp_root = Path(tempfile.mkdtemp(prefix="veripr-pub-pr-bench-"))
     cache_dir = Path.home() / ".veripr" / "bench_repos"
     mem_store = VeriPRMemoryStore(tmp_root / "pub_pr.db")
-    tdb_layer = VeriPRTrajectLayer(timeout=1.0)
+    tdb_layer = VeriPRTrajectLayer(timeout=0.1)
 
     # Prepare repository workspaces once (shared cleanly across repeated runs)
     prepared_cases: list[dict[str, Any]] = []
@@ -1248,6 +1254,8 @@ def run_public_pr_benchmark(
         b_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
         v_adj_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
         b_adj_hits_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
+        v_adj_fp_by_case: dict[str, list[int]] = {p["case"]["id"]: [] for p in prepared_cases}
+        b_adj_fp_by_case: dict[str, list[int]] = {p["case"]["id"]: [] for p in prepared_cases}
         last_case_results: list[dict[str, object]] = []
 
         def _score_subset(results_list: list[dict[str, object]], sys_key: str, hit_field: str, fp_field: str) -> dict[str, Any]:
@@ -1286,12 +1294,32 @@ def run_public_pr_benchmark(
 
             v_adj_recall_list = [r["adjudicated"]["veripr"]["recall_pct"] for r in per_run_summaries]
             v_adj_prec_list = [r["adjudicated"]["veripr"]["precision_pct"] for r in per_run_summaries]
+            v_adj_f1_list = [r["adjudicated"]["veripr"]["f1_pct"] for r in per_run_summaries]
             v_adj_found_list = [r["adjudicated"]["veripr"]["bugs_found"] for r in per_run_summaries]
             v_adj_fp_list = [r["adjudicated"]["veripr"]["false_alarms"] for r in per_run_summaries]
             b_adj_recall_list = [r["adjudicated"]["plain_baseline"]["recall_pct"] for r in per_run_summaries]
             b_adj_prec_list = [r["adjudicated"]["plain_baseline"]["precision_pct"] for r in per_run_summaries]
+            b_adj_f1_list = [r["adjudicated"]["plain_baseline"]["f1_pct"] for r in per_run_summaries]
             b_adj_found_list = [r["adjudicated"]["plain_baseline"]["bugs_found"] for r in per_run_summaries]
             b_adj_fp_list = [r["adjudicated"]["plain_baseline"]["false_alarms"] for r in per_run_summaries]
+
+            v_turing_total = sum(int(r["veripr"]["turing_eval_count"]) for r in per_run_summaries)
+            v_local_fb_total = sum(int(r["veripr"]["local_fallback_eval_count"]) for r in per_run_summaries)
+            v_unver_total = sum(int(r["veripr"]["unverified_eval_count"]) for r in per_run_summaries)
+
+            per_case_summary = [
+                {
+                    "id": p["case"]["id"],
+                    "repo": p["case"]["repo"],
+                    "split": p["split"],
+                    "runs": len(v_adj_hits_by_case[p["case"]["id"]]),
+                    "veripr_adj_hits": sum(1 for h in v_adj_hits_by_case[p["case"]["id"]] if h),
+                    "veripr_adj_false_alarms_total": sum(v_adj_fp_by_case[p["case"]["id"]]),
+                    "baseline_adj_hits": sum(1 for h in b_adj_hits_by_case[p["case"]["id"]] if h),
+                    "baseline_adj_false_alarms_total": sum(b_adj_fp_by_case[p["case"]["id"]]),
+                }
+                for p in prepared_cases
+            ]
 
             v_pass_at_k = sum(1 for hits in v_hits_by_case.values() if any(hits))
             v_consistent = sum(1 for hits in v_hits_by_case.values() if hits and all(hits))
@@ -1341,16 +1369,25 @@ def run_public_pr_benchmark(
                 "checkout_stub_count": checkout_stub_count,
                 "ground_truth_validated_count": sum(1 for p in prepared_cases if p["case"].get("ground_truth_validated")),
                 "input_equivalence": {
-                    "mode": "equivalent_diff_plus_changed_file_context",
+                    "mode": "identical_initial_pr_context_bundle",
+                    "initial_context_identical": True,
                     "diff_char_cap": 16000,
                     "file_context_window_lines": 60,
                     "file_context_char_cap": 12000,
                     "baseline_receives_changed_file_context": True,
-                    "veripr_preseeds_diff_hunks": True,
+                    "baseline_single_prompt": True,
+                    "veripr_preseeds_identical_bundle": True,
                     "veripr_receives_repo_tools": True,
                     "veripr_max_rounds": 5,
+                    "avg_initial_input_chars": avg_in_chars,
                     "avg_baseline_input_chars": avg_in_chars,
                 },
+                "eval_labels_total": {
+                    "turing": v_turing_total,
+                    "local_fallback": v_local_fb_total,
+                    "unverified": v_unver_total,
+                },
+                "per_case_summary": per_case_summary,
                 "original_tests_summary": orig_summary,
                 "original_tests_source": "benchmarks/original_tests_results.json" if orig_audit_payload else "inline_run",
                 "cost_basis": "estimated_published_rates",
@@ -1378,6 +1415,7 @@ def run_public_pr_benchmark(
                         "false_alarms": _mean_std(v_adj_fp_list),
                         "recall_pct": _mean_std(v_adj_recall_list),
                         "precision_pct": _mean_std(v_adj_prec_list),
+                        "f1_pct": _mean_std(v_adj_f1_list),
                         "pass_at_k": v_adj_pass_at_k,
                         "pass_at_k_pct": round((v_adj_pass_at_k / max(1, total_cases)) * 100.0, 2),
                         "consistent_bugs_found": v_adj_consistent,
@@ -1393,6 +1431,7 @@ def run_public_pr_benchmark(
                         "false_alarms": _mean_std(b_adj_fp_list),
                         "recall_pct": _mean_std(b_adj_recall_list),
                         "precision_pct": _mean_std(b_adj_prec_list),
+                        "f1_pct": _mean_std(b_adj_f1_list),
                         "pass_at_k": b_adj_pass_at_k,
                         "pass_at_k_pct": round((b_adj_pass_at_k / max(1, total_cases)) * 100.0, 2),
                         "consistent_bugs_found": b_adj_consistent,
@@ -1450,7 +1489,7 @@ def run_public_pr_benchmark(
             run_case_results: list[dict[str, object]] = []
             run_traces: list[str] = []
 
-            for idx, prep in enumerate(prepared_cases, start=1):
+            def _eval_case(idx: int, prep: dict[str, Any]) -> dict[str, Any]:
                 case = prep["case"]
                 adj = prep["adj"]
                 split_name = prep["split"]
@@ -1474,6 +1513,7 @@ def run_public_pr_benchmark(
                 v_run_id = ""
                 v_p = v_c = v_tok = 0
                 v_dur = 0.0
+                v_t_c = v_lf_c = v_uv_c = 0
                 v_emitted: list[dict[str, object]] = []
                 v_quar: list[dict[str, object]] = []
                 try:
@@ -1489,26 +1529,20 @@ def run_public_pr_benchmark(
                         repo_dir,
                         diff_files,
                         target_label=f"PR {case['repo']}#{case['bug_pr_number']} [r{run_num}]",
+                        initial_context_bundle=equiv_bundle,
                     )
                     v_trace = run.trace_id
                     v_run_id = run.run_id
-                    if v_trace:
-                        all_trace_ids.append(v_trace)
-                        run_traces.append(v_trace)
                     v_p = run.metrics.prompt_tokens
                     v_c = run.metrics.completion_tokens
                     v_tok = run.metrics.total_tokens
                     v_dur = run.metrics.duration_ms
-                    v_p_tok += v_p
-                    v_c_tok += v_c
-                    v_tok_total += v_tok
+                    v_t_c = run.metrics.turing_eval_count
+                    v_lf_c = run.metrics.local_fallback_eval_count
+                    v_uv_c = run.metrics.unavailable_eval_count
 
                     verified_f = [f for f in run.findings if f.status == "verified"]
                     quar_f = [f for f in run.findings if f.status != "verified"]
-                    v_quarantined += len(quar_f)
-                    v_turing += run.metrics.turing_eval_count
-                    v_local_fb += run.metrics.local_fallback_eval_count
-                    v_unverified += run.metrics.unavailable_eval_count
 
                     for f in verified_f:
                         matched_auto = _finding_matches_public_pr(
@@ -1539,6 +1573,8 @@ def run_public_pr_benchmark(
                                 "path": f.anchor.resolved_path or f.path,
                                 "line": f.anchor.start_line,
                                 "title": f.title,
+                                "content": (f.content or "")[:600],
+                                "existing_code": (f.existing_code or "")[:600],
                                 "check_label": f.eval_verdict.check_label,
                                 "fallback_reason": f.eval_verdict.fallback_reason,
                                 "faithfulness": f.eval_verdict.faithfulness_score,
@@ -1558,29 +1594,10 @@ def run_public_pr_benchmark(
                         )
                 except Exception as exc:
                     v_err = f"{type(exc).__name__}: {exc}"
-                    v_errors += 1
-
-                v_hits_by_case[case["id"]].append(v_hit)
-                v_adj_hits_by_case[case["id"]].append(v_adj_hit)
-                if v_hit:
-                    v_found += 1
-                else:
-                    v_missed += 1
-                v_false_alarms += v_fp
-                if v_adj_hit:
-                    v_adj_found += 1
-                else:
-                    v_adj_missed += 1
-                v_adj_false_alarms += v_adj_fp
 
                 b_findings, b_p, b_c, b_tok, b_dur, b_err = _run_plain_baseline_single_prompt(
                     shared_backend, eff_model, equiv_bundle
                 )
-                if b_err:
-                    b_errors += 1
-                b_p_tok += b_p
-                b_c_tok += b_c
-                b_tok_total += b_tok
                 b_hit = False
                 b_fp = 0
                 b_adj_hit = False
@@ -1605,25 +1622,20 @@ def run_public_pr_benchmark(
                         "path": bp,
                         "line": bl,
                         "title": bt,
+                        "explanation": be[:600],
                         "matched_known_bug": matched_auto,
                         "matched_adjudicated_bug": matched_adj,
                     })
 
-                b_hits_by_case[case["id"]].append(b_hit)
-                b_adj_hits_by_case[case["id"]].append(b_adj_hit)
-                if b_hit:
-                    b_found += 1
-                else:
-                    b_missed += 1
-                b_false_alarms += b_fp
-                if b_adj_hit:
-                    b_adj_found += 1
-                else:
-                    b_adj_missed += 1
-                b_adj_false_alarms += b_adj_fp
-
-                run_case_results.append(
-                    {
+                return {
+                    "cid": case["id"],
+                    "v_trace": v_trace,
+                    "v_hit": v_hit, "v_fp": v_fp, "v_adj_hit": v_adj_hit, "v_adj_fp": v_adj_fp,
+                    "v_quar_n": len(v_quar), "v_t": v_t_c, "v_lf": v_lf_c, "v_uv": v_uv_c,
+                    "v_p": v_p, "v_c": v_c, "v_tok": v_tok, "v_err": v_err,
+                    "b_hit": b_hit, "b_fp": b_fp, "b_adj_hit": b_adj_hit, "b_adj_fp": b_adj_fp,
+                    "b_p": b_p, "b_c": b_c, "b_tok": b_tok, "b_err": b_err,
+                    "row": {
                         "id": case["id"],
                         "repo": case["repo"],
                         "split": split_name,
@@ -1668,8 +1680,62 @@ def run_public_pr_benchmark(
                             "error": b_err,
                             "emitted": b_emitted,
                         },
-                    }
-                )
+                    },
+                }
+
+            if eff_workers > 1 and len(prepared_cases) > 1:
+                with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+                    outcomes = list(pool.map(lambda pair: _eval_case(pair[0], pair[1]), enumerate(prepared_cases, start=1)))
+            else:
+                outcomes = [_eval_case(idx, prep) for idx, prep in enumerate(prepared_cases, start=1)]
+
+            for out in outcomes:
+                cid = out["cid"]
+                if out["v_trace"]:
+                    all_trace_ids.append(out["v_trace"])
+                    run_traces.append(out["v_trace"])
+                v_p_tok += out["v_p"]
+                v_c_tok += out["v_c"]
+                v_tok_total += out["v_tok"]
+                v_quarantined += out["v_quar_n"]
+                v_turing += out["v_t"]
+                v_local_fb += out["v_lf"]
+                v_unverified += out["v_uv"]
+                if out["v_err"]:
+                    v_errors += 1
+                v_hits_by_case[cid].append(out["v_hit"])
+                v_adj_hits_by_case[cid].append(out["v_adj_hit"])
+                v_adj_fp_by_case[cid].append(out["v_adj_fp"])
+                if out["v_hit"]:
+                    v_found += 1
+                else:
+                    v_missed += 1
+                v_false_alarms += out["v_fp"]
+                if out["v_adj_hit"]:
+                    v_adj_found += 1
+                else:
+                    v_adj_missed += 1
+                v_adj_false_alarms += out["v_adj_fp"]
+
+                b_p_tok += out["b_p"]
+                b_c_tok += out["b_c"]
+                b_tok_total += out["b_tok"]
+                if out["b_err"]:
+                    b_errors += 1
+                b_hits_by_case[cid].append(out["b_hit"])
+                b_adj_hits_by_case[cid].append(out["b_adj_hit"])
+                b_adj_fp_by_case[cid].append(out["b_adj_fp"])
+                if out["b_hit"]:
+                    b_found += 1
+                else:
+                    b_missed += 1
+                b_false_alarms += out["b_fp"]
+                if out["b_adj_hit"]:
+                    b_adj_found += 1
+                else:
+                    b_adj_missed += 1
+                b_adj_false_alarms += out["b_adj_fp"]
+                run_case_results.append(out["row"])
 
             total_cases = len(prepared_cases)
             last_case_results = run_case_results

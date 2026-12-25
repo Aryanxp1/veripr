@@ -1,0 +1,1897 @@
+{
+  "benchmark_type": "real_public_prs_head_to_head",
+  "executed_at": "2026-12-23T13:43:25.158891+00:00",
+  "model": "gemini-3.1-flash-lite",
+  "dataset_path": "C:\\Users\\Aryan\\Development\\veripr\\benchmarks\\real_public_prs.json",
+  "adjudications_path": "C:\\Users\\Aryan\\Development\\veripr\\benchmarks\\adjudications.json",
+  "cases_evaluated": 24,
+  "adjudicated_count": 24,
+  "dev_cases": 12,
+  "held_out_cases": 12,
+  "runs_completed": 1,
+  "runs_requested": 2,
+  "checkout_full_count": 24,
+  "checkout_stub_count": 0,
+  "ground_truth_validated_count": 24,
+  "input_equivalence": {
+    "mode": "equivalent_diff_plus_changed_file_context",
+    "diff_char_cap": 16000,
+    "file_context_window_lines": 60,
+    "file_context_char_cap": 12000,
+    "baseline_receives_changed_file_context": true,
+    "veripr_preseeds_diff_hunks": true,
+    "veripr_receives_repo_tools": true,
+    "veripr_max_rounds": 5,
+    "avg_baseline_input_chars": 18698.7
+  },
+  "original_tests_summary": {
+    "skipped_missing_deps": 4,
+    "unsupported": 10,
+    "no_regression_tests": 4,
+    "fail->fail": 1,
+    "fail->pass": 4,
+    "skipped_timeout": 1
+  },
+  "original_tests_source": "benchmarks/original_tests_results.json",
+  "cost_basis": "estimated_published_rates",
+  "caveat": "Both VeriPR and the plain single-prompt baseline receive equivalent PR context (unified diff + surrounding bug_commit_sha file context) and are scored identically under BOTH manually adjudicated bug-commit ground truth (benchmarks/adjudications.json, locked 12 dev / 12 held_out split) and legacy auto-extracted fix-PR diff metadata (benchmarks/real_public_prs.json). Extra findings not matching the labelled bug count as false_alarms.",
+  "veripr": {
+    "bugs_found": 4,
+    "bugs_missed": 20,
+    "false_alarms": 4,
+    "recall_pct": 16.67,
+    "precision_pct": 50.0,
+    "hallucinations_quarantined": 3,
+    "turing_eval_count": 0,
+    "local_fallback_eval_count": 11,
+    "unverified_eval_count": 0,
+    "errors": 0,
+    "prompt_tokens": 375078,
+    "completion_tokens": 10327,
+    "total_tokens": 385405,
+    "estimated_cost_usd": 0.041639
+  },
+  "plain_baseline": {
+    "bugs_found": 6,
+    "bugs_missed": 18,
+    "false_alarms": 10,
+    "recall_pct": 25.0,
+    "precision_pct": 37.5,
+    "errors": 0,
+    "prompt_tokens": 154490,
+    "completion_tokens": 2069,
+    "total_tokens": 156559,
+    "estimated_cost_usd": 0.016277
+  },
+  "adjudicated_aggregate": {
+    "veripr": {
+      "bugs_found": {
+        "mean": 6.0,
+        "std": 0.0
+      },
+      "false_alarms": {
+        "mean": 2.0,
+        "std": 0.0
+      },
+      "recall_pct": {
+        "mean": 25.0,
+        "std": 0.0
+      },
+      "precision_pct": {
+        "mean": 75.0,
+        "std": 0.0
+      },
+      "pass_at_k": 6,
+      "pass_at_k_pct": 25.0,
+      "consistent_bugs_found": 6,
+      "dev_mean_recall_pct": {
+        "mean": 33.33,
+        "std": 0.0
+      },
+      "held_out_mean_recall_pct": {
+        "mean": 16.67,
+        "std": 0.0
+      },
+      "dev_mean_found": {
+        "mean": 4.0,
+        "std": 0.0
+      },
+      "held_out_mean_found": {
+        "mean": 2.0,
+        "std": 0.0
+      },
+      "dev_mean_false_alarms": {
+        "mean": 0.0,
+        "std": 0.0
+      },
+      "held_out_mean_false_alarms": {
+        "mean": 2.0,
+        "std": 0.0
+      }
+    },
+    "plain_baseline": {
+      "bugs_found": {
+        "mean": 12.0,
+        "std": 0.0
+      },
+      "false_alarms": {
+        "mean": 4.0,
+        "std": 0.0
+      },
+      "recall_pct": {
+        "mean": 50.0,
+        "std": 0.0
+      },
+      "precision_pct": {
+        "mean": 75.0,
+        "std": 0.0
+      },
+      "pass_at_k": 12,
+      "pass_at_k_pct": 50.0,
+      "consistent_bugs_found": 12,
+      "dev_mean_recall_pct": {
+        "mean": 50.0,
+        "std": 0.0
+      },
+      "held_out_mean_recall_pct": {
+        "mean": 50.0,
+        "std": 0.0
+      },
+      "dev_mean_found": {
+        "mean": 6.0,
+        "std": 0.0
+      },
+      "held_out_mean_found": {
+        "mean": 6.0,
+        "std": 0.0
+      },
+      "dev_mean_false_alarms": {
+        "mean": 1.0,
+        "std": 0.0
+      },
+      "held_out_mean_false_alarms": {
+        "mean": 3.0,
+        "std": 0.0
+      }
+    }
+  },
+  "aggregate": {
+    "veripr": {
+      "bugs_found": {
+        "mean": 4.0,
+        "std": 0.0
+      },
+      "false_alarms": {
+        "mean": 4.0,
+        "std": 0.0
+      },
+      "recall_pct": {
+        "mean": 16.67,
+        "std": 0.0
+      },
+      "precision_pct": {
+        "mean": 50.0,
+        "std": 0.0
+      },
+      "errors": {
+        "mean": 0.0,
+        "std": 0.0
+      },
+      "pass_at_k": 4,
+      "pass_at_k_pct": 16.67,
+      "consistent_bugs_found": 4,
+      "total_prompt_tokens": 375078,
+      "total_completion_tokens": 10327,
+      "total_tokens": 385405,
+      "total_estimated_cost_usd": 0.041639
+    },
+    "plain_baseline": {
+      "bugs_found": {
+        "mean": 6.0,
+        "std": 0.0
+      },
+      "false_alarms": {
+        "mean": 10.0,
+        "std": 0.0
+      },
+      "recall_pct": {
+        "mean": 25.0,
+        "std": 0.0
+      },
+      "precision_pct": {
+        "mean": 37.5,
+        "std": 0.0
+      },
+      "pass_at_k": 6,
+      "pass_at_k_pct": 25.0,
+      "consistent_bugs_found": 6,
+      "total_prompt_tokens": 154490,
+      "total_completion_tokens": 2069,
+      "total_tokens": 156559,
+      "total_estimated_cost_usd": 0.016277
+    }
+  },
+  "per_run_summaries": [
+    {
+      "run_index": 1,
+      "trace_ids": [
+        "25c22f369b1c47eaa6f31644d37c53fc",
+        "f3b1631d708a421d986fd01a45d37350",
+        "1eec9ef7d40e43ff8d216d5675d93098",
+        "ee9df36cdac6446e89fc019b0e4b7696",
+        "3f3463997e4a4c6294c2dcedd0ea7b2a",
+        "056530a881a0421aa02a0fad3813b3d8",
+        "cf44d2103bf84f378219a6a6836eefc1",
+        "3edb77aa82224d6ba5b87166d3ffb08f",
+        "9cbba750160744e6b7e64cf3afe8edd1",
+        "7b7eef90833741cea7cc9f89833f0c8c",
+        "867c3c5077aa4a9bbf9d8d76801603b5",
+        "f898460e820941aa8347c592f6987c01",
+        "a54140224c5a44bcb7dd6950d5fd9755",
+        "f1d74f7cf2e0442db05f0c2a2c8d5501",
+        "c9bbc23888b64a82837af891324aac49",
+        "36916158802043f1a1fefab788b510fe",
+        "a941b3009f854a6495ecb59724226097",
+        "57a657805f434b3e8a7353a8f03f3246",
+        "1bc198bcba654a78bf9c94e557780762",
+        "5f9905389e2c42329e52aced59b824fb",
+        "4e17cfaa165b4d47ab8de8915dc47e21",
+        "e7aa3204407a45c682f95f5c6c39b85d",
+        "be1a4ca507d84716aa481afd622f512a",
+        "b8d0b362f6cd42379780c77d84f53dfe"
+      ],
+      "veripr": {
+        "bugs_found": 4,
+        "bugs_missed": 20,
+        "false_alarms": 4,
+        "recall_pct": 16.67,
+        "precision_pct": 50.0,
+        "hallucinations_quarantined": 3,
+        "turing_eval_count": 0,
+        "local_fallback_eval_count": 11,
+        "unverified_eval_count": 0,
+        "errors": 0,
+        "prompt_tokens": 375078,
+        "completion_tokens": 10327,
+        "total_tokens": 385405,
+        "estimated_cost_usd": 0.041639
+      },
+      "plain_baseline": {
+        "bugs_found": 6,
+        "bugs_missed": 18,
+        "false_alarms": 10,
+        "recall_pct": 25.0,
+        "precision_pct": 37.5,
+        "errors": 0,
+        "prompt_tokens": 154490,
+        "completion_tokens": 2069,
+        "total_tokens": 156559,
+        "estimated_cost_usd": 0.016277
+      },
+      "adjudicated": {
+        "veripr": {
+          "bugs_found": 6,
+          "bugs_missed": 18,
+          "false_alarms": 2,
+          "recall_pct": 25.0,
+          "precision_pct": 75.0,
+          "f1_pct": 37.5
+        },
+        "plain_baseline": {
+          "bugs_found": 12,
+          "bugs_missed": 12,
+          "false_alarms": 4,
+          "recall_pct": 50.0,
+          "precision_pct": 75.0,
+          "f1_pct": 60.0
+        }
+      },
+      "adjudicated_splits": {
+        "dev": {
+          "veripr": {
+            "cases": 12,
+            "bugs_found": 4,
+            "bugs_missed": 8,
+            "false_alarms": 0,
+            "recall_pct": 33.33,
+            "precision_pct": 100.0,
+            "f1_pct": 50.0,
+            "prompt_tokens": 181890,
+            "completion_tokens": 5563,
+            "total_tokens": 187453,
+            "estimated_cost_usd": 0.020414
+          },
+          "plain_baseline": {
+            "cases": 12,
+            "bugs_found": 6,
+            "bugs_missed": 6,
+            "false_alarms": 1,
+            "recall_pct": 50.0,
+            "precision_pct": 85.71,
+            "f1_pct": 63.16,
+            "prompt_tokens": 70642,
+            "completion_tokens": 814,
+            "total_tokens": 71456,
+            "estimated_cost_usd": 0.00739
+          }
+        },
+        "held_out": {
+          "veripr": {
+            "cases": 12,
+            "bugs_found": 2,
+            "bugs_missed": 10,
+            "false_alarms": 2,
+            "recall_pct": 16.67,
+            "precision_pct": 50.0,
+            "f1_pct": 25.0,
+            "prompt_tokens": 193188,
+            "completion_tokens": 4764,
+            "total_tokens": 197952,
+            "estimated_cost_usd": 0.021224
+          },
+          "plain_baseline": {
+            "cases": 12,
+            "bugs_found": 6,
+            "bugs_missed": 6,
+            "false_alarms": 3,
+            "recall_pct": 50.0,
+            "precision_pct": 66.67,
+            "f1_pct": 57.14,
+            "prompt_tokens": 83848,
+            "completion_tokens": 1255,
+            "total_tokens": 85103,
+            "estimated_cost_usd": 0.008887
+          }
+        }
+      }
+    }
+  ],
+  "duration_ms": 2052629.12,
+  "trace_ids": [
+    "25c22f369b1c47eaa6f31644d37c53fc",
+    "f3b1631d708a421d986fd01a45d37350",
+    "1eec9ef7d40e43ff8d216d5675d93098",
+    "ee9df36cdac6446e89fc019b0e4b7696",
+    "3f3463997e4a4c6294c2dcedd0ea7b2a",
+    "056530a881a0421aa02a0fad3813b3d8",
+    "cf44d2103bf84f378219a6a6836eefc1",
+    "3edb77aa82224d6ba5b87166d3ffb08f",
+    "9cbba750160744e6b7e64cf3afe8edd1",
+    "7b7eef90833741cea7cc9f89833f0c8c",
+    "867c3c5077aa4a9bbf9d8d76801603b5",
+    "f898460e820941aa8347c592f6987c01",
+    "a54140224c5a44bcb7dd6950d5fd9755",
+    "f1d74f7cf2e0442db05f0c2a2c8d5501",
+    "c9bbc23888b64a82837af891324aac49",
+    "36916158802043f1a1fefab788b510fe",
+    "a941b3009f854a6495ecb59724226097",
+    "57a657805f434b3e8a7353a8f03f3246",
+    "1bc198bcba654a78bf9c94e557780762",
+    "5f9905389e2c42329e52aced59b824fb",
+    "4e17cfaa165b4d47ab8de8915dc47e21",
+    "e7aa3204407a45c682f95f5c6c39b85d",
+    "be1a4ca507d84716aa481afd622f512a",
+    "b8d0b362f6cd42379780c77d84f53dfe"
+  ],
+  "case_results": [
+    {
+      "id": "pydantic__pydantic_pr2364_fix3819",
+      "repo": "pydantic/pydantic",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/pydantic/pydantic/pull/2364",
+      "fix_pr_url": "https://github.com/pydantic/pydantic/pull/3819",
+      "bug_summary": "Fix regression in handling of nested dataclasses in `get_flat_models_from_field`",
+      "primary_target_path": "pydantic/schema.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "82fb6ebfc9be",
+      "input_sizes": {
+        "diff_chars": 6398,
+        "file_context_chars": 12030,
+        "total_chars": 18492
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "25c22f369b1c47eaa6f31644d37c53fc",
+        "run_id": "run_d9d18f45c254",
+        "prompt_tokens": 21723,
+        "completion_tokens": 329,
+        "tokens": 22052,
+        "estimated_cost_usd": 0.002304,
+        "duration_ms": 27766.03,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 6494,
+        "completion_tokens": 5,
+        "tokens": 6499,
+        "estimated_cost_usd": 0.000651,
+        "duration_ms": 2374.96,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "DataDog__integrations-core_pr21294_fix24807",
+      "repo": "DataDog/integrations-core",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/DataDog/integrations-core/pull/21294",
+      "fix_pr_url": "https://github.com/DataDog/integrations-core/pull/24807",
+      "bug_summary": "Handle non-numeric version suffixes in ClickHouse version parsing",
+      "primary_target_path": "clickhouse/datadog_checks/clickhouse/utils.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "ea18f7f54e10",
+      "input_sizes": {
+        "diff_chars": 472,
+        "file_context_chars": 1082,
+        "total_chars": 1618
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 1,
+        "trace_id": "f3b1631d708a421d986fd01a45d37350",
+        "run_id": "run_c5d2d3977704",
+        "prompt_tokens": 10776,
+        "completion_tokens": 462,
+        "tokens": 11238,
+        "estimated_cost_usd": 0.001262,
+        "duration_ms": 25538.52,
+        "error": "",
+        "emitted": [],
+        "quarantined": [
+          {
+            "id": "f-001",
+            "title": "Duplicate version parsing logic",
+            "status": "quarantined_eval",
+            "check_label": "local fallback",
+            "filter_reason": "backticked symbol(s) absent from observed context: ibm_db2; faithfulness 0.35 < threshold 0.45"
+          }
+        ]
+      },
+      "plain_baseline": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 707,
+        "completion_tokens": 103,
+        "tokens": 810,
+        "estimated_cost_usd": 0.000112,
+        "duration_ms": 771.05,
+        "error": "",
+        "emitted": [
+          {
+            "path": "clickhouse/datadog_checks/clickhouse/utils.py",
+            "line": 31,
+            "title": "Unsafe version parsing",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "vllm-project__vllm_pr47058_fix50137",
+      "repo": "vllm-project/vllm",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/vllm-project/vllm/pull/47058",
+      "fix_pr_url": "https://github.com/vllm-project/vllm/pull/50137",
+      "bug_summary": "[Bugfix] Don't transpose fused MoE quantization scales in `RoutedExperts.load_weights`",
+      "primary_target_path": "vllm/model_executor/layers/fused_moe/routed_experts.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "1ab952293587",
+      "input_sizes": {
+        "diff_chars": 10169,
+        "file_context_chars": 12030,
+        "total_chars": 22263
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 1,
+        "quarantined_count": 0,
+        "trace_id": "1eec9ef7d40e43ff8d216d5675d93098",
+        "run_id": "run_1d759ae9a797",
+        "prompt_tokens": 21036,
+        "completion_tokens": 497,
+        "tokens": 21533,
+        "estimated_cost_usd": 0.002302,
+        "duration_ms": 26302.85,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "vllm/model_executor/layers/fused_moe/routed_experts.py",
+            "line": 1037,
+            "title": "Undefined logger in build_expert_params_mapping",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/3 claims supported. 3 neutral",
+            "faithfulness": 0.73,
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": false
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 1,
+        "prompt_tokens": 7375,
+        "completion_tokens": 166,
+        "tokens": 7541,
+        "estimated_cost_usd": 0.000804,
+        "duration_ms": 1595.01,
+        "error": "",
+        "emitted": [
+          {
+            "path": "vllm/model_executor/layers/fused_moe/routed_experts.py",
+            "line": 885,
+            "title": "Incorrect logic for matching fused weights",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "Hardonian__Foundry_pr18_fix20",
+      "repo": "Hardonian/Foundry",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/Hardonian/Foundry/pull/18",
+      "fix_pr_url": "https://github.com/Hardonian/Foundry/pull/20",
+      "bug_summary": "fix(cli): stop redacting public key/signature artifacts (restores promote, greens CI)",
+      "primary_target_path": "src/hardonian_foundry/cli.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "333e1503110f",
+      "input_sizes": {
+        "diff_chars": 1209,
+        "file_context_chars": 5548,
+        "total_chars": 6821
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "ee9df36cdac6446e89fc019b0e4b7696",
+        "run_id": "run_361e108388cd",
+        "prompt_tokens": 10933,
+        "completion_tokens": 628,
+        "tokens": 11561,
+        "estimated_cost_usd": 0.001344,
+        "duration_ms": 11907.25,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "src/hardonian_foundry/cli.py",
+            "line": 63,
+            "title": "Inconsistent JSON sanitization in error reporting",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/4 claims supported. 4 neutral",
+            "faithfulness": 0.73,
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 2396,
+        "completion_tokens": 120,
+        "tokens": 2516,
+        "estimated_cost_usd": 0.000288,
+        "duration_ms": 1309.59,
+        "error": "",
+        "emitted": [
+          {
+            "path": "src/hardonian_foundry/cli.py",
+            "line": 60,
+            "title": "Redaction bypass in _emit_error",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "vllm-project__vllm_pr51695_fix54573",
+      "repo": "vllm-project/vllm",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/vllm-project/vllm/pull/51695",
+      "fix_pr_url": "https://github.com/vllm-project/vllm/pull/54573",
+      "bug_summary": "[Fix] Fix FSE compatibility detection for Quark-produced models",
+      "primary_target_path": "vllm/model_executor/layers/fused_moe/utils.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "88b2bff2c63d",
+      "input_sizes": {
+        "diff_chars": 10807,
+        "file_context_chars": 12032,
+        "total_chars": 22903
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "3f3463997e4a4c6294c2dcedd0ea7b2a",
+        "run_id": "run_1076fd210f93",
+        "prompt_tokens": 18348,
+        "completion_tokens": 681,
+        "tokens": 19029,
+        "estimated_cost_usd": 0.002107,
+        "duration_ms": 9260.74,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "vllm/model_executor/layers/quantization/utils/config_utils.py",
+            "line": 35,
+            "title": "Avoid imports inside function body in config_utils.py",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/6 claims supported. 5 neutral. 1 unsupported",
+            "faithfulness": 0.7,
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 7717,
+        "completion_tokens": 118,
+        "tokens": 7835,
+        "estimated_cost_usd": 0.000819,
+        "duration_ms": 1645.31,
+        "error": "",
+        "emitted": [
+          {
+            "path": "vllm/model_executor/layers/quantization/utils/config_utils.py",
+            "line": 113,
+            "title": "AssertionError in production code",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "urllib3__urllib3_pr5095_fix5260",
+      "repo": "urllib3/urllib3",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/urllib3/urllib3/pull/5095",
+      "fix_pr_url": "https://github.com/urllib3/urllib3/pull/5260",
+      "bug_summary": "Fix several issues with IPv6 and IPv6 zone IDs",
+      "primary_target_path": "src/urllib3/util/url.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "6284887af1df",
+      "input_sizes": {
+        "diff_chars": 16000,
+        "file_context_chars": 12032,
+        "total_chars": 28096
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "056530a881a0421aa02a0fad3813b3d8",
+        "run_id": "run_77defcefea5c",
+        "prompt_tokens": 22525,
+        "completion_tokens": 273,
+        "tokens": 22798,
+        "estimated_cost_usd": 0.002362,
+        "duration_ms": 7503.33,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 10445,
+        "completion_tokens": 150,
+        "tokens": 10595,
+        "estimated_cost_usd": 0.001105,
+        "duration_ms": 1718.45,
+        "error": "",
+        "emitted": [
+          {
+            "path": "src/urllib3/util/url.py",
+            "line": 394,
+            "title": "Potential UnicodeDecodeError in percent-encoding decoding",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "pallets__flask_pr2256_fix2737",
+      "repo": "pallets/flask",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/pallets/flask/pull/2256",
+      "fix_pr_url": "https://github.com/pallets/flask/pull/2737",
+      "bug_summary": "fix #2736 - remove explicit check for list as a return value in make_response",
+      "primary_target_path": "flask/app.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "970a8009f184",
+      "input_sizes": {
+        "diff_chars": 15590,
+        "file_context_chars": 12032,
+        "total_chars": 27686
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "cf44d2103bf84f378219a6a6836eefc1",
+        "run_id": "run_a4780c564c1a",
+        "prompt_tokens": 9952,
+        "completion_tokens": 180,
+        "tokens": 10132,
+        "estimated_cost_usd": 0.001067,
+        "duration_ms": 3686.68,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 8679,
+        "completion_tokens": 5,
+        "tokens": 8684,
+        "estimated_cost_usd": 0.00087,
+        "duration_ms": 2424.94,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__werkzeug_pr892_fix1097",
+      "repo": "pallets/werkzeug",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/pallets/werkzeug/pull/892",
+      "fix_pr_url": "https://github.com/pallets/werkzeug/pull/1097",
+      "bug_summary": "Fix regression from PR #892: Werkzeug didn't log the IP of a remote client behind a reverse proxy",
+      "primary_target_path": "werkzeug/serving.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "266db23f4a14",
+      "input_sizes": {
+        "diff_chars": 2098,
+        "file_context_chars": 12034,
+        "total_chars": 14196
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "3edb77aa82224d6ba5b87166d3ffb08f",
+        "run_id": "run_d241909453be",
+        "prompt_tokens": 9716,
+        "completion_tokens": 880,
+        "tokens": 10596,
+        "estimated_cost_usd": 0.001324,
+        "duration_ms": 34115.11,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 4952,
+        "completion_tokens": 149,
+        "tokens": 5101,
+        "estimated_cost_usd": 0.000555,
+        "duration_ms": 3072.24,
+        "error": "",
+        "emitted": [
+          {
+            "path": "werkzeug/serving.py",
+            "line": 117,
+            "title": "AttributeError on bad requests",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "pallets__werkzeug_pr660_fix667",
+      "repo": "pallets/werkzeug",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/pallets/werkzeug/pull/660",
+      "fix_pr_url": "https://github.com/pallets/werkzeug/pull/667",
+      "bug_summary": "Fix regression from #660",
+      "primary_target_path": "werkzeug/routing.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "32d47df2b9e9",
+      "input_sizes": {
+        "diff_chars": 1809,
+        "file_context_chars": 12032,
+        "total_chars": 13905
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "9cbba750160744e6b7e64cf3afe8edd1",
+        "run_id": "run_ea47146b769c",
+        "prompt_tokens": 20022,
+        "completion_tokens": 387,
+        "tokens": 20409,
+        "estimated_cost_usd": 0.002157,
+        "duration_ms": 289840.83,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "werkzeug/routing.py",
+            "line": 1644,
+            "title": "NameError: MultiDict is not defined in routing.py",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 1/4 claims supported. 3 neutral",
+            "faithfulness": 0.7975,
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 5315,
+        "completion_tokens": 5,
+        "tokens": 5320,
+        "estimated_cost_usd": 0.000534,
+        "duration_ms": 2710.28,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__werkzeug_pr1540_fix1542",
+      "repo": "pallets/werkzeug",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/pallets/werkzeug/pull/1540",
+      "fix_pr_url": "https://github.com/pallets/werkzeug/pull/1542",
+      "bug_summary": "Fix unhashable exception types",
+      "primary_target_path": "src/werkzeug/debug/tbtools.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "bdc17e4cd10b",
+      "input_sizes": {
+        "diff_chars": 2308,
+        "file_context_chars": 12034,
+        "total_chars": 14406
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "7b7eef90833741cea7cc9f89833f0c8c",
+        "run_id": "run_ddd0735d81b7",
+        "prompt_tokens": 8845,
+        "completion_tokens": 304,
+        "tokens": 9149,
+        "estimated_cost_usd": 0.001006,
+        "duration_ms": 4361.2,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 5258,
+        "completion_tokens": 5,
+        "tokens": 5263,
+        "estimated_cost_usd": 0.000528,
+        "duration_ms": 11326.94,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__click_pr3126_fix3504",
+      "repo": "pallets/click",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/pallets/click/pull/3126",
+      "fix_pr_url": "https://github.com/pallets/click/pull/3504",
+      "bug_summary": "Properly support multiline help string and fix broken fish completion from #3126",
+      "primary_target_path": "src/click/shell_completion.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "19fd4d6e18bc",
+      "input_sizes": {
+        "diff_chars": 5289,
+        "file_context_chars": 12034,
+        "total_chars": 17387
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "867c3c5077aa4a9bbf9d8d76801603b5",
+        "run_id": "run_cd4fd679c941",
+        "prompt_tokens": 3461,
+        "completion_tokens": 274,
+        "tokens": 3735,
+        "estimated_cost_usd": 0.000456,
+        "duration_ms": 1889.67,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 6307,
+        "completion_tokens": 114,
+        "tokens": 6421,
+        "estimated_cost_usd": 0.000676,
+        "duration_ms": 1773.3,
+        "error": "",
+        "emitted": [
+          {
+            "path": "src/click/shell_completion.py",
+            "line": 182,
+            "title": "Incorrect Fish shell loop iteration",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "psf__black_pr5039_fix5667",
+      "repo": "psf/black",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/psf/black/pull/5039",
+      "fix_pr_url": "https://github.com/psf/black/pull/5667",
+      "bug_summary": "Fix blackd startup on Windows with more than 61 logical CPUs",
+      "primary_target_path": "src/blackd/__init__.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "69973fd69509",
+      "input_sizes": {
+        "diff_chars": 16000,
+        "file_context_chars": 12034,
+        "total_chars": 28098
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "f898460e820941aa8347c592f6987c01",
+        "run_id": "run_323f731a0a30",
+        "prompt_tokens": 15841,
+        "completion_tokens": 307,
+        "tokens": 16148,
+        "estimated_cost_usd": 0.001707,
+        "duration_ms": 10062.41,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 8907,
+        "completion_tokens": 5,
+        "tokens": 8912,
+        "estimated_cost_usd": 0.000893,
+        "duration_ms": 2377.75,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "psf__black_pr5237_fix5650",
+      "repo": "psf/black",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "requires_cross_file_or_runtime_context",
+      "bug_pr_url": "https://github.com/psf/black/pull/5237",
+      "fix_pr_url": "https://github.com/psf/black/pull/5650",
+      "bug_summary": "Fix line numbers in parse errors and --line-ranges when the file starts with blank lines",
+      "primary_target_path": "src/black/__init__.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "74371e2041a3",
+      "input_sizes": {
+        "diff_chars": 13980,
+        "file_context_chars": 12032,
+        "total_chars": 26076
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "a54140224c5a44bcb7dd6950d5fd9755",
+        "run_id": "run_b0a58a03ba13",
+        "prompt_tokens": 22688,
+        "completion_tokens": 305,
+        "tokens": 22993,
+        "estimated_cost_usd": 0.002391,
+        "duration_ms": 29513.96,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 8451,
+        "completion_tokens": 5,
+        "tokens": 8456,
+        "estimated_cost_usd": 0.000847,
+        "duration_ms": 1852.33,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "psf__black_pr5627_fix5710",
+      "repo": "psf/black",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/psf/black/pull/5627",
+      "fix_pr_url": "https://github.com/psf/black/pull/5710",
+      "bug_summary": "Fix crash on dict values that need parens when the key has an operator (preview)",
+      "primary_target_path": "src/black/linegen.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "b10cbe43b816",
+      "input_sizes": {
+        "diff_chars": 10334,
+        "file_context_chars": 12032,
+        "total_chars": 22430
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "f1d74f7cf2e0442db05f0c2a2c8d5501",
+        "run_id": "run_08bf427d74b7",
+        "prompt_tokens": 7877,
+        "completion_tokens": 305,
+        "tokens": 8182,
+        "estimated_cost_usd": 0.00091,
+        "duration_ms": 37400.76,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 7607,
+        "completion_tokens": 182,
+        "tokens": 7789,
+        "estimated_cost_usd": 0.000834,
+        "duration_ms": 5057.06,
+        "error": "",
+        "emitted": [
+          {
+            "path": "src/black/linegen.py",
+            "line": 293,
+            "title": "Incorrect node child indexing",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "scikit-learn__scikit-learn_pr31177_fix35736",
+      "repo": "scikit-learn/scikit-learn",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/31177",
+      "fix_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/35736",
+      "bug_summary": "FIX predict on sparse X after sparsify for SGDRegressor and SGDOneClassSVM",
+      "primary_target_path": "sklearn/linear_model/_base.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "0169f83950d5",
+      "input_sizes": {
+        "diff_chars": 1472,
+        "file_context_chars": 12030,
+        "total_chars": 13566
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "c9bbc23888b64a82837af891324aac49",
+        "run_id": "run_3d2cc0d3e8df",
+        "prompt_tokens": 14349,
+        "completion_tokens": 271,
+        "tokens": 14620,
+        "estimated_cost_usd": 0.001543,
+        "duration_ms": 245866.76,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 5026,
+        "completion_tokens": 5,
+        "tokens": 5031,
+        "estimated_cost_usd": 0.000505,
+        "duration_ms": 1060.56,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "scikit-learn__scikit-learn_pr34157_fix35489",
+      "repo": "scikit-learn/scikit-learn",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/34157",
+      "fix_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/35489",
+      "bug_summary": "FIX Newton line search: revert polynomial interpolation, add approximate Armijo condition",
+      "primary_target_path": "sklearn/linear_model/_glm/_newton_solver.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "b1710191efb7",
+      "input_sizes": {
+        "diff_chars": 13614,
+        "file_context_chars": 12032,
+        "total_chars": 25710
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "36916158802043f1a1fefab788b510fe",
+        "run_id": "run_4a0148478038",
+        "prompt_tokens": 8636,
+        "completion_tokens": 186,
+        "tokens": 8822,
+        "estimated_cost_usd": 0.000938,
+        "duration_ms": 13966.06,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 8654,
+        "completion_tokens": 126,
+        "tokens": 8780,
+        "estimated_cost_usd": 0.000916,
+        "duration_ms": 4593.56,
+        "error": "",
+        "emitted": [
+          {
+            "path": "sklearn/linear_model/_glm/_newton_solver.py",
+            "line": 343,
+            "title": "Potential division by zero in cubic interpolation",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "scikit-learn__scikit-learn_pr28822_fix29330",
+      "repo": "scikit-learn/scikit-learn",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/28822",
+      "fix_pr_url": "https://github.com/scikit-learn/scikit-learn/pull/29330",
+      "bug_summary": "Fix performance regression in ColumnTransformer",
+      "primary_target_path": "sklearn/compose/_column_transformer.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "51fca394aa52",
+      "input_sizes": {
+        "diff_chars": 6909,
+        "file_context_chars": 12032,
+        "total_chars": 19005
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "a941b3009f854a6495ecb59724226097",
+        "run_id": "run_05c29fb81456",
+        "prompt_tokens": 24063,
+        "completion_tokens": 515,
+        "tokens": 24578,
+        "estimated_cost_usd": 0.002612,
+        "duration_ms": 12723.98,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "sklearn/pipeline.py",
+            "line": 1810,
+            "title": "Pipeline.transform fails to pass columns to _transform_one",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/4 claims supported. 2 neutral. 2 unsupported",
+            "faithfulness": 0.64,
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 6421,
+        "completion_tokens": 94,
+        "tokens": 6515,
+        "estimated_cost_usd": 0.00068,
+        "duration_ms": 1820.56,
+        "error": "",
+        "emitted": [
+          {
+            "path": "sklearn/pipeline.py",
+            "line": 1811,
+            "title": "Missing columns argument in Parallel call",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "sympy__sympy_pr30882_fix30986",
+      "repo": "sympy/sympy",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/sympy/sympy/pull/30882",
+      "fix_pr_url": "https://github.com/sympy/sympy/pull/30986",
+      "bug_summary": "fix regression in `monotonic_sign`",
+      "primary_target_path": "sympy/core/exprtools.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "ccf7f5732b14",
+      "input_sizes": {
+        "diff_chars": 6033,
+        "file_context_chars": 12030,
+        "total_chars": 18127
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 1,
+        "quarantined_count": 0,
+        "trace_id": "57a657805f434b3e8a7353a8f03f3246",
+        "run_id": "run_9174707a9ed9",
+        "prompt_tokens": 26336,
+        "completion_tokens": 460,
+        "tokens": 26796,
+        "estimated_cost_usd": 0.002818,
+        "duration_ms": 107599.48,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "sympy/core/add.py",
+            "line": 54,
+            "title": "Improper use of _new_rawargs in _ca_terms",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 1/5 claims supported. 2 neutral. 2 unsupported",
+            "faithfulness": 0.6984,
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": false
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": true,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 1,
+        "prompt_tokens": 6427,
+        "completion_tokens": 213,
+        "tokens": 6640,
+        "estimated_cost_usd": 0.000728,
+        "duration_ms": 10795.4,
+        "error": "",
+        "emitted": [
+          {
+            "path": "sympy/core/add.py",
+            "line": 54,
+            "title": "Incorrect usage of _new_rawargs",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": false
+          },
+          {
+            "path": "sympy/core/exprtools.py",
+            "line": 160,
+            "title": "Potential infinite recursion in _monotonic_sign",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "celery__celery_pr8903_fix10408",
+      "repo": "celery/celery",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/celery/celery/pull/8903",
+      "fix_pr_url": "https://github.com/celery/celery/pull/10408",
+      "bug_summary": "fix(canvas): restore GroupResult fan-out in chain as_tuple() (#8903 regression)",
+      "primary_target_path": "celery/canvas.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "62a1a50fb71a",
+      "input_sizes": {
+        "diff_chars": 2237,
+        "file_context_chars": 12034,
+        "total_chars": 14335
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "1bc198bcba654a78bf9c94e557780762",
+        "run_id": "run_c4f974c5bc9d",
+        "prompt_tokens": 12265,
+        "completion_tokens": 703,
+        "tokens": 12968,
+        "estimated_cost_usd": 0.001508,
+        "duration_ms": 243353.59,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "celery/canvas.py",
+            "line": 1228,
+            "title": "Potential IndexError or incorrect state update in canvas.py chain preparation",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/8 claims supported. 7 neutral. 1 unsupported",
+            "faithfulness": 0.6984,
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 1,
+        "prompt_tokens": 5458,
+        "completion_tokens": 116,
+        "tokens": 5574,
+        "estimated_cost_usd": 0.000592,
+        "duration_ms": 7279.25,
+        "error": "",
+        "emitted": [
+          {
+            "path": "celery/canvas.py",
+            "line": 1228,
+            "title": "Potential IndexError on empty tasks list",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "celery__celery_pr7734_fix11106",
+      "repo": "celery/celery",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/celery/celery/pull/7734",
+      "fix_pr_url": "https://github.com/celery/celery/pull/11106",
+      "bug_summary": "Fix DynamoDB backend: tolerate ResourceInUseException when pool processes race to create the result table",
+      "primary_target_path": "celery/backends/dynamodb.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "876cc92590c3",
+      "input_sizes": {
+        "diff_chars": 4503,
+        "file_context_chars": 12032,
+        "total_chars": 16599
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 1,
+        "trace_id": "5f9905389e2c42329e52aced59b824fb",
+        "run_id": "run_dbcb5b6560e7",
+        "prompt_tokens": 17910,
+        "completion_tokens": 748,
+        "tokens": 18658,
+        "estimated_cost_usd": 0.00209,
+        "duration_ms": 325340.68,
+        "error": "",
+        "emitted": [],
+        "quarantined": [
+          {
+            "id": "f-001",
+            "title": "Potential race condition in DynamoDB table creation",
+            "status": "quarantined_fact_check",
+            "check_label": "local fallback",
+            "filter_reason": "The finding claims the implementation only handles ResourceNotFoundException and fails to handle ResourceInUseException. However, the diff shows that the code now attempts `describe_table` first, which inherently handles the case where the table already exists (regardless of whether it is in 'CREATING' or 'ACTIVE' status), and the logic is designed to succeed if the table exists, thus avoiding the race condition described."
+          }
+        ]
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 5463,
+        "completion_tokens": 5,
+        "tokens": 5468,
+        "estimated_cost_usd": 0.000548,
+        "duration_ms": 42942.78,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "celery__celery_pr10769_fix10818",
+      "repo": "celery/celery",
+      "split": "held_out",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/celery/celery/pull/10769",
+      "fix_pr_url": "https://github.com/celery/celery/pull/10818",
+      "bug_summary": "Fix Celery Beat relative schedule rounding across DST transitions",
+      "primary_target_path": "celery/utils/time.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "c523c009bcd5",
+      "input_sizes": {
+        "diff_chars": 2771,
+        "file_context_chars": 12030,
+        "total_chars": 14865
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "4e17cfaa165b4d47ab8de8915dc47e21",
+        "run_id": "run_8aba4426ea96",
+        "prompt_tokens": 17786,
+        "completion_tokens": 317,
+        "tokens": 18103,
+        "estimated_cost_usd": 0.001905,
+        "duration_ms": 26843.63,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 5459,
+        "completion_tokens": 133,
+        "tokens": 5592,
+        "estimated_cost_usd": 0.000599,
+        "duration_ms": 39722.93,
+        "error": "",
+        "emitted": [
+          {
+            "path": "celery/utils/time.py",
+            "line": 244,
+            "title": "AttributeError on ffwd objects",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "marshmallow-code__marshmallow_pr1309_fix2277",
+      "repo": "marshmallow-code/marshmallow",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/marshmallow-code/marshmallow/pull/1309",
+      "fix_pr_url": "https://github.com/marshmallow-code/marshmallow/pull/2277",
+      "bug_summary": "Remove leaky lru_cache",
+      "primary_target_path": "src/marshmallow/schema.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "cc64b91e6974",
+      "input_sizes": {
+        "diff_chars": 2977,
+        "file_context_chars": 12032,
+        "total_chars": 15073
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "e7aa3204407a45c682f95f5c6c39b85d",
+        "run_id": "run_8c05e331d8fa",
+        "prompt_tokens": 18456,
+        "completion_tokens": 456,
+        "tokens": 18912,
+        "estimated_cost_usd": 0.002028,
+        "duration_ms": 184534.12,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "src/marshmallow/schema.py",
+            "line": 1033,
+            "title": "Issue",
+            "check_label": "local fallback",
+            "fallback_reason": "fallback(local) Future AGI Turing rate limit reached (429, resets 2026-12-23T13:43:46.585613+00:00); evaluated with local fallback: 0/4 claims supported. 3 neutral. 1 unsupported",
+            "faithfulness": 0.685,
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 1,
+        "prompt_tokens": 5140,
+        "completion_tokens": 141,
+        "tokens": 5281,
+        "estimated_cost_usd": 0.00057,
+        "duration_ms": 1890.0,
+        "error": "",
+        "emitted": [
+          {
+            "path": "src/marshmallow/schema.py",
+            "line": 496,
+            "title": "NameError in _serialize",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "python-attrs__attrs_pr1401_fix1417",
+      "repo": "python-attrs/attrs",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/python-attrs/attrs/pull/1401",
+      "fix_pr_url": "https://github.com/python-attrs/attrs/pull/1417",
+      "bug_summary": "Cope with `field_transformer` being a generator",
+      "primary_target_path": "src/attr/_make.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "e048efcb3954",
+      "input_sizes": {
+        "diff_chars": 6919,
+        "file_context_chars": 12034,
+        "total_chars": 19017
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "be1a4ca507d84716aa481afd622f512a",
+        "run_id": "run_cb9721ff7446",
+        "prompt_tokens": 4377,
+        "completion_tokens": 158,
+        "tokens": 4535,
+        "estimated_cost_usd": 0.000501,
+        "duration_ms": 23792.89,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 6921,
+        "completion_tokens": 5,
+        "tokens": 6926,
+        "estimated_cost_usd": 0.000694,
+        "duration_ms": 9427.76,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "dateutil__dateutil_pr30_fix191",
+      "repo": "dateutil/dateutil",
+      "split": "dev",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/dateutil/dateutil/pull/30",
+      "fix_pr_url": "https://github.com/dateutil/dateutil/pull/191",
+      "bug_summary": "Rolled back smart_defaults and fallback_on_invalid_dates modifications to parser",
+      "primary_target_path": "dateutil/parser.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "f6e33a028d38",
+      "input_sizes": {
+        "diff_chars": 16000,
+        "file_context_chars": 12030,
+        "total_chars": 28094
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 1,
+        "trace_id": "b8d0b362f6cd42379780c77d84f53dfe",
+        "run_id": "run_b53f7eaceced",
+        "prompt_tokens": 27157,
+        "completion_tokens": 701,
+        "tokens": 27858,
+        "estimated_cost_usd": 0.002996,
+        "duration_ms": 152052.61,
+        "error": "",
+        "emitted": [],
+        "quarantined": [
+          {
+            "id": "f-001",
+            "title": "Incorrect fallback logic for invalid days when day is provided in input",
+            "status": "quarantined_fact_check",
+            "check_label": "local fallback",
+            "filter_reason": "The diff explicitly implements the logic: `cday = default.day if res.day is None else res.day`. This correctly prioritizes the user-provided day (`res.day`) if it exists, and only falls back to `default.day` if `res.day` is missing. The finding claims it incorrectly uses `default.day` when `res.day` is provided, which is contradicted by the ternary operator in the diff."
+          }
+        ]
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 1,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 8911,
+        "completion_tokens": 99,
+        "tokens": 9010,
+        "estimated_cost_usd": 0.000931,
+        "duration_ms": 4239.71,
+        "error": "",
+        "emitted": [
+          {
+            "path": "dateutil/parser.py",
+            "line": 515,
+            "title": "Invalid dictionary method usage",
+            "matched_known_bug": false,
+            "matched_adjudicated_bug": true
+          }
+        ]
+      }
+    }
+  ]
+}

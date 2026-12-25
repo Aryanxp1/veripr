@@ -377,36 +377,43 @@ interface PublicPRReport {
     total_tokens: number;
     estimated_cost_usd?: number;
   };
+  eval_labels_total?: {
+    turing?: number;
+    local_fallback?: number;
+    unverified?: number;
+  };
   adjudicated_aggregate?: {
     veripr: {
-      bugs_found: { mean: number; std: number };
-      false_alarms: { mean: number; std: number };
-      recall_pct: { mean: number; std: number };
-      precision_pct: { mean: number; std: number };
+      bugs_found: { mean: number; std: number; variance?: number };
+      false_alarms: { mean: number; std: number; variance?: number };
+      recall_pct: { mean: number; std: number; variance?: number };
+      precision_pct: { mean: number; std: number; variance?: number };
+      f1_pct?: { mean: number; std: number; variance?: number };
       pass_at_k: number;
       pass_at_k_pct: number;
       consistent_bugs_found: number;
-      dev_mean_recall_pct?: { mean: number; std: number };
-      held_out_mean_recall_pct?: { mean: number; std: number };
-      dev_mean_found?: { mean: number; std: number };
-      held_out_mean_found?: { mean: number; std: number };
-      dev_mean_false_alarms?: { mean: number; std: number };
-      held_out_mean_false_alarms?: { mean: number; std: number };
+      dev_mean_recall_pct?: { mean: number; std: number; variance?: number };
+      held_out_mean_recall_pct?: { mean: number; std: number; variance?: number };
+      dev_mean_found?: { mean: number; std: number; variance?: number };
+      held_out_mean_found?: { mean: number; std: number; variance?: number };
+      dev_mean_false_alarms?: { mean: number; std: number; variance?: number };
+      held_out_mean_false_alarms?: { mean: number; std: number; variance?: number };
     };
     plain_baseline: {
-      bugs_found: { mean: number; std: number };
-      false_alarms: { mean: number; std: number };
-      recall_pct: { mean: number; std: number };
-      precision_pct: { mean: number; std: number };
+      bugs_found: { mean: number; std: number; variance?: number };
+      false_alarms: { mean: number; std: number; variance?: number };
+      recall_pct: { mean: number; std: number; variance?: number };
+      precision_pct: { mean: number; std: number; variance?: number };
+      f1_pct?: { mean: number; std: number; variance?: number };
       pass_at_k: number;
       pass_at_k_pct: number;
       consistent_bugs_found: number;
-      dev_mean_recall_pct?: { mean: number; std: number };
-      held_out_mean_recall_pct?: { mean: number; std: number };
-      dev_mean_found?: { mean: number; std: number };
-      held_out_mean_found?: { mean: number; std: number };
-      dev_mean_false_alarms?: { mean: number; std: number };
-      held_out_mean_false_alarms?: { mean: number; std: number };
+      dev_mean_recall_pct?: { mean: number; std: number; variance?: number };
+      held_out_mean_recall_pct?: { mean: number; std: number; variance?: number };
+      dev_mean_found?: { mean: number; std: number; variance?: number };
+      held_out_mean_found?: { mean: number; std: number; variance?: number };
+      dev_mean_false_alarms?: { mean: number; std: number; variance?: number };
+      held_out_mean_false_alarms?: { mean: number; std: number; variance?: number };
     };
   };
   per_run_summaries?: Array<{
@@ -813,6 +820,7 @@ export default function BenchmarkPage() {
                     <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.12)', textAlign: 'left', color: '#9ca3af' }}>
                       <th style={{ padding: '8px 10px' }}>System</th>
                       <th style={{ padding: '8px 10px' }}>Adjudicated (All 24)</th>
+                      <th style={{ padding: '8px 10px' }}>Prec. / F1 (mean ± std)</th>
                       <th style={{ padding: '8px 10px' }}>Dev (12) / Held-Out (12)</th>
                       <th style={{ padding: '8px 10px' }}>Auto Fix-Diff (All 24)</th>
                       <th style={{ padding: '8px 10px' }}>False Alarms / run</th>
@@ -830,6 +838,11 @@ export default function BenchmarkPage() {
                           : 'n/a'}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
+                        {adjAgg
+                          ? `${adjAgg.veripr.precision_pct.mean.toFixed(1)}%${adjAgg.veripr.f1_pct ? ` / ${adjAgg.veripr.f1_pct.mean.toFixed(1)}% ± ${adjAgg.veripr.f1_pct.std.toFixed(1)}%` : ''}`
+                          : '-'}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
                         {adjAgg?.veripr.dev_mean_recall_pct && adjAgg?.veripr.held_out_mean_recall_pct
                           ? `${adjAgg.veripr.dev_mean_recall_pct.mean.toFixed(1)}% / ${adjAgg.veripr.held_out_mean_recall_pct.mean.toFixed(1)}%`
                           : '-'}
@@ -838,7 +851,7 @@ export default function BenchmarkPage() {
                         {agg ? `${agg.veripr.bugs_found.mean.toFixed(1)} ± ${agg.veripr.bugs_found.std.toFixed(1)} (${agg.veripr.recall_pct.mean.toFixed(1)}%)` : `${publicPrReport.veripr.bugs_found} / ${publicPrReport.cases_evaluated}`}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
-                        {adjAgg ? `${adjAgg.veripr.false_alarms.mean.toFixed(1)} ± ${adjAgg.veripr.false_alarms.std.toFixed(2)}` : `${publicPrReport.veripr.false_alarms}`}
+                        {adjAgg ? `${adjAgg.veripr.false_alarms.mean.toFixed(2)} ± ${adjAgg.veripr.false_alarms.std.toFixed(2)}` : `${publicPrReport.veripr.false_alarms}`}
                       </td>
                       <td style={{ padding: '8px 10px', color: (agg ? agg.veripr.errors.mean : publicPrReport.veripr.errors) === 0 ? '#2BDE5E' : '#f87171' }}>
                         {agg ? `${agg.veripr.errors.mean.toFixed(1)}` : publicPrReport.veripr.errors}
@@ -858,6 +871,11 @@ export default function BenchmarkPage() {
                           : 'n/a'}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
+                        {adjAgg
+                          ? `${adjAgg.plain_baseline.precision_pct.mean.toFixed(1)}%${adjAgg.plain_baseline.f1_pct ? ` / ${adjAgg.plain_baseline.f1_pct.mean.toFixed(1)}% ± ${adjAgg.plain_baseline.f1_pct.std.toFixed(1)}%` : ''}`
+                          : '-'}
+                      </td>
+                      <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
                         {adjAgg?.plain_baseline.dev_mean_recall_pct && adjAgg?.plain_baseline.held_out_mean_recall_pct
                           ? `${adjAgg.plain_baseline.dev_mean_recall_pct.mean.toFixed(1)}% / ${adjAgg.plain_baseline.held_out_mean_recall_pct.mean.toFixed(1)}%`
                           : '-'}
@@ -866,7 +884,7 @@ export default function BenchmarkPage() {
                         {agg ? `${agg.plain_baseline.bugs_found.mean.toFixed(1)} ± ${agg.plain_baseline.bugs_found.std.toFixed(1)} (${agg.plain_baseline.recall_pct.mean.toFixed(1)}%)` : `${publicPrReport.plain_baseline.bugs_found} / ${publicPrReport.cases_evaluated}`}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#e6edf3' }}>
-                        {adjAgg ? `${adjAgg.plain_baseline.false_alarms.mean.toFixed(1)} ± ${adjAgg.plain_baseline.false_alarms.std.toFixed(2)}` : `${publicPrReport.plain_baseline.false_alarms}`}
+                        {adjAgg ? `${adjAgg.plain_baseline.false_alarms.mean.toFixed(2)} ± ${adjAgg.plain_baseline.false_alarms.std.toFixed(2)}` : `${publicPrReport.plain_baseline.false_alarms}`}
                       </td>
                       <td style={{ padding: '8px 10px', color: publicPrReport.plain_baseline.errors === 0 ? '#2BDE5E' : '#f87171' }}>
                         {publicPrReport.plain_baseline.errors}
@@ -886,7 +904,7 @@ export default function BenchmarkPage() {
                   Original Docker tests ({audit?.execution_mode || 'audit'}, <code>network={audit?.network_mode || 'none'}</code>, source: <code>{publicPrReport.original_tests_source || 'embedded'}</code>): <code>{origSummary}</code>
                 </div>
                 <div>
-                  Check labels (latest run) — turing: <code>{publicPrReport.veripr.turing_eval_count}</code>, local fallback: <code>{publicPrReport.veripr.local_fallback_eval_count}</code>, unverified: <code>{publicPrReport.veripr.unverified_eval_count}</code> · Measured live on <code>{publicPrReport.executed_at}</code>.
+                  Check labels (all runs) — turing: <code>{publicPrReport.eval_labels_total?.turing ?? publicPrReport.veripr.turing_eval_count}</code>, local fallback: <code>{publicPrReport.eval_labels_total?.local_fallback ?? publicPrReport.veripr.local_fallback_eval_count}</code>, unverified: <code>{publicPrReport.eval_labels_total?.unverified ?? publicPrReport.veripr.unverified_eval_count}</code> · Measured live on <code>{publicPrReport.executed_at}</code>.
                 </div>
               </div>
             </section>

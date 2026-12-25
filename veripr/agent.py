@@ -216,7 +216,7 @@ class OpenAIChatBackend:
             raise RuntimeError(
                 "No LLM API key found. Set VERIPR_API_KEY (or OPENAI_API_KEY) in .env or environment."
             )
-        kwargs: dict[str, Any] = {"api_key": key, "timeout": 90.0}
+        kwargs: dict[str, Any] = {"api_key": key, "timeout": 45.0}
         if url:
             kwargs["base_url"] = url
         self._client = OpenAI(**kwargs)
@@ -228,7 +228,7 @@ class OpenAIChatBackend:
         self._fallback_model = fb_model or ""
         self._fallback_url = fb_url or ""
         if fb_key and (fb_key != key or fb_url != url):
-            fb_kwargs: dict[str, Any] = {"api_key": fb_key, "timeout": 90.0}
+            fb_kwargs: dict[str, Any] = {"api_key": fb_key, "timeout": 45.0}
             if fb_url:
                 fb_kwargs["base_url"] = fb_url
             self._fallback_client: OpenAI | None = OpenAI(**fb_kwargs)
@@ -565,6 +565,7 @@ class VeriPRAgent:
         rule_override_text: str | None = None,
         prompt_override: str | None = None,
         branch_name: str = "main",
+        initial_context_bundle: str | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> ReviewRun:
         return self._execute_review(
@@ -577,6 +578,7 @@ class VeriPRAgent:
             rule_override_text=rule_override_text,
             prompt_override=prompt_override,
             branch_name=branch_name,
+            initial_context_bundle=initial_context_bundle,
             should_stop=should_stop,
         )
 
@@ -729,6 +731,7 @@ class VeriPRAgent:
         seed_rules_matched: dict[str, str] | None = None,
         preserved_checkpoints: list[TrajectoryStepCheckpoint] | None = None,
         start_round: int = 0,
+        initial_context_bundle: str | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> ReviewRun:
         def _emit(event: dict[str, Any]) -> None:
@@ -828,7 +831,37 @@ class VeriPRAgent:
                 )
                 preseeded_blocks: list[str] = []
                 unseeded_paths: list[str] = []
-                if self.preseed_diff_hunks:
+                if initial_context_bundle and initial_context_bundle.strip():
+                    # Chunk the identical initial PR bundle along line boundaries into immutable ledger observations
+                    lines_buf: list[str] = []
+                    buf_len = 0
+                    chunk_idx = 0
+                    for raw_ln in initial_context_bundle.splitlines():
+                        if lines_buf and (buf_len + len(raw_ln) + 1) > 3800:
+                            chunk_idx += 1
+                            chunk_text = "\n".join(lines_buf)
+                            rec = ledger.record(
+                                "initial_pr_context",
+                                f"{target_label}#chunk{chunk_idx}",
+                                f"Equivalent PR context chunk {chunk_idx}",
+                                chunk_text,
+                            )
+                            preseeded_blocks.append(f"[[{rec.obs_id}]]\n{chunk_text}")
+                            lines_buf = []
+                            buf_len = 0
+                        lines_buf.append(raw_ln)
+                        buf_len += len(raw_ln) + 1
+                    if lines_buf:
+                        chunk_idx += 1
+                        chunk_text = "\n".join(lines_buf)
+                        rec = ledger.record(
+                            "initial_pr_context",
+                            f"{target_label}#chunk{chunk_idx}",
+                            f"Equivalent PR context chunk {chunk_idx}",
+                            chunk_text,
+                        )
+                        preseeded_blocks.append(f"[[{rec.obs_id}]]\n{chunk_text}")
+                elif self.preseed_diff_hunks:
                     inline_budget = 8000
                     for df in diff_files:
                         if df.is_binary:
