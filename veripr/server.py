@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 import queue
@@ -53,7 +54,7 @@ from .paths import resolve_veripr_home
 from .memory import VeriPRMemoryStore
 from .models import ApprovalSource, Finding, ReviewRun, compute_finding_patch_hash, compute_patch_hash
 from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_desktop_ui_origin, is_same_origin_request
-from .remote_worker import execute_remote_pr_job, validate_remote_pr_ref
+from .remote_worker import RemoteJobWorker, execute_remote_pr_job, validate_remote_pr_ref
 from .reporting import build_compare_payload, render_export_html, render_export_sarif
 from .rules import TeamRuleEngine
 from .sandbox import docker_daemon_available, is_sandbox_disabled_on_public_deploy, verify_patch_in_sandbox
@@ -249,15 +250,29 @@ def _rate_limit_key(request: Request, principal: AuthPrincipal | None) -> str:
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     public_deploy = is_public_deployment()
+    memory = VeriPRMemoryStore(db_path)
+    control_plane = ControlPlaneStore(memory.db_path)
+    remote_worker = RemoteJobWorker(control_plane, memory)
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        control_plane.recover_expired_remote_jobs(
+            reason="Server startup recovered interrupted remote job."
+        )
+        remote_worker.start()
+        try:
+            yield
+        finally:
+            remote_worker.stop(timeout=5.0)
+
     app = FastAPI(
         title="VeriPR Studio",
         version="0.2.0",
         docs_url=None if public_deploy else "/api/docs",
         redoc_url=None if public_deploy else "/api/redoc",
+        lifespan=_lifespan,
     )
     app.add_middleware(_SSESafeGZipMiddleware, minimum_size=500)
-    memory = VeriPRMemoryStore(db_path)
-    control_plane = ControlPlaneStore(memory.db_path)
     device_hub = DeviceConnectionHub()
     secret_store = EncryptedSecretStore()
     device_bridge = LocalDeviceBridge(memory, secret_store)
@@ -282,6 +297,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app.state.device_hub = device_hub
     app.state.secret_store = secret_store
     app.state.device_bridge = device_bridge
+    app.state.remote_worker = remote_worker
     local_ui_unlock_code = (
         ""
         if (public_deploy or configured_user_tokens())
@@ -552,6 +568,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             }
         tdb_status = _cached_tdb_status()
         sb_docker_ok = False if sb_disabled else docker_daemon_available(timeout=0.5)[0]
+        db_str = str(memory.db_path).replace("\\", "/")
+        env_storage = (os.getenv("VERIPR_STORAGE_MODE") or "").strip()
+        is_tmp_db = db_str.startswith("/tmp/") or "/temp/" in db_str.lower()
+        if env_storage == "ephemeral_demo" or (public_deploy and is_tmp_db):
+            storage_mode = "ephemeral_tmp"
+            storage_durable = False
+        elif env_storage == "persistent_disk":
+            storage_mode = "persistent_disk"
+            storage_durable = not is_tmp_db
+        else:
+            storage_mode = "local_disk"
+            storage_durable = not (public_deploy and is_tmp_db)
         return {
             "ok": True,
             "has_llm_key": bool(os.getenv("VERIPR_API_KEY") or os.getenv("OPENAI_API_KEY")),
@@ -565,6 +593,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "user_id": principal.user_id if principal is not None else None,
             "sandbox_disabled_public": sb_disabled,
             "sandbox_docker_available": sb_docker_ok,
+            "storage_mode": storage_mode,
+            "storage_durable": storage_durable,
             "model": os.getenv("VERIPR_MODEL") or "gpt-4o-mini",
             "fallback_model": os.getenv("VERIPR_FALLBACK_MODEL") or "",
             "trajectdb_reachable": bool(tdb_status.get("reachable")),
@@ -1486,16 +1516,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 payload=payload,
             )
 
-            def _run_remote() -> None:
-                try:
-                    execute_remote_pr_job(job, control_plane, memory)
-                except Exception:
-                    pass
-
             if os.getenv("VERIPR_SYNC_REMOTE_WORKER") == "1":
-                _run_remote()
+                remote_worker.run_once()
             else:
-                threading.Thread(target=_run_remote, daemon=True).start()
+                remote_worker.wake()
             fresh = control_plane.get_job(job.job_id, owner_id) or job
             return fresh.model_dump()
 

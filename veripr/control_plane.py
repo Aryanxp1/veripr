@@ -321,6 +321,10 @@ class ControlPlaneStore:
                 ("max_attempts", "INTEGER NOT NULL DEFAULT 3"),
                 ("dispatch_token", "TEXT NOT NULL DEFAULT ''"),
                 ("dedupe_event_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("worker_id", "TEXT NOT NULL DEFAULT ''"),
+                ("lease_token", "TEXT NOT NULL DEFAULT ''"),
+                ("lease_expires_at", "TEXT"),
+                ("next_retry_at", "TEXT"),
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE cp_jobs ADD COLUMN {col_name} {col_def}")
@@ -840,6 +844,319 @@ class ControlPlaneStore:
                 if upd:
                     failed.append(self._row_to_job(upd))
         return failed
+
+    def claim_next_remote_job(
+        self,
+        worker_id: str,
+        *,
+        lease_seconds: int = 120,
+        now: datetime | None = None,
+    ) -> tuple[JobRecord, str] | None:
+        """Atomically claim the oldest eligible queued remote_worker job with a bounded lease."""
+        eff_now = now or _utcnow()
+        now_iso = eff_now.isoformat()
+        lease_exp = (eff_now + timedelta(seconds=max(5, int(lease_seconds)))).isoformat()
+        lease_token = secrets.token_hex(16)
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                """
+                SELECT * FROM cp_jobs
+                WHERE execution_target = 'remote_worker'
+                  AND status = 'queued'
+                  AND attempt_count < COALESCE(max_attempts, 3)
+                ORDER BY created_at ASC
+                """
+            ).fetchall()
+            chosen: sqlite3.Row | None = None
+            for row in rows:
+                nra = row["next_retry_at"]
+                if nra and datetime.fromisoformat(str(nra)) > eff_now:
+                    continue
+                chosen = row
+                break
+            if chosen is None:
+                conn.rollback()
+                return None
+            next_attempt = int(chosen["attempt_count"] or 0) + 1
+            events = json.loads(chosen["events_json"] or "[]")
+            events.append(
+                JobEvent(
+                    seq=len(events) + 1,
+                    kind="claimed",
+                    message=f"Claimed attempt {next_attempt} by remote worker {worker_id}.",
+                    created_at=now_iso,
+                    data={"worker_id": worker_id, "attempt": next_attempt, "lease_expires_at": lease_exp},
+                ).model_dump()
+            )
+            events = events[-100:]
+            cur = conn.execute(
+                """
+                UPDATE cp_jobs
+                SET status = 'running', attempt_count = ?, worker_id = ?, lease_token = ?,
+                    lease_expires_at = ?, next_retry_at = NULL, events_json = ?, updated_at = ?
+                WHERE job_id = ? AND status = 'queued'
+                """,
+                (next_attempt, worker_id, lease_token, lease_exp, json.dumps(events), now_iso, str(chosen["job_id"])),
+            )
+            if cur.rowcount != 1:
+                conn.rollback()
+                return None
+            upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (str(chosen["job_id"]),)).fetchone()
+            conn.commit()
+            return self._row_to_job(upd), lease_token
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def renew_remote_job_lease(
+        self,
+        job_id: str,
+        worker_id: str,
+        lease_token: str,
+        *,
+        lease_seconds: int = 120,
+    ) -> bool:
+        now = _utcnow()
+        lease_exp = (now + timedelta(seconds=max(5, int(lease_seconds)))).isoformat()
+        with self._session() as conn:
+            cur = conn.execute(
+                """
+                UPDATE cp_jobs
+                SET lease_expires_at = ?, updated_at = ?
+                WHERE job_id = ? AND execution_target = 'remote_worker'
+                  AND status = 'running' AND worker_id = ? AND lease_token = ?
+                """,
+                (lease_exp, now.isoformat(), job_id, worker_id, lease_token),
+            )
+            return cur.rowcount == 1
+
+    def recover_expired_remote_jobs(
+        self,
+        *,
+        now: datetime | None = None,
+        reason: str = "Remote worker lease expired before completion.",
+    ) -> list[JobRecord]:
+        """Requeue remote_worker jobs whose lease expired; fail permanently when max_attempts exhausted."""
+        eff_now = now or _utcnow()
+        now_iso = eff_now.isoformat()
+        changed: list[JobRecord] = []
+        exhausted: list[JobRecord] = []
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM cp_jobs
+                WHERE execution_target = 'remote_worker'
+                  AND status IN ('dispatched', 'running')
+                ORDER BY created_at ASC
+                """
+            ).fetchall()
+            for row in rows:
+                exp_raw = row["lease_expires_at"]
+                if exp_raw:
+                    try:
+                        if datetime.fromisoformat(str(exp_raw)) > eff_now:
+                            continue
+                    except ValueError:
+                        pass
+                attempts = int(row["attempt_count"] or 0)
+                max_att = max(1, int(row["max_attempts"] or 3))
+                events = json.loads(row["events_json"] or "[]")
+                if attempts < max_att:
+                    next_status = "queued"
+                    err_val = ""
+                    events.append(
+                        JobEvent(
+                            seq=len(events) + 1,
+                            kind="requeued",
+                            message=f"{reason} Requeued for retry ({attempts}/{max_att}).",
+                            created_at=now_iso,
+                        ).model_dump()
+                    )
+                else:
+                    next_status = "failed"
+                    err_val = f"{reason} Exceeded max attempts ({attempts}/{max_att})."
+                    events.append(
+                        JobEvent(
+                            seq=len(events) + 1,
+                            kind="failed",
+                            message=err_val,
+                            created_at=now_iso,
+                        ).model_dump()
+                    )
+                events = events[-100:]
+                cur = conn.execute(
+                    """
+                    UPDATE cp_jobs
+                    SET status = ?, worker_id = '', lease_token = '', lease_expires_at = NULL,
+                        next_retry_at = NULL, error = ?, events_json = ?, updated_at = ?
+                    WHERE job_id = ? AND status IN ('dispatched', 'running')
+                    """,
+                    (next_status, err_val, json.dumps(events), now_iso, str(row["job_id"])),
+                )
+                if cur.rowcount == 1:
+                    upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (str(row["job_id"]),)).fetchone()
+                    if upd:
+                        rec = self._row_to_job(upd)
+                        changed.append(rec)
+                        if next_status == "failed":
+                            exhausted.append(rec)
+        for job in exhausted:
+            self.create_notification(
+                owner_id=job.owner_id,
+                kind="job_failed",
+                title=f"{job.job_type} failed",
+                body=job.error,
+                job_id=job.job_id,
+            )
+        return changed
+
+    def complete_remote_job(
+        self,
+        job_id: str,
+        owner_id: str,
+        worker_id: str,
+        lease_token: str,
+        synced: SyncedRunPayload,
+        *,
+        message: str = "",
+    ) -> tuple[JobRecord | None, bool]:
+        """Lease-bound idempotent completion of a remote PR job (returns (job, newly_completed))."""
+        now_iso = _utcnow_iso()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ? AND execution_target = 'remote_worker'",
+                (job_id, owner_id),
+            ).fetchone()
+            if row is None:
+                return None, False
+            if str(row["status"]) == "completed" and str(row["result_run_id"] or "") == synced.run_id:
+                return self._row_to_job(row), False
+            if str(row["status"]) != "running":
+                return None, False
+            if str(row["worker_id"] or "") != worker_id or not lease_token or not hmac.compare_digest(str(row["lease_token"] or ""), lease_token):
+                return None, False
+            existing_run = conn.execute(
+                "SELECT owner_id, device_id FROM cp_synced_runs WHERE run_id = ?",
+                (synced.run_id,),
+            ).fetchone()
+            if existing_run is not None and (str(existing_run["owner_id"]) != owner_id or str(existing_run["device_id"]) != "remote-worker"):
+                return None, False
+            synced.owner_id = owner_id
+            synced.device_id = "remote-worker"
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO cp_synced_runs (run_id, owner_id, device_id, created_at, payload_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (synced.run_id, owner_id, "remote-worker", synced.created_at, synced.model_dump_json()),
+            )
+            events = json.loads(row["events_json"] or "[]")
+            note = message or f"Completed remote review: {synced.verified_count} verified, {synced.quarantined_count} quarantined."
+            events.append(JobEvent(seq=len(events) + 1, kind="completed", message=note[:500], created_at=now_iso).model_dump())
+            events = events[-100:]
+            cur = conn.execute(
+                """
+                UPDATE cp_jobs
+                SET status = 'completed', result_run_id = ?, error = '', worker_id = '',
+                    lease_token = '', lease_expires_at = NULL, next_retry_at = NULL,
+                    events_json = ?, updated_at = ?
+                WHERE job_id = ? AND owner_id = ? AND status = 'running' AND worker_id = ? AND lease_token = ?
+                """,
+                (synced.run_id, json.dumps(events), now_iso, job_id, owner_id, worker_id, lease_token),
+            )
+            if cur.rowcount != 1:
+                return None, False
+            upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            job = self._row_to_job(upd)
+        self.create_notification(
+            owner_id=owner_id,
+            kind="review_completed",
+            title=f"Remote PR Review Complete: {job.payload.get('pr_ref') or synced.target_label}",
+            body=f"{synced.verified_count} verified, {synced.quarantined_count} quarantined ({synced.model}).",
+            run_id=synced.run_id,
+            job_id=job_id,
+        )
+        return job, True
+
+    def fail_remote_job(
+        self,
+        job_id: str,
+        owner_id: str,
+        worker_id: str,
+        lease_token: str,
+        error: str,
+        *,
+        retryable: bool = True,
+        retry_backoff_seconds: float = 1.0,
+    ) -> JobRecord | None:
+        """Lease-bound failure recording with bounded retry scheduling and permanent failure notification."""
+        eff_now = _utcnow()
+        now_iso = eff_now.isoformat()
+        err_text = (error or "Remote worker execution error")[:500]
+        exhausted = False
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ? AND execution_target = 'remote_worker'",
+                (job_id, owner_id),
+            ).fetchone()
+            if row is None or str(row["status"]) != "running":
+                return None
+            if str(row["worker_id"] or "") != worker_id or not lease_token or not hmac.compare_digest(str(row["lease_token"] or ""), lease_token):
+                return None
+            attempts = int(row["attempt_count"] or 0)
+            max_att = max(1, int(row["max_attempts"] or 3))
+            events = json.loads(row["events_json"] or "[]")
+            if retryable and attempts < max_att:
+                next_status = "queued"
+                delay = max(0.0, float(retry_backoff_seconds)) * (2 ** max(0, attempts - 1))
+                next_retry_at = (eff_now + timedelta(seconds=min(delay, 60.0))).isoformat() if delay > 0 else None
+                events.append(
+                    JobEvent(
+                        seq=len(events) + 1,
+                        kind="retry_scheduled",
+                        message=f"Attempt {attempts}/{max_att} failed ({err_text}); requeued.",
+                        created_at=now_iso,
+                    ).model_dump()
+                )
+            else:
+                next_status = "failed"
+                next_retry_at = None
+                exhausted = True
+                events.append(
+                    JobEvent(
+                        seq=len(events) + 1,
+                        kind="failed",
+                        message=f"Remote PR review failed: {err_text}",
+                        created_at=now_iso,
+                    ).model_dump()
+                )
+            events = events[-100:]
+            cur = conn.execute(
+                """
+                UPDATE cp_jobs
+                SET status = ?, error = ?, worker_id = '', lease_token = '',
+                    lease_expires_at = NULL, next_retry_at = ?, events_json = ?, updated_at = ?
+                WHERE job_id = ? AND owner_id = ? AND status = 'running' AND worker_id = ? AND lease_token = ?
+                """,
+                (next_status, err_text, next_retry_at, json.dumps(events), now_iso, job_id, owner_id, worker_id, lease_token),
+            )
+            if cur.rowcount != 1:
+                return None
+            upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            job = self._row_to_job(upd)
+        if exhausted:
+            self.create_notification(
+                owner_id=owner_id,
+                kind="review_failed",
+                title=f"Remote PR Review Failed: {job.payload.get('pr_ref') or job.job_id}",
+                body=err_text[:300],
+                job_id=job_id,
+            )
+        return job
 
     def _validate_device_job_row(
         self,
@@ -1537,8 +1854,9 @@ class DeviceConnectionHub:
             targets = list(self._clients.get(owner_id, []))
         stale: list[WebSocket] = []
         for sub in targets:
-            if sub.auth_method == "device" and needed and needed not in sub.scopes:
-                continue
+            if sub.auth_method == "device":
+                if not needed or needed not in sub.scopes:
+                    continue
             try:
                 await sub.ws.send_json(event)
             except Exception:

@@ -34,7 +34,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 - **2m15s walkthrough video:** [`docs/demo-video.mp4`](docs/demo-video.mp4) (1280×720 H.264, generated from live captures)
 - **2–3 minute judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
 - **Local Web Routes:** `/studio` (PR Review Workbench), `/observatory` (TrajectDB Waterfall & SQL/ATQL), `/benchmark` (24-PR Eval & Docker Proofs)
-- **Cloud Blueprint:** deploy [`render.yaml`](render.yaml) on Render (`VERIPR_PUBLIC_DEPLOY=1`: auth required by default, `/api/docs` disabled, host mutations & sandbox execution disabled with HTTP `403`).
+- **Cloud Blueprint:** [`render.yaml`](render.yaml) is **demo-only ephemeral** (Render Free `/tmp` storage, wiped on restart/redeploy). For durable single-instance cloud hosting with a mounted Persistent Disk, use [`render.persistent.yaml`](render.persistent.yaml) — see [`docs/deployment-persistence.md`](docs/deployment-persistence.md). (`VERIPR_PUBLIC_DEPLOY=1`: auth required by default, `/api/docs` disabled, host mutations & sandbox execution disabled with HTTP `403`).
 
 ---
 

@@ -1,6 +1,9 @@
+# Demo-only EPHEMERAL Render Free Blueprint.
+# WARNING: SQLite lives under /tmp/veripr/veripr.db and IS WIPED on every restart or redeploy.
+# For durable storage across restarts/redeploys, deploy render.persistent.yaml instead.
 services:
   - type: web
-    name: veripr
+    name: veripr-demo
     runtime: python
     plan: free
     buildCommand: bash scripts/render_build.sh
@@ -13,10 +16,14 @@ services:
         value: 20.18.1
       - key: VERIPR_PUBLIC_DEPLOY
         value: "1"
+      - key: VERIPR_STORAGE_MODE
+        value: ephemeral_demo
+      - key: VERIPR_HOME
+        value: /tmp/veripr
       - key: VERIPR_DB_PATH
         value: /tmp/veripr/veripr.db
       - key: VERIPR_SINGLE_INSTANCE_NOTE
-        value: "Single uvicorn worker (--workers 1) required while SQLite WAL and in-memory WS hub are used; attach a Render Persistent Disk and point VERIPR_DB_PATH to it for durability across redeploys."
+        value: "DEMO ONLY (ephemeral /tmp storage; wiped on restart/redeploy). Single uvicorn worker (--workers 1) required. Use render.persistent.yaml for durable storage."
       - key: VERIPR_API_KEYS
         sync: false
       - key: VERIPR_SESSION_SECRET

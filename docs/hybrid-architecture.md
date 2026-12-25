@@ -102,7 +102,7 @@ npx expo export --platform android
 
 ## 5. Deployment Persistence & Single-Instance Scope
 - **SQLite WAL + in-memory WebSocket hub:** The cloud control plane runs cleanly on a single `uvicorn` worker (`--workers 1`). Do **not** scale to multiple workers/replicas while `DeviceConnectionHub` is in-memory and storage is SQLite.
-- **Render persistence:** [`render.yaml`](../render.yaml) defaults `VERIPR_DB_PATH` to `/tmp/veripr/veripr.db` (ephemeral on free tier). For durable pairing records, jobs, and synced runs across redeploys, attach a Render Persistent Disk and point `VERIPR_DB_PATH` to the mounted path.
+- **Render blueprints:** [`render.yaml`](../render.yaml) is **demo-only ephemeral** (Free tier `/tmp/veripr/veripr.db`, wiped on restart/redeploy). For durable storage, use [`render.persistent.yaml`](../render.persistent.yaml) (Starter, `numInstances: 1`, Persistent Disk at `/var/data/veripr`). Full backup/recovery runbook: [`docs/deployment-persistence.md`](deployment-persistence.md).
 - **When to upgrade:** Migrate to Postgres (state) + Redis pub/sub (WS fan-out) only when multi-replica horizontal scaling or high concurrent tenant write throughput is required.
 
 ## 6. Honest Limitations
