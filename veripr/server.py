@@ -1617,8 +1617,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     if err or job is None:
                         await websocket.send_json({"type": "job_ack_error", "job_id": job_id, "error": err or "Rejected"})
                         continue
-                    if saved_run is not None:
-                        await device_hub.broadcast_to_owner(owner_id, {"type": "run_update", "run": saved_run.model_dump()})
                     status_val = job.status
                     notif = control_plane.create_notification(
                         owner_id=owner_id,
@@ -1628,6 +1626,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         run_id=job.result_run_id,
                         job_id=job_id,
                     )
+                    if saved_run is not None:
+                        await device_hub.broadcast_to_owner(owner_id, {"type": "run_update", "run": saved_run.model_dump()})
                     await device_hub.broadcast_to_owner(owner_id, {"type": "notification", "notification": notif.model_dump()})
                     await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
                 elif msg_type == "job_error":
