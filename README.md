@@ -5,7 +5,7 @@
 ### Grounded PR Review & Fail-Closed Docker-Sandboxed Patch Agent
 
 [![VeriPR CI](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml/badge.svg)](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml)
-[![Target Release v0.2.0](https://img.shields.io/badge/Release-v0.2.0_(pending_tag)%20%7C%20latest%3A%20v0.1.0-0EA5E9)](https://github.com/Aryanxp1/veripr/releases)
+[![Release v0.2.0](https://img.shields.io/badge/Release-v0.2.0-0EA5E9)](https://github.com/Aryanxp1/veripr/releases/tag/v0.2.0)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Future AGI](https://img.shields.io/badge/Future%20AGI-TraceAI%20%2B%20Turing%20Evals-2BDE5E)](docs/future-agi-trace-study.md)
 [![TrajectDB](https://img.shields.io/badge/TrajectDB-OTLP%20%2B%20ATQL%20%2B%20Branching-E11D48)](#trajectdb-integration-problem-usage--implementation)
@@ -30,7 +30,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ## Demo
 
-- **Releases:** Latest published release is [`v0.1.0`](https://github.com/Aryanxp1/veripr/releases/tag/v0.1.0) (Windows installer & Android JS bundle). The GitHub Action (`action.yml`), MCP server (`veripr mcp`), VS Code extension (`veripr-vscode-0.2.0.vsix`), debug-signed Android APK, and security hardening ship on `main` / upcoming **`v0.2.0`** tag (not yet published — Windows installer is unsigned / SmartScreen prompts; Android APK is debug-signed for sideloading).
+- **Releases:** Latest published release is [`v0.2.0`](https://github.com/Aryanxp1/veripr/releases/tag/v0.2.0) with `SHA256SUMS.txt` (Windows NSIS installer `VeriPR_0.2.0_x64-setup.exe`, `veripr-desktop.exe`, VS Code/Cursor `veripr-vscode-0.2.0.vsix`, debug-signed Android APK `veripr-mobile-0.2.0-android-debug.apk`, and Android JS bundle `veripr-mobile-android-bundle.zip`; ships the GitHub Action, MCP server, single-use patch-hash approvals, durable cloud worker, and fail-closed WS filtering — Windows installer is unsigned / SmartScreen prompts; Android APK is debug-signed for sideloading).
 - **2m15s walkthrough video:** [`docs/demo-video.mp4`](docs/demo-video.mp4) (1280×720 H.264, generated from live captures)
 - **2–3 minute judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
 - **Local Web Routes:** `/studio` (PR Review Workbench), `/observatory` (TrajectDB Waterfall & SQL/ATQL), `/benchmark` (24-PR Eval & Docker Proofs)
@@ -42,7 +42,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ### Option 1 — Download the Windows Desktop App (Zero Setup)
 
-Download `VeriPR_0.1.0_x64-setup.exe` from [**Releases → `v0.1.0`**](https://github.com/Aryanxp1/veripr/releases/tag/v0.1.0). It bundles the React Studio UI and a loopback-only (`127.0.0.1`) Python sidecar with a built-in first-run setup wizard.
+Download `VeriPR_0.2.0_x64-setup.exe` from [**Releases → `v0.2.0`**](https://github.com/Aryanxp1/veripr/releases/tag/v0.2.0). It bundles the React Studio UI and a loopback-only (`127.0.0.1`) Python sidecar with a built-in first-run setup wizard.
 
 ### Option 2 — One-Click Local Studio from Source (Recommended for Judges)
 
@@ -96,7 +96,7 @@ veripr serve --open
 The same grounded, fail-closed engine plugs directly into where you already code and merge — no separate tab required:
 
 ### 1. GitHub Action (`action.yml`) + `pre-commit` Hooks
-Automatically diffs the full multi-commit PR SHA range (3-dot `merge-base(base, head)..head`, auto-fetching missing SHAs on shallow checkouts), writes a GitHub Job Step Summary (`--step-summary`), uploads SARIF 2.1.0 to Code Scanning, and posts verified findings as PR comments (`--ci-verified`). *(Ships on `main` / upcoming `v0.2.0` tag — use `@main` until `v0.2.0` is published.)*
+Automatically diffs the full multi-commit PR SHA range (3-dot `merge-base(base, head)..head`, auto-fetching missing SHAs on shallow checkouts), writes a GitHub Job Step Summary (`--step-summary`), uploads SARIF 2.1.0 to Code Scanning, and posts verified findings as PR comments (`--ci-verified`). *(Ships in [`v0.2.0`](https://github.com/Aryanxp1/veripr/releases/tag/v0.2.0).)*
 
 ```yaml
 # .github/workflows/veripr.yml
@@ -112,7 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: Aryanxp1/veripr@main # switch to @v0.2.0 once tagged
+      - uses: Aryanxp1/veripr@v0.2.0
         with:
           api-key: ${{ secrets.VERIPR_API_KEY }}
           fi-api-key: ${{ secrets.FI_API_KEY }}
