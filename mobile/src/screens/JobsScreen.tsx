@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FlatList,
   RefreshControl,
@@ -20,29 +20,50 @@ export default function JobsScreen({
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState('');
+  const loadSeq = useRef(0);
 
-  const load = useCallback(async () => {
-    setRefreshing(true);
-    setErr('');
+  const load = useCallback(async (quiet = false) => {
+    const seq = ++loadSeq.current;
+    if (!quiet) setRefreshing(true);
+    if (!quiet) setErr('');
     try {
-      setJobs(await client.listJobs());
+      const next = await client.listJobs();
+      if (seq !== loadSeq.current) return;
+      setJobs(next);
+      setErr('');
     } catch (e) {
+      if (seq !== loadSeq.current) return;
       setErr(e instanceof Error ? e.message : 'Failed to load jobs');
     } finally {
-      setRefreshing(false);
+      if (seq === loadSeq.current && !quiet) setRefreshing(false);
     }
   }, [client]);
 
   useEffect(() => {
     load();
-    const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
-  }, [load]);
+    const timer = setInterval(() => {
+      void load(true);
+    }, 5000);
+    let socket: WebSocket | null = null;
+    try {
+      socket = client.openClientSocket();
+      socket.onmessage = () => {
+        void load(true);
+      };
+    } catch {
+      socket = null;
+    }
+    return () => {
+      loadSeq.current += 1;
+      clearInterval(timer);
+      socket?.close();
+    };
+  }, [client, load]);
 
   async function handleCancel(jobId: string) {
     try {
       await client.cancelJob(jobId);
-      await load();
+      await load(true);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Cancel failed');
     }
@@ -55,7 +76,7 @@ export default function JobsScreen({
       <FlatList
         data={jobs}
         keyExtractor={(j) => j.job_id}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} tintColor="#2BDE5E" />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { void load(); }} tintColor="#2BDE5E" />}
         ListEmptyComponent={<Text style={styles.empty}>No jobs queued yet.</Text>}
         renderItem={({ item }) => {
           const lastEv = item.events[item.events.length - 1];

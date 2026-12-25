@@ -1,6 +1,16 @@
+import 'react-native-gesture-handler';
 import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, StyleSheet } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import {
+  DarkTheme,
+  NavigationContainer,
+  type NavigatorScreenParams,
+} from '@react-navigation/native';
+import { createBottomTabNavigator, type BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { VeriPRCloudClient } from './src/api/client';
 import DevicesScreen from './src/screens/DevicesScreen';
 import JobsScreen from './src/screens/JobsScreen';
@@ -11,13 +21,109 @@ import RunsScreen from './src/screens/RunsScreen';
 import { clearCredentials, loadCredentials } from './src/storage/secure';
 import type { StoredPairingCredentials } from './src/types/contracts';
 
-type Tab = 'devices' | 'jobs' | 'runs' | 'notifications';
+type RunsStackParamList = {
+  RunsList: undefined;
+  RunDetail: { runId: string };
+};
+
+type RootTabParamList = {
+  Devices: undefined;
+  Jobs: undefined;
+  Runs: NavigatorScreenParams<RunsStackParamList>;
+  Alerts: undefined;
+};
+
+const Tab = createBottomTabNavigator<RootTabParamList>();
+const RunsStack = createNativeStackNavigator<RunsStackParamList>();
+
+const navTheme = {
+  ...DarkTheme,
+  colors: {
+    ...DarkTheme.colors,
+    background: '#000000',
+    card: '#0b0f0d',
+    border: '#1f2937',
+    primary: '#2BDE5E',
+    text: '#ffffff',
+  },
+};
+
+function RunsListScreen({
+  client,
+  navigation,
+}: NativeStackScreenProps<RunsStackParamList, 'RunsList'> & { client: VeriPRCloudClient }) {
+  return <RunsScreen client={client} onSelectRun={(runId) => navigation.navigate('RunDetail', { runId })} />;
+}
+
+function RunDetailRoute({
+  client,
+  navigation,
+  route,
+}: NativeStackScreenProps<RunsStackParamList, 'RunDetail'> & { client: VeriPRCloudClient }) {
+  return <RunDetailScreen client={client} runId={route.params.runId} onBack={() => navigation.goBack()} />;
+}
+
+function RunsStackScreen({ client }: { client: VeriPRCloudClient }) {
+  return (
+    <RunsStack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#000' } }}>
+      <RunsStack.Screen name="RunsList">
+        {(props) => <RunsListScreen {...props} client={client} />}
+      </RunsStack.Screen>
+      <RunsStack.Screen name="RunDetail">
+        {(props) => <RunDetailRoute {...props} client={client} />}
+      </RunsStack.Screen>
+    </RunsStack.Navigator>
+  );
+}
+
+function openRun(navigation: BottomTabScreenProps<RootTabParamList>['navigation'], runId: string) {
+  navigation.navigate('Runs', { screen: 'RunDetail', params: { runId } });
+}
+
+function SignedInApp({
+  client,
+  onUnpair,
+}: {
+  client: VeriPRCloudClient;
+  onUnpair: () => void;
+}) {
+  return (
+    <Tab.Navigator
+      screenOptions={{
+        headerShown: false,
+        tabBarStyle: { backgroundColor: '#0b0f0d', borderTopColor: '#1f2937' },
+        tabBarActiveTintColor: '#2BDE5E',
+        tabBarInactiveTintColor: '#9ca3af',
+        tabBarLabelStyle: { fontSize: 12.5, fontWeight: '600' },
+      }}
+    >
+      <Tab.Screen name="Devices">
+        {({ navigation }) => (
+          <DevicesScreen
+            client={client}
+            onJobCreated={() => navigation.navigate('Jobs')}
+            onUnpair={onUnpair}
+          />
+        )}
+      </Tab.Screen>
+      <Tab.Screen name="Jobs">
+        {({ navigation }) => (
+          <JobsScreen client={client} onOpenRun={(runId) => openRun(navigation, runId)} />
+        )}
+      </Tab.Screen>
+      <Tab.Screen name="Runs">{() => <RunsStackScreen client={client} />}</Tab.Screen>
+      <Tab.Screen name="Alerts">
+        {({ navigation }) => (
+          <NotificationsScreen client={client} onOpenRun={(runId) => openRun(navigation, runId)} />
+        )}
+      </Tab.Screen>
+    </Tab.Navigator>
+  );
+}
 
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [creds, setCreds] = useState<StoredPairingCredentials | null>(null);
-  const [tab, setTab] = useState<Tab>('devices');
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
 
   useEffect(() => {
     loadCredentials()
@@ -33,92 +139,27 @@ export default function App() {
   async function handleUnpair() {
     await clearCredentials();
     setCreds(null);
-    setSelectedRunId(null);
-    setTab('devices');
-  }
-
-  if (booting) {
-    return (
-      <SafeAreaView style={styles.boot}>
-        <ActivityIndicator color="#2BDE5E" />
-      </SafeAreaView>
-    );
-  }
-
-  if (!creds || !client) {
-    return (
-      <SafeAreaView style={styles.root}>
-        <StatusBar style="light" />
-        <PairScreen onPaired={setCreds} />
-      </SafeAreaView>
-    );
-  }
-
-  function openRun(runId: string) {
-    setSelectedRunId(runId);
-    setTab('runs');
   }
 
   return (
-    <SafeAreaView style={styles.root}>
-      <StatusBar style="light" />
-      <View style={styles.content}>
-        {tab === 'devices' && (
-          <DevicesScreen
-            client={client}
-            onJobCreated={() => setTab('jobs')}
-            onUnpair={handleUnpair}
-          />
+    <GestureHandlerRootView style={styles.root}>
+      <SafeAreaProvider>
+        <StatusBar style="light" />
+        {booting ? (
+          <ActivityIndicator color="#2BDE5E" style={styles.boot} />
+        ) : !creds || !client ? (
+          <PairScreen onPaired={setCreds} />
+        ) : (
+          <NavigationContainer theme={navTheme}>
+            <SignedInApp client={client} onUnpair={handleUnpair} />
+          </NavigationContainer>
         )}
-        {tab === 'jobs' && <JobsScreen client={client} onOpenRun={openRun} />}
-        {tab === 'runs' && (
-          selectedRunId ? (
-            <RunDetailScreen
-              client={client}
-              runId={selectedRunId}
-              onBack={() => setSelectedRunId(null)}
-            />
-          ) : (
-            <RunsScreen client={client} onSelectRun={setSelectedRunId} />
-          )
-        )}
-        {tab === 'notifications' && (
-          <NotificationsScreen client={client} onOpenRun={openRun} />
-        )}
-      </View>
-
-      <View style={styles.tabBar}>
-        {(['devices', 'jobs', 'runs', 'notifications'] as Tab[]).map((key) => (
-          <TouchableOpacity
-            key={key}
-            style={styles.tabItem}
-            onPress={() => {
-              if (key !== 'runs') setSelectedRunId(null);
-              setTab(key);
-            }}
-          >
-            <Text style={[styles.tabLabel, tab === key && styles.tabActive]}>
-              {key === 'notifications' ? 'Alerts' : key.charAt(0).toUpperCase() + key.slice(1)}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-    </SafeAreaView>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#000' },
-  boot: { flex: 1, backgroundColor: '#000', justifyContent: 'center', alignItems: 'center' },
-  content: { flex: 1 },
-  tabBar: {
-    flexDirection: 'row',
-    backgroundColor: '#0b0f0d',
-    borderTopWidth: 1,
-    borderTopColor: '#1f2937',
-    paddingVertical: 10,
-  },
-  tabItem: { flex: 1, alignItems: 'center' },
-  tabLabel: { color: '#9ca3af', fontSize: 12.5, fontWeight: '600' },
-  tabActive: { color: '#2BDE5E' },
+  boot: { flex: 1 },
 });

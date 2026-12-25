@@ -85,8 +85,27 @@ describe('VeriPR mobile client & fail-closed guards', () => {
     expect((calls[0].init?.headers as Record<string, string>).Authorization).toBe('Bearer vprd_dev1.secret');
     expect(calls[1].url).toBe('https://cloud.example.com/api/cloud/jobs');
     expect(JSON.parse(String(calls[1].init?.body)).pr_ref).toBe('octocat/hello-world#42');
-    expect(client.toClientWebSocketUrl()).toBe(
-      'wss://cloud.example.com/api/cloud/ws/client?token=vprd_dev1.secret',
-    );
+    expect(client.toClientWebSocketUrl()).toBe('wss://cloud.example.com/api/cloud/ws/client');
+    expect(client.clientWebSocketHeaders()).toEqual({ Authorization: 'Bearer vprd_dev1.secret' });
+    const opened: Array<{ url: string; headers?: Record<string, string> }> = [];
+    const OriginalSocket = global.WebSocket;
+    class FakeSocket {
+      constructor(url: string, _protocols?: string | string[], options?: { headers?: Record<string, string> }) {
+        opened.push({ url, headers: options?.headers });
+      }
+    }
+    // React Native accepts connection headers on the WebSocket constructor.
+    global.WebSocket = FakeSocket as unknown as typeof WebSocket;
+    try {
+      client.openClientSocket();
+    } finally {
+      global.WebSocket = OriginalSocket;
+    }
+    expect(opened).toEqual([
+      {
+        url: 'wss://cloud.example.com/api/cloud/ws/client',
+        headers: { Authorization: 'Bearer vprd_dev1.secret' },
+      },
+    ]);
   });
 });

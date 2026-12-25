@@ -185,6 +185,17 @@ export class VeriPRCloudClient {
   toClientWebSocketUrl(): string {
     const base = normalizeCloudUrl(this.cloudUrl);
     const wsBase = base.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
-    return `${wsBase}/api/cloud/ws/client?token=${encodeURIComponent(this.deviceToken)}`;
+    return `${wsBase}/api/cloud/ws/client`;
+  }
+
+  clientWebSocketHeaders(): Record<string, string> {
+    return this.deviceToken ? { Authorization: `Bearer ${this.deviceToken}` } : {};
+  }
+
+  openClientSocket(): WebSocket {
+    const Socket = WebSocket as typeof WebSocket & {
+      new (url: string, protocols?: string | string[], options?: { headers?: Record<string, string> }): WebSocket;
+    };
+    return new Socket(this.toClientWebSocketUrl(), undefined, { headers: this.clientWebSocketHeaders() });
   }
 }
