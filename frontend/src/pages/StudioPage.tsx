@@ -336,6 +336,9 @@ export default function StudioPage() {
   const [launcherErr, setLauncherErr] = useState('');
   const [streamLogs, setStreamLogs] = useState<string[]>([]);
   const [sandboxBusyId, setSandboxBusyId] = useState('');
+  const [mutationBusy, setMutationBusy] = useState(false);
+  const mutationBusyRef = useRef(false);
+  const mutationSeqRef = useRef(0);
   const [lineDiffMap, setLineDiffMap] = useState<
     Record<string, Array<{ type?: string; content?: string; kind?: string; text?: string }>>
   >({});
@@ -571,7 +574,12 @@ export default function StudioPage() {
       const repoList = await apiJson<RepoEntry[]>('/api/repos');
       setRepos(repoList);
       if (targetRunId) {
-        const match = repoList.find((r) => r.latest_run_id === targetRunId) || repoList[0];
+        const targetRepoPath = String((res.branch_run as { repo_path?: string } | undefined)?.repo_path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        const match =
+          repoList.find((r) => r.latest_run_id === targetRunId) ||
+          (targetRepoPath
+            ? repoList.find((r) => r.repo_path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === targetRepoPath)
+            : undefined);
         if (match) {
           navigate(`/studio/r/${encodeURIComponent(match.repo_id)}/${encodeURIComponent(targetRunId)}`);
           return;
@@ -673,15 +681,21 @@ export default function StudioPage() {
             else if (line.startsWith('data:')) dataRaw += line.slice(5).trim();
           }
           if (!dataRaw) continue;
-          const payload = JSON.parse(dataRaw);
+          let payload: Record<string, unknown>;
+          try {
+            payload = JSON.parse(dataRaw) as Record<string, unknown>;
+          } catch {
+            await reader.cancel();
+            throw new Error('Malformed review event received from stream.');
+          }
           if (evtName === 'step') {
             const formatted = formatStreamStep(payload);
             setLauncherStatus(formatted);
             setStreamLogs((prev) => [...prev.slice(-14), formatted]);
           } else if (evtName === 'complete') {
-            created = payload as ReviewRun;
+            created = payload as unknown as ReviewRun;
           } else if (evtName === 'error') {
-            throw new Error(payload.detail || 'Review failed');
+            throw new Error(String(payload.detail || 'Review failed'));
           }
         }
       }
@@ -690,10 +704,16 @@ export default function StudioPage() {
       if (!created) throw new Error('Review stream ended unexpectedly.');
       const repoList = await apiJson<RepoEntry[]>('/api/repos', { signal: ac.signal });
       if (ac.signal.aborted) return;
-      const found = repoList.find((r) => r.latest_run_id === created.run_id) || repoList[0];
+      const createdNormPath = String(created.repo_path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      const found =
+        repoList.find((r) => r.latest_run_id === created.run_id) ||
+        (createdNormPath
+          ? repoList.find((r) => r.repo_path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === createdNormPath)
+          : undefined);
       if (found) {
         navigate(`/studio/r/${encodeURIComponent(found.repo_id)}/${encodeURIComponent(created.run_id)}`);
       } else {
+        setLauncherErr(`Review ${created.run_id} finished, but matching repository was not found in the inbox.`);
         await loadRouteData();
       }
     } catch (err) {
@@ -709,25 +729,34 @@ export default function StudioPage() {
   }
 
   async function submitHitlDecision(findingId: string, decision: 'approved' | 'rejected', reason: string) {
-    if (!run) return;
+    if (!run || mutationBusyRef.current) return;
+    const activeRunId = run.run_id;
+    const seq = ++mutationSeqRef.current;
+    mutationBusyRef.current = true;
+    setMutationBusy(true);
     setErrorMsg('');
     try {
       const updated = await apiJson<ReviewRun>(
-        `/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/decision`,
+        `/api/runs/${encodeURIComponent(activeRunId)}/findings/${encodeURIComponent(findingId)}/decision`,
         {
           method: 'POST',
           body: JSON.stringify({ decision, reason }),
         },
       );
+      if (seq !== mutationSeqRef.current) return;
       setRun(updated);
       notify(decision === 'approved' ? 'Finding approved.' : 'Finding dismissed and saved to memory.');
     } catch (err) {
+      if (seq !== mutationSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save decision');
+    } finally {
+      mutationBusyRef.current = false;
+      setMutationBusy(false);
     }
   }
 
   function handleHitlDecision(findingId: string, decision: 'approved' | 'rejected') {
-    if (!run) return;
+    if (!run || mutationBusyRef.current) return;
     if (decision === 'rejected') {
       setPromptDialog({ kind: 'dismiss', findingId, value: '' });
       return;
@@ -736,35 +765,52 @@ export default function StudioPage() {
   }
 
   async function handleVerifySandbox(findingId: string) {
-    if (!run) return;
+    if (!run || mutationBusyRef.current) return;
+    const activeRunId = run.run_id;
+    const seq = ++mutationSeqRef.current;
+    mutationBusyRef.current = true;
+    setMutationBusy(true);
     setErrorMsg('');
     setSandboxBusyId(findingId);
     try {
       const res = await apiJson<{ ok: boolean; result: SandboxVerificationResult; run: ReviewRun }>(
-        `/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/verify-sandbox`,
+        `/api/runs/${encodeURIComponent(activeRunId)}/findings/${encodeURIComponent(findingId)}/verify-sandbox`,
         { method: 'POST' },
       );
+      if (seq !== mutationSeqRef.current) return;
       setRun(res.run);
       notify(res.ok ? 'Docker sandbox test passed.' : `Sandbox status: ${res.result.verification_status}`);
     } catch (err) {
+      if (seq !== mutationSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Sandbox verification failed');
     } finally {
       setSandboxBusyId('');
+      mutationBusyRef.current = false;
+      setMutationBusy(false);
     }
   }
 
   async function handleApplyPatch(findingId: string) {
-    if (!run) return;
+    if (!run || mutationBusyRef.current) return;
+    const activeRunId = run.run_id;
+    const seq = ++mutationSeqRef.current;
+    mutationBusyRef.current = true;
+    setMutationBusy(true);
     setErrorMsg('');
     try {
       const res = await apiJson<{ ok: boolean; message: string; run: ReviewRun }>(
-        `/api/runs/${encodeURIComponent(run.run_id)}/findings/${encodeURIComponent(findingId)}/apply`,
+        `/api/runs/${encodeURIComponent(activeRunId)}/findings/${encodeURIComponent(findingId)}/apply`,
         { method: 'POST' },
       );
+      if (seq !== mutationSeqRef.current) return;
       setRun(res.run);
       notify(res.message || 'Patch applied.');
     } catch (err) {
+      if (seq !== mutationSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Patch apply failed');
+    } finally {
+      mutationBusyRef.current = false;
+      setMutationBusy(false);
     }
   }
 
@@ -811,9 +857,15 @@ export default function StudioPage() {
     try {
       const targetRun = await apiJson<ReviewRun>(`/api/runs/${encodeURIComponent(targetRunId)}`);
       const repoList = await apiJson<RepoEntry[]>('/api/repos');
-      const matched = repoList.find((r) => r.repo_path === targetRun.repo_path) || repoList[0];
+      const matched = repoList.find(
+        (r) =>
+          r.repo_path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() ===
+          String(targetRun.repo_path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase(),
+      );
       if (matched) {
         navigate(`/studio/r/${encodeURIComponent(matched.repo_id)}/${encodeURIComponent(targetRunId)}`);
+      } else {
+        setErrorMsg(`Could not find repository matching run ${targetRunId}.`);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not open run');
@@ -1495,8 +1547,12 @@ export default function StudioPage() {
                     type="button"
                     className="ocr-btn"
                     onClick={async () => {
-                      await logoutSession();
-                      window.location.reload();
+                      const ok = await logoutSession();
+                      if (ok) {
+                        window.location.reload();
+                      } else {
+                        setAuthErr('Sign out failed — please try again.');
+                      }
                     }}
                   >
                     Sign out
@@ -2328,6 +2384,7 @@ export default function StudioPage() {
                                   <button
                                     type="button"
                                     className={`vp-gate-approve ${focused.human_decision === 'approved' ? 'is-done' : ''}`}
+                                    disabled={mutationBusy}
                                     onClick={() => handleHitlDecision(focused.id, 'approved')}
                                   >
                                     {focused.human_decision === 'approved' ? '✓ Approved' : 'Approve'}
@@ -2336,7 +2393,7 @@ export default function StudioPage() {
                                     <button
                                       type="button"
                                       className="vp-gate-secondary"
-                                      disabled={sandboxBusyId === focused.id}
+                                      disabled={mutationBusy || sandboxBusyId === focused.id}
                                       onClick={() => handleVerifySandbox(focused.id)}
                                     >
                                       {sandboxBusyId === focused.id
@@ -2350,6 +2407,7 @@ export default function StudioPage() {
                                     type="button"
                                     className="ocr-btn ocr-btn-danger"
                                     style={{ height: 36 }}
+                                    disabled={mutationBusy}
                                     onClick={() => handleHitlDecision(focused.id, 'rejected')}
                                   >
                                     Dismiss
@@ -2359,7 +2417,7 @@ export default function StudioPage() {
                                   <button
                                     type="button"
                                     className={`vp-gate-apply ${canApply ? 'is-ready' : ''}`}
-                                    disabled={!canApply}
+                                    disabled={!canApply || mutationBusy}
                                     title={lockHint}
                                     onClick={() => handleApplyPatch(focused.id)}
                                   >

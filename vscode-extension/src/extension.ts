@@ -117,6 +117,10 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     const uri = resolveFindingUri(currentRun.repo_path, finding);
+    if (!uri) {
+      vscode.window.showWarningMessage(`Refusing to open path outside repository root: ${finding.path}`);
+      return;
+    }
     const doc = await vscode.workspace.openTextDocument(uri);
     const editor = await vscode.window.showTextDocument(doc);
     const line = Math.max(0, (finding.anchor?.start_line || 1) - 1);

@@ -11,6 +11,10 @@ export async function loginWithToken(token: string): Promise<{ user_id: string; 
   };
 }
 
-export async function logoutSession(): Promise<void> {
-  await apiFetch('/api/auth/logout', { method: 'POST' });
+export async function logoutSession(): Promise<boolean> {
+  const res = await apiFetch('/api/auth/logout', { method: 'POST' });
+  if (!res.ok) {
+    return false;
+  }
+  return true;
 }

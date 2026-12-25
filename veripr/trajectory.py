@@ -39,7 +39,11 @@ _ALLOWED_SQL_HEADS = {
     "STATS",
 }
 _FORBIDDEN_SQL_TOKENS = re.compile(
-    r"\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|CREATE|REPLACE|VACUUM|RESTORE|COMPACT|MERGE|COPY|EXPORT|IMPORT|ATTACH|DETACH|PRAGMA|CALL|EXEC|EXECUTE|GRANT|REVOKE|LOAD|INSTALL|SET|CHECKPOINT)\b",
+    r"\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|CREATE|REPLACE|VACUUM|RESTORE|COMPACT|MERGE|COPY|EXPORT|IMPORT|ATTACH|DETACH|PRAGMA|CALL|EXEC|EXECUTE|GRANT|REVOKE|LOAD|INSTALL|SET|CHECKPOINT|OUTFILE|DUMPFILE)\b",
+    re.IGNORECASE,
+)
+_FORBIDDEN_SQL_FUNCTIONS = re.compile(
+    r"\b(file|url|s3|hdfs|remote|load_extension)\s*\(",
     re.IGNORECASE,
 )
 
@@ -139,16 +143,16 @@ def validate_readonly_sql(sql: str) -> tuple[bool, str]:
     without_strings = _SQL_STRING_LITERAL_RE.sub("''", stripped)
     if ";" in without_strings:
         return False, "Multiple SQL statements per query are disallowed in read-only explorer mode."
-    if "--" in without_strings or "/*" in without_strings or "*/" in without_strings:
-        return False, "SQL comments (-- or /* */) are disallowed in read-only explorer mode."
+    if "--" in without_strings or "/*" in without_strings or "*/" in without_strings or "#" in without_strings:
+        return False, "SQL comments (--, /* */, or #) are disallowed in read-only explorer mode."
     first_word = re.split(r"\s+", stripped, maxsplit=1)[0].upper()
     if first_word not in _ALLOWED_SQL_HEADS:
         return (
             False,
             f"Unsupported statement {first_word!r}; allowed read/diagnostic prefixes: {', '.join(sorted(_ALLOWED_SQL_HEADS))}.",
         )
-    if _FORBIDDEN_SQL_TOKENS.search(without_strings):
-        return False, "Destructive or mutating SQL keywords are forbidden in Trajectory SQL Console."
+    if _FORBIDDEN_SQL_TOKENS.search(without_strings) or _FORBIDDEN_SQL_FUNCTIONS.search(without_strings):
+        return False, "Destructive, mutating, or external-I/O SQL keywords/functions are forbidden in Trajectory SQL Console."
     return True, stripped
 
 
@@ -934,7 +938,19 @@ class VeriPRTrajectLayer:
                 except Exception:
                     tdb_cache = {}
                 try:
-                    tdb_branches = client.list_branches().get("branches") or []
+                    raw_branches = client.list_branches().get("branches") or []
+                    if memory is not None and run.owner_id and run.owner_id != "local":
+                        owner_runs = memory.list_runs(limit=500, owner_id=run.owner_id)
+                        allowed_branch_names = {"main"} | {
+                            str(r.get("branch_name") or "") for r in owner_runs if r.get("branch_name")
+                        }
+                        tdb_branches = [
+                            b
+                            for b in raw_branches
+                            if (b.get("name") if isinstance(b, dict) else str(b)) in allowed_branch_names
+                        ]
+                    else:
+                        tdb_branches = raw_branches
                 except Exception:
                     tdb_branches = []
             except Exception as exc:
@@ -946,7 +962,7 @@ class VeriPRTrajectLayer:
 
         parent_trace = ""
         if memory is not None and run.parent_run_id:
-            p = memory.get_run(run.parent_run_id)
+            p = memory.get_run(run.parent_run_id, owner_id=run.owner_id)
             if p:
                 parent_trace = canonical_trace_id(p.trace_id, p.run_id)
 

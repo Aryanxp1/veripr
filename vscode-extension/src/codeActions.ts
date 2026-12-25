@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { findingLineRange, isFindingApplyEligible } from './client';
+import { findingLineRange, isFindingApplyEligible, resolveSafeFindingPath } from './client';
 import type { ReviewRun } from './types';
 
 export class VeriPRCodeActionProvider implements vscode.CodeActionProvider {
@@ -21,8 +21,8 @@ export class VeriPRCodeActionProvider implements vscode.CodeActionProvider {
 
     for (const f of this.run.findings) {
       if (f.status !== 'verified') continue;
-      const rel = (f.anchor?.resolved_path || f.path).replace(/^[/\\]+/, '');
-      if (path.resolve(this.run.repo_path, rel).toLowerCase() !== docNorm) continue;
+      const safePath = resolveSafeFindingPath(this.run.repo_path, f);
+      if (!safePath || safePath.toLowerCase() !== docNorm) continue;
       const span = findingLineRange(f);
       if (range.end.line < span.start || range.start.line > span.end) continue;
 

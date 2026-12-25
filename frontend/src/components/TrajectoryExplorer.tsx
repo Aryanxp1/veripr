@@ -193,6 +193,8 @@ export default function TrajectoryExplorer({
   const [demoQuestion, setDemoQuestion] = useState('');
 
   const refreshSeq = useRef(0);
+  const sqlSeqRef = useRef(0);
+  const branchAbortRef = useRef<AbortController | null>(null);
 
   const refreshData = useCallback(async () => {
     const seq = ++refreshSeq.current;
@@ -237,6 +239,10 @@ export default function TrajectoryExplorer({
 
   useEffect(() => {
     refreshData();
+    return () => {
+      branchAbortRef.current?.abort();
+      branchAbortRef.current = null;
+    };
   }, [refreshData]);
 
   useEffect(() => {
@@ -272,6 +278,7 @@ export default function TrajectoryExplorer({
     const q = (customSql ?? sqlText).trim();
     if (!q) return;
     if (customSql) setSqlText(customSql);
+    const seq = ++sqlSeqRef.current;
     setSqlBusy(true);
     setSqlErr('');
     try {
@@ -279,17 +286,23 @@ export default function TrajectoryExplorer({
         method: 'POST',
         body: JSON.stringify({ sql: q }),
       });
+      if (seq !== sqlSeqRef.current) return;
       setSqlResult(res);
     } catch (err) {
+      if (seq !== sqlSeqRef.current) return;
       setSqlResult(null);
       setSqlErr(err instanceof Error ? err.message : 'SQL query failed');
     } finally {
-      setSqlBusy(false);
+      if (seq === sqlSeqRef.current) setSqlBusy(false);
     }
   }
 
   async function handleBranchExecute(opts?: { step?: number; model?: string; rule?: string; prompt?: string }) {
     if (!runId) return;
+    branchAbortRef.current?.abort();
+    const ac = new AbortController();
+    branchAbortRef.current = ac;
+
     const targetStep = opts?.step ?? fromStep;
     const targetModel = (opts?.model ?? branchModel).trim() || undefined;
     const targetRule = (opts?.rule ?? rulePreset).trim() || undefined;
@@ -311,6 +324,7 @@ export default function TrajectoryExplorer({
           rule_preset: targetRule,
           prompt_override: targetPrompt,
         }),
+        signal: ac.signal,
       });
       if (!res.ok || !res.body) {
         const text = await res.text();
@@ -324,6 +338,10 @@ export default function TrajectoryExplorer({
       let payloadOut: { run: Record<string, unknown>; diff: TrajectoryDiffPayload } | null = null;
 
       while (true) {
+        if (ac.signal.aborted) {
+          await reader.cancel();
+          return;
+        }
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -337,7 +355,13 @@ export default function TrajectoryExplorer({
             else if (ln.startsWith('data:')) dataStr += ln.slice(5).trim();
           }
           if (!dataStr) continue;
-          const obj = JSON.parse(dataStr);
+          let obj: Record<string, unknown>;
+          try {
+            obj = JSON.parse(dataStr) as Record<string, unknown>;
+          } catch {
+            await reader.cancel();
+            throw new Error('Malformed branch event received from stream.');
+          }
           if (evt === 'step') {
             const st = String(obj.stage || '');
             const line = st === 'round'
@@ -349,22 +373,27 @@ export default function TrajectoryExplorer({
                   : JSON.stringify(obj);
             setBranchLogs((prev) => [...prev.slice(-10), line]);
           } else if (evt === 'complete') {
-            payloadOut = obj;
+            payloadOut = obj as unknown as { run: Record<string, unknown>; diff: TrajectoryDiffPayload };
           } else if (evt === 'error') {
-            throw new Error(obj.detail || 'Counterfactual branch failed');
+            throw new Error(String(obj.detail || 'Counterfactual branch failed'));
           }
         }
       }
 
+      if (ac.signal.aborted) return;
       if (!payloadOut) throw new Error('Branch stream ended without completion payload.');
       setDiffResult(payloadOut.diff);
       setNotice(`Completed live counterfactual branch ${payloadOut.diff.branch.branch_name} (${payloadOut.diff.branch.run_id}).`);
       await refreshData();
       onBranchCreated?.();
     } catch (err) {
+      if (ac.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
       setErrMsg(err instanceof Error ? err.message : 'Counterfactual branch failed');
     } finally {
-      setBranchBusy(false);
+      if (branchAbortRef.current === ac) {
+        branchAbortRef.current = null;
+        setBranchBusy(false);
+      }
     }
   }
 
@@ -661,15 +690,32 @@ export default function TrajectoryExplorer({
                 />
               </div>
 
-              <button
-                type="button"
-                className="ocr-btn ocr-btn-primary"
-                style={{ height: 36 }}
-                disabled={branchBusy}
-                onClick={() => handleBranchExecute()}
-              >
-                {branchBusy ? 'Executing Live Counterfactual Re-Run…' : `Execute Live Branch from Step #${fromStep}`}
-              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="ocr-btn ocr-btn-primary"
+                  style={{ height: 36, flex: 1 }}
+                  disabled={branchBusy}
+                  onClick={() => handleBranchExecute()}
+                >
+                  {branchBusy ? 'Executing Live Counterfactual Re-Run…' : `Execute Live Branch from Step #${fromStep}`}
+                </button>
+                {branchBusy && (
+                  <button
+                    type="button"
+                    className="ocr-btn ocr-btn-danger"
+                    style={{ height: 36 }}
+                    onClick={() => {
+                      branchAbortRef.current?.abort();
+                      branchAbortRef.current = null;
+                      setBranchBusy(false);
+                      setNotice('Cancelled counterfactual branch.');
+                    }}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
             </div>
 
             {timeline.trajectdb_scores.length > 0 && (
@@ -817,6 +863,7 @@ export default function TrajectoryExplorer({
             <button
               key={p.id}
               type="button"
+              disabled={sqlBusy}
               className={`ocr-filter-chip ${sqlText.trim() === p.sql.trim() ? 'is-active' : ''}`}
               onClick={() => handleRunSql(p.sql)}
             >

@@ -505,6 +505,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     const tid = traceIdInput.trim();
     const step = explicitStep ?? replayStep;
     if (!tid) return;
+    const seq = inspectSeq.current;
     setReplayStep(step);
     setTraceErr('');
     try {
@@ -512,9 +513,11 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         `/api/v1/replay/${encodeURIComponent(tid)}/${encodeURIComponent(String(step))}`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
+      if (seq !== inspectSeq.current) return;
       setReplayOut(plan);
       setInspectorTab('replay');
     } catch (err) {
+      if (seq !== inspectSeq.current) return;
       setTraceErr(err instanceof Error ? err.message : 'Replay plan creation failed');
     }
   }

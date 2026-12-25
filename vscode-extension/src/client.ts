@@ -1,4 +1,31 @@
+import * as path from 'path';
 import type { FindingItem, HealthInfo, ReviewRun, SandboxVerificationInfo } from './types';
+
+export function escapeHoverMarkdown(text: string): string {
+  return String(text || '').replace(/([\\[\]()*_`<>])/g, '\\$1');
+}
+
+export function resolveSafeFindingPath(repoPath: string, finding: FindingItem): string | null {
+  const raw = String(finding.anchor?.resolved_path || finding.path || '').trim();
+  if (!raw || raw.includes('\0')) {
+    return null;
+  }
+  const normalizedRaw = raw.replace(/\\/g, '/');
+  if (
+    path.isAbsolute(raw) ||
+    path.posix.isAbsolute(normalizedRaw) ||
+    /^[A-Za-z]:/.test(normalizedRaw)
+  ) {
+    return null;
+  }
+  const repoRoot = path.resolve(repoPath);
+  const resolved = path.resolve(repoRoot, normalizedRaw);
+  const rel = path.relative(repoRoot, resolved);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return null;
+  }
+  return resolved;
+}
 
 export function humanCheckLabel(f: FindingItem): string {
   const ev = f.eval_verdict;

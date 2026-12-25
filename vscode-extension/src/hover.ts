@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { findingLineRange, humanCheckLabel, isFindingApplyEligible } from './client';
+import { escapeHoverMarkdown, findingLineRange, humanCheckLabel, isFindingApplyEligible, resolveSafeFindingPath } from './client';
 import type { ReviewRun } from './types';
 
 function cmdLink(command: string, arg: unknown): string {
@@ -19,20 +19,29 @@ export class VeriPRHoverProvider implements vscode.HoverProvider {
     const docNorm = path.resolve(document.uri.fsPath).toLowerCase();
     const matches = this.run.findings.filter((f) => {
       if (f.status !== 'verified') return false;
-      const rel = (f.anchor?.resolved_path || f.path).replace(/^[/\\]+/, '');
-      if (path.resolve(this.run!.repo_path, rel).toLowerCase() !== docNorm) return false;
+      const safePath = resolveSafeFindingPath(this.run!.repo_path, f);
+      if (!safePath || safePath.toLowerCase() !== docNorm) return false;
       const { start, end } = findingLineRange(f);
       return position.line >= start && position.line <= end;
     });
     if (matches.length === 0) return null;
 
     const md = new vscode.MarkdownString(undefined, true);
-    md.isTrusted = true;
+    md.isTrusted = {
+      enabledCommands: [
+        'veripr.inspectFinding',
+        'veripr.approveFinding',
+        'veripr.verifyFindingDocker',
+        'veripr.applyVerifiedFix',
+      ],
+    };
     for (const f of matches) {
-      const cites = (f.citations || []).map((c) => `\`[[${c}]]\``).join(' ') || '—';
-      md.appendMarkdown(`**VeriPR [${f.severity.toUpperCase()}]** · ${f.title}\n\n`);
-      md.appendMarkdown(`\`${humanCheckLabel(f)}\` · Evidence: ${cites}\n\n`);
-      md.appendMarkdown(`${f.content}\n\n`);
+      const cites = (f.citations || []).map((c) => `\`[[${escapeHoverMarkdown(c)}]]\``).join(' ') || '—';
+      md.appendMarkdown(
+        `**VeriPR [${escapeHoverMarkdown(f.severity.toUpperCase())}]** · ${escapeHoverMarkdown(f.title)}\n\n`,
+      );
+      md.appendMarkdown(`\`${escapeHoverMarkdown(humanCheckLabel(f))}\` · Evidence: ${cites}\n\n`);
+      md.appendMarkdown(`${escapeHoverMarkdown(f.content)}\n\n`);
       if (f.existing_code || f.suggestion_code) {
         const diffLines: string[] = [];
         if (f.existing_code) diffLines.push(...f.existing_code.split('\n').map((l) => `- ${l}`));

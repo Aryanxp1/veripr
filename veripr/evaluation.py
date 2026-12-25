@@ -167,7 +167,8 @@ def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: b
                         with _TURING_RL_LOCK:
                             _TURING_RL_UNTIL = time.monotonic() + _compute_rate_limit_cooldown_s(str(exc))
                             _TURING_RL_REASON = clean_note
-                    return _run_local(clean_note)
+                        return _run_local(clean_note)
+                    raise RuntimeError(f"Turing evaluator error: {clean_note}") from exc
                 raise
 
             res_err = getattr(res, "error", None)
@@ -187,7 +188,8 @@ def _run_fi_metric(eval_name: str, *, engine: str, model: str | None, augment: b
                     with _TURING_RL_LOCK:
                         _TURING_RL_UNTIL = time.monotonic() + _compute_rate_limit_cooldown_s(err_note)
                         _TURING_RL_REASON = clean_note
-                return _run_local(clean_note)
+                    return _run_local(clean_note)
+                raise RuntimeError(f"Turing evaluator error: {clean_note}")
 
             score = float(res.score) if res.score is not None else 0.0
             passed = bool(res.passed) if res.passed is not None else score >= 0.5

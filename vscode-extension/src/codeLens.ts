@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { findingLineRange, humanCheckLabel, isFindingApplyEligible } from './client';
-import type { FindingItem, ReviewRun } from './types';
+import { findingLineRange, humanCheckLabel, isFindingApplyEligible, resolveSafeFindingPath } from './client';
+import type { ReviewRun } from './types';
 
 function normalizeFsPath(p: string): string {
   return path.resolve(p).toLowerCase();
@@ -28,9 +28,8 @@ export class VeriPRCodeLensProvider implements vscode.CodeLensProvider {
       if (f.status !== 'verified') {
         continue;
       }
-      const rel = (f.anchor?.resolved_path || f.path).replace(/^[/\\]+/, '');
-      const fullNorm = normalizeFsPath(path.resolve(this.run.repo_path, rel));
-      if (fullNorm !== docNorm) {
+      const safePath = resolveSafeFindingPath(this.run.repo_path, f);
+      if (!safePath || normalizeFsPath(safePath) !== docNorm) {
         continue;
       }
       const { start } = findingLineRange(f);

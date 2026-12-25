@@ -12,6 +12,13 @@ from .models import DiffFile, ObservationRecord
 from .rules import TeamRuleEngine
 
 _OBS_RE = re.compile(r"\[\[(obs-[0-9]{6})\]\]")
+_EXCERPT_PREFIX_RE = re.compile(r"^\s*\d+\s*(?:[+|:\-]\s*|\t+)")
+_WS_NORM_RE = re.compile(r"\s+")
+
+
+def _normalize_code_line(line: str) -> str:
+    stripped = _EXCERPT_PREFIX_RE.sub("", line or "")
+    return _WS_NORM_RE.sub(" ", stripped).strip()
 
 
 def extract_observation_ids(text: str) -> list[str]:
@@ -79,19 +86,51 @@ class ObservationLedger:
     def all_records(self) -> list[ObservationRecord]:
         return list(self._ordered)
 
-    def validate_citations(self, citations: list[str], markdown_text: str = "") -> tuple[bool, list[str], str]:
-        """Verify all cited [[obs-xxxxxx]] exist in this run and succeeded."""
+    def validate_citations(
+        self,
+        citations: list[str],
+        markdown_text: str = "",
+        *,
+        existing_code: str = "",
+    ) -> tuple[bool, list[str], str]:
+        """Verify all cited [[obs-xxxxxx]] exist in this run, succeeded, and ground existing_code."""
         if has_malformed_citation(markdown_text):
             return False, citations, "malformed [[obs-...]] citation syntax"
         merged = list(dict.fromkeys([*citations, *extract_observation_ids(markdown_text)]))
         if not merged:
             return False, [], "finding or report lacks any [[obs-xxxxxx]] observation citation"
+        cited_records: list[ObservationRecord] = []
         for oid in merged:
             rec = self._records.get(oid)
             if rec is None:
                 return False, merged, f"cited observation {oid} does not exist in run ledger"
             if not rec.ok or rec.error_class:
                 return False, merged, f"cited observation {oid} failed ({rec.error_class})"
+            cited_records.append(rec)
+        if existing_code.strip():
+            code_lines = [
+                norm
+                for raw in existing_code.splitlines()
+                if (norm := _normalize_code_line(raw))
+            ]
+            if code_lines:
+                meaningful = [ln for ln in code_lines if len(ln) >= 6] or code_lines
+                excerpt_lines: set[str] = set()
+                excerpt_blob_parts: list[str] = []
+                for rec in cited_records:
+                    for raw_ln in (rec.excerpt or "").splitlines():
+                        nl = _normalize_code_line(raw_ln)
+                        if nl:
+                            excerpt_lines.add(nl)
+                            excerpt_blob_parts.append(nl)
+                excerpt_blob = "\n".join(excerpt_blob_parts)
+                grounded = any((ln in excerpt_lines or ln in excerpt_blob) for ln in meaningful)
+                if not grounded:
+                    return (
+                        False,
+                        merged,
+                        "quoted existing_code is not grounded in any cited observation excerpt",
+                    )
         return True, merged, "all cited observations verified"
 
     def context_for_citations(self, citations: list[str]) -> str:

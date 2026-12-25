@@ -444,9 +444,25 @@ def load_git_diff(
     elif mode == "range":
         b_ref = validate_git_ref(base_ref or "HEAD~1", label="base_ref")
         h_ref = validate_git_ref(head_ref or "HEAD", label="head_ref")
-        raw_diff = _run_git(repo_dir, ["diff", "--unified=5", f"{b_ref}..{h_ref}", "--"])
-        label = f"{b_ref}..{h_ref}"
-        old_ref, new_ref = b_ref, h_ref
+        mb_proc = subprocess.run(
+            ["git", "merge-base", b_ref, h_ref],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+        merge_base = mb_proc.stdout.strip() if mb_proc.returncode == 0 else ""
+        if merge_base:
+            raw_diff = _run_git(repo_dir, ["diff", "--unified=5", f"{b_ref}...{h_ref}", "--"])
+            label = f"{b_ref}...{h_ref}"
+            old_ref, new_ref = merge_base, h_ref
+        else:
+            raw_diff = _run_git(repo_dir, ["diff", "--unified=5", f"{b_ref}..{h_ref}", "--"])
+            label = f"{b_ref}..{h_ref}"
+            old_ref, new_ref = b_ref, h_ref
     elif mode == "staged":
         raw_diff = _run_git(repo_dir, ["diff", "--cached", "--unified=5"])
         label = "staged changes"
@@ -461,16 +477,25 @@ def load_git_diff(
             label = "staged changes"
             old_ref, new_ref = "HEAD", None
 
-    files = parse_unified_diff(raw_diff)
-    for df in files:
-        if df.is_binary:
+    inc_norms = [p.strip().replace("\\", "/").strip("/") for p in (include_paths or []) if p.strip()]
+    exc_globs = [g.strip().replace("\\", "/") for g in (exclude_globs or []) if g.strip()]
+    files: list[DiffFile] = []
+    for df in parse_unified_diff(raw_diff):
+        rel = df.display_path
+        if is_sensitive_repo_path(rel):
             continue
-        if df.old_path and df.old_path != "/dev/null" and _has_git_commit(repo_dir, old_ref):
-            df.old_content = _try_git_show(repo_dir, old_ref, df.old_path)
-        if df.new_path and df.new_path != "/dev/null":
-            if new_ref is None:
-                df.new_content = _read_worktree_file(repo_dir, df.new_path)
-            else:
-                df.new_content = _try_git_show(repo_dir, new_ref, df.new_path)
+        if inc_norms and not any(rel == inc or rel.startswith(inc + "/") or fnmatch.fnmatch(rel, inc) for inc in inc_norms):
+            continue
+        if exc_globs and any(fnmatch.fnmatch(rel, ex) for ex in exc_globs):
+            continue
+        if not df.is_binary:
+            if df.old_path and df.old_path != "/dev/null" and _has_git_commit(repo_dir, old_ref):
+                df.old_content = _try_git_show(repo_dir, old_ref, df.old_path)
+            if df.new_path and df.new_path != "/dev/null":
+                if new_ref is None:
+                    df.new_content = _read_worktree_file(repo_dir, df.new_path)
+                else:
+                    df.new_content = _try_git_show(repo_dir, new_ref, df.new_path)
+        files.append(df)
 
     return files, label

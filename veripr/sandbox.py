@@ -36,6 +36,8 @@ def is_sandbox_disabled_on_public_deploy() -> bool:
     """Return True on public cloud deployments or when execution is explicitly disabled."""
     if os.getenv("VERIPR_DISABLE_SANDBOX_EXEC") == "1":
         return True
+    if os.getenv("VERIPR_PUBLIC_DEPLOY") == "1":
+        return True
     if os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_HOSTNAME"):
         return True
     if os.getenv("VERIPR_DISALLOW_LOCAL_PATHS") == "1":
@@ -136,6 +138,8 @@ def _build_docker_run_cmd(
         [
             "--network=none",
             "--read-only",
+            "--user",
+            "65534:65534",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges:true",
             "--pids-limit=128",

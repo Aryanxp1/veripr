@@ -29,7 +29,12 @@ export default function PairScreen({
     setError('');
     try {
       const parsed = parsePairingInput(codeOrQr, cloudUrl);
-      if (!parsed.cloudUrl.startsWith('http')) {
+      const isHttps = parsed.cloudUrl.startsWith('https://');
+      const isDevLoopback =
+        typeof __DEV__ !== 'undefined' &&
+        __DEV__ &&
+        /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(parsed.cloudUrl);
+      if (!isHttps && !isDevLoopback) {
         throw new Error('Enter a valid Cloud Control Plane URL (https://...).');
       }
       if (!parsed.pairingCode) {

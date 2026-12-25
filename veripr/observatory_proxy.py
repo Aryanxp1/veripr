@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import sys
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
@@ -30,7 +32,7 @@ def allowed_hosts() -> set[str]:
 
 def is_allowed_host(host_header: str) -> bool:
     if not host_header:
-        return True
+        return False
     allowed = allowed_hosts()
     if "*" in allowed or host_header in allowed:
         return True
@@ -58,9 +60,19 @@ def is_desktop_ui_origin(origin: str) -> bool:
         return True
     if scheme == "tauri" and host == "localhost" and port is None:
         return True
-    if scheme in {"http", "https"} and host == "tauri.localhost":
+    if scheme in {"http", "https"} and host == "tauri.localhost" and port in {None, 80, 443}:
         return True
     return False
+
+
+def _effective_port(scheme: str, port: int | None) -> int | None:
+    if port is not None:
+        return port
+    if scheme == "http":
+        return 80
+    if scheme == "https":
+        return 443
+    return None
 
 
 def is_same_origin_request(request: Request) -> bool:
@@ -73,16 +85,31 @@ def is_same_origin_request(request: Request) -> bool:
     parsed = urlparse(origin)
     origin_scheme = (parsed.scheme or "").strip().lower()
     origin_host = (parsed.hostname or "").strip().lower()
+    try:
+        origin_port = _effective_port(origin_scheme, parsed.port)
+    except ValueError:
+        return False
     if not origin_host:
         return False
     if os.getenv("VERIPR_DESKTOP_MODE") == "1" and is_desktop_ui_origin(origin):
         return True
-    host_header = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
-    if host_header == "testserver":
+    host_raw = (request.headers.get("host") or "").strip()
+    if not host_raw:
+        return False
+    host_parsed = urlparse(f"http://{host_raw}")
+    host_name = (host_parsed.hostname or "").strip().lower()
+    try:
+        host_port = host_parsed.port
+    except ValueError:
+        return False
+    if not host_name:
+        return False
+    if host_name == "testserver":
         return origin_host in allowed_hosts() or origin_host in _LOOPBACK_HOSTS
-    if host_header in _LOOPBACK_HOSTS:
-        return origin_host in _LOOPBACK_HOSTS
-    return origin_host == host_header
+    if host_port is None:
+        req_scheme = (request.url.scheme or "http").strip().lower()
+        host_port = _effective_port(req_scheme, None)
+    return origin_host == host_name and origin_port == host_port
 
 _HOP_BY_HOP_HEADERS = {
     "connection",
@@ -165,6 +192,46 @@ def _observatory_html(request: Request) -> str:
     return html.replace("</head>", snippet + "\n</head>", 1)
 
 
+_PROXY_GET_EXACT = {"health", "api/v1/stats", "api/v1/autocomplete", "api/v1/branches"}
+_PROXY_GET_TRACE_RE = re.compile(r"^api/v1/traces/[A-Za-z0-9._-]+/(tree|timeline|cache)$")
+_PROXY_POST_READ_EXACT = {
+    "api/v1/search",
+    "api/v1/search/hybrid",
+    "api/v1/clusters",
+    "api/v1/failures/cluster",
+    "api/v1/branches/diff",
+    "api/v1/experiments/diff",
+}
+_PROXY_POST_REPLAY_RE = re.compile(r"^api/v1/replay/[A-Za-z0-9._-]+/[0-9]+$")
+_PROXY_POST_INGEST_EXACT = {"v1/traces", "api/v1/spans", "api/v1/scores", "api/v1/branches"}
+_PROXY_POST_BRANCH_SPANS_RE = re.compile(r"^api/v1/branches/[A-Za-z0-9._%-]+/spans$")
+
+
+def _authorize_observatory_request(request: Request) -> JSONResponse | None:
+    from .security import auth_is_required, resolve_request_principal
+
+    if not auth_is_required():
+        return None
+    principal, auth_msg = resolve_request_principal(request)
+    if principal is None:
+        return JSONResponse({"detail": auth_msg or "Authentication required."}, status_code=401)
+    if principal.auth_method == "device" or not principal.is_admin:
+        return JSONResponse(
+            {"detail": "Forbidden: Observatory proxy requires admin privileges."},
+            status_code=403,
+        )
+    return None
+
+
+def _validate_ch_query(sql_text: str) -> JSONResponse | None:
+    from .trajectory import validate_readonly_sql
+
+    ok_sql, sql_msg = validate_readonly_sql(sql_text)
+    if not ok_sql:
+        return JSONResponse({"detail": sql_msg}, status_code=400)
+    return None
+
+
 def create_observatory_proxy_app(upstream_url: str = "http://127.0.0.1:4319") -> FastAPI:
     app = FastAPI(title="TrajectDB Observatory (VeriPR)", docs_url=None, redoc_url=None)
     if _ASSETS_DIR.is_dir():
@@ -208,6 +275,17 @@ def create_observatory_proxy_app(upstream_url: str = "http://127.0.0.1:4319") ->
             html_file = _WEB_DIR / "index.html"
             if html_file.is_file():
                 return HTMLResponse(_observatory_html(request))
+        denied = _authorize_observatory_request(request)
+        if denied is not None:
+            return denied
+        query_sql = str(request.query_params.get("query") or "")
+        if not query_sql and request.method.upper() == "POST":
+            raw_body = await request.body()
+            query_sql = raw_body.decode("utf-8", errors="replace").strip()
+        if query_sql:
+            bad = _validate_ch_query(query_sql)
+            if bad is not None:
+                return bad
         return await forward_trajectdb_request(request, upstream_url, "/")
 
     @app.get("/ui", response_class=HTMLResponse)
@@ -223,7 +301,63 @@ def create_observatory_proxy_app(upstream_url: str = "http://127.0.0.1:4319") ->
 
     @app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
     async def proxy_all(full_path: str, request: Request) -> Response:
-        return await forward_trajectdb_request(request, upstream_url, f"/{full_path}")
+        clean = full_path.strip("/")
+        if ".." in clean.split("/") or clean == "mcp" or clean.startswith("mcp/"):
+            return JSONResponse({"detail": f"Endpoint /{clean} is not exposed by Observatory proxy."}, status_code=403)
+        denied = _authorize_observatory_request(request)
+        if denied is not None:
+            return denied
+
+        method = request.method.upper()
+        if method == "GET":
+            if clean not in _PROXY_GET_EXACT and not _PROXY_GET_TRACE_RE.match(clean):
+                return JSONResponse(
+                    {"detail": f"Endpoint GET /{clean} is not exposed by Observatory proxy."},
+                    status_code=403,
+                )
+        elif method == "POST":
+            if clean == "api/v1/query":
+                raw_body = await request.body()
+                try:
+                    payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                except Exception:
+                    return JSONResponse({"detail": "Invalid JSON payload for /api/v1/query."}, status_code=400)
+                sql_text = str(payload.get("query") or payload.get("sql") or "")
+                bad = _validate_ch_query(sql_text)
+                if bad is not None:
+                    return bad
+            elif clean == "api/v1/admin/compact":
+                if os.getenv("VERIPR_ALLOW_ADMIN_PROXY") != "1":
+                    return JSONResponse(
+                        {"detail": "Compaction requires VERIPR_ALLOW_ADMIN_PROXY=1."},
+                        status_code=403,
+                    )
+            elif clean.startswith("api/v1/admin/"):
+                return JSONResponse(
+                    {"detail": f"Admin endpoint POST /{clean} is forbidden."},
+                    status_code=403,
+                )
+            elif clean in _PROXY_POST_READ_EXACT or _PROXY_POST_REPLAY_RE.match(clean):
+                pass
+            elif clean in _PROXY_POST_INGEST_EXACT or _PROXY_POST_BRANCH_SPANS_RE.match(clean):
+                # Allow SDK/OTLP ingest only from non-browser clients (no Origin header)
+                if (request.headers.get("origin") or "").strip():
+                    return JSONResponse(
+                        {"detail": "Browser-originated writes to Observatory ingest endpoints are forbidden."},
+                        status_code=403,
+                    )
+            else:
+                return JSONResponse(
+                    {"detail": f"Endpoint POST /{clean} is not exposed by Observatory proxy."},
+                    status_code=403,
+                )
+        else:
+            return JSONResponse(
+                {"detail": f"HTTP {method} is not allowed on Observatory proxy."},
+                status_code=403,
+            )
+
+        return await forward_trajectdb_request(request, upstream_url, f"/{clean}")
 
     return app
 

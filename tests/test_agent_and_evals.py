@@ -246,9 +246,10 @@ def test_benchmark_runner_and_cloud_fallback(monkeypatch) -> None:
     assert report["veripr_hallucinations_caught"] == 12
     assert len(report["ablation"]) == 3
 
-    # Ensure Turing cloud template failure falls back cleanly to local metric
+    # Ensure non-429 Turing cloud failures fail closed (never silently fall back to local pass)
+    import pytest
+
     from veripr import evaluation
-    from veripr.models import AnchorResult, DiffFile, Finding
 
     class _FakeResult:
         def __init__(self, status="completed", score=0.9, reason="ok", error=None):
@@ -260,14 +261,37 @@ def test_benchmark_runner_and_cloud_fallback(monkeypatch) -> None:
 
     calls = []
 
-    def _fake_evaluate(eval_name=None, **kwargs):
+    def _fake_timeout(eval_name=None, **kwargs):
         calls.append((eval_name, kwargs.get("engine")))
         if kwargs.get("engine") == "turing":
             return _FakeResult(status="failed", score=0.0, error="timeout")
         return _FakeResult(status="completed", score=0.85, reason="local ok")
 
     evaluation._reset_turing_rate_limit_cache()
-    monkeypatch.setattr("fi.evals.evaluate", _fake_evaluate)
+    monkeypatch.setattr("fi.evals.evaluate", _fake_timeout)
+    with pytest.raises(RuntimeError, match="Turing evaluator error: timeout"):
+        evaluation._run_fi_metric(
+            "groundedness",
+            engine="turing",
+            model="turing_flash",
+            augment=False,
+            input="q",
+            output="o",
+            context="c",
+        )
+    assert calls == [("groundedness", "turing")]
+
+    # Ensure HTTP 429 rate-limit responses still fall back transparently to local heuristics
+    rl_calls = []
+
+    def _fake_rl(eval_name=None, **kwargs):
+        rl_calls.append((eval_name, kwargs.get("engine")))
+        if kwargs.get("engine") == "turing":
+            return _FakeResult(status="failed", score=0.0, error="429 rate_limit exceeded")
+        return _FakeResult(status="completed", score=0.85, reason="local ok")
+
+    evaluation._reset_turing_rate_limit_cache()
+    monkeypatch.setattr("fi.evals.evaluate", _fake_rl)
     score, passed, reason, used_engine = evaluation._run_fi_metric(
         "groundedness",
         engine="turing",
@@ -280,7 +304,8 @@ def test_benchmark_runner_and_cloud_fallback(monkeypatch) -> None:
     assert used_engine == "local"
     assert passed is True
     assert "fallback(local)" in reason
-    assert calls == [("groundedness", "turing"), ("groundedness", "local")]
+    assert rl_calls == [("groundedness", "turing"), ("groundedness", "local")]
+    evaluation._reset_turing_rate_limit_cache()
 
 
 def test_gemini_extra_content_preserved_and_sse_events(tmp_path: Path) -> None:

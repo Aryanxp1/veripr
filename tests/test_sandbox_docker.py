@@ -138,9 +138,13 @@ def test_sandbox_disabled_on_public_deploy_and_unverified_without_docker(
     assert http_res.status_code == 403
     assert "disabled on public deployments" in http_res.json()["detail"].lower()
 
-    health = client.get("/api/health").json()
-    assert health["sandbox_disabled_public"] is True
-    assert health["sandbox_docker_available"] is False
+    unauth_health = client.get("/api/health").json()
+    assert unauth_health["sandbox_disabled_public"] is True
+    assert "sandbox_docker_available" not in unauth_health
+
+    auth_health = client.get("/api/health", headers={"Authorization": "Bearer pub-admin-tok"}).json()
+    assert auth_health["sandbox_disabled_public"] is True
+    assert auth_health["sandbox_docker_available"] is False
 
 
 def test_sandbox_docker_runner_states_verified_failed_and_runtime_error(

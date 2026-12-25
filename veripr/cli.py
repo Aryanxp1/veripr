@@ -329,18 +329,39 @@ _HOOK_START = "# VERIPR_PRE_COMMIT_HOOK_START"
 _HOOK_END = "# VERIPR_PRE_COMMIT_HOOK_END"
 
 
+def _resolve_hooks_dir(repo_dir: Path) -> Path | None:
+    import subprocess
+
+    proc = subprocess.run(
+        ["git", "rev-parse", "--git-path", "hooks"],
+        cwd=str(repo_dir),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        raw = Path(proc.stdout.strip())
+        return raw if raw.is_absolute() else (repo_dir / raw).resolve()
+    git_dir = repo_dir / ".git"
+    if git_dir.is_dir():
+        return git_dir / "hooks"
+    return None
+
+
 def _cmd_install_hook(args: argparse.Namespace) -> int:
     repo_dir = Path(args.repo).resolve()
-    git_dir = repo_dir / ".git"
-    if not git_dir.is_dir():
-        msg = f"Not a git repository (missing .git directory): {repo_dir}"
+    hooks_dir = _resolve_hooks_dir(repo_dir)
+    if hooks_dir is None:
+        msg = f"Not a git repository (missing .git directory or worktree): {repo_dir}"
         if args.json:
             print(json.dumps({"ok": False, "error": msg}))
         else:
             print(msg, file=sys.stderr)
         return 1
 
-    hooks_dir = git_dir / "hooks"
     hooks_dir.mkdir(parents=True, exist_ok=True)
     hook_path = hooks_dir / "pre-commit"
     backup_path = hooks_dir / "pre-commit.veripr.bak"
@@ -354,7 +375,7 @@ def _cmd_install_hook(args: argparse.Namespace) -> int:
             except OSError:
                 pass
             result = {"ok": True, "action": "restored_backup", "hook_path": str(hook_path)}
-        elif hook_path.is_file() and _HOOK_START in hook_path.read_text(encoding="utf-8", errors="replace"):
+        elif hook_path.is_file() and _HOOK_START.encode("utf-8") in hook_path.read_bytes():
             hook_path.unlink(missing_ok=True)
             result = {"ok": True, "action": "removed", "hook_path": str(hook_path)}
         else:
@@ -365,16 +386,20 @@ def _cmd_install_hook(args: argparse.Namespace) -> int:
             print(f"VeriPR pre-commit hook {result['action']}: {hook_path}")
         return 0
 
-    existing = hook_path.read_text(encoding="utf-8", errors="replace") if hook_path.is_file() else ""
-    already_managed = _HOOK_START in existing and _HOOK_END in existing
-    if existing and not already_managed and not backup_path.is_file():
-        backup_path.write_text(existing, encoding="utf-8")
+    existing_bytes = hook_path.read_bytes() if hook_path.is_file() else b""
+    already_managed = _HOOK_START.encode("utf-8") in existing_bytes and _HOOK_END.encode("utf-8") in existing_bytes
+    if existing_bytes and not already_managed and not backup_path.is_file():
+        backup_path.write_bytes(existing_bytes)
+        try:
+            backup_path.chmod(0o755)
+        except OSError:
+            pass
 
     fail_on = str(args.fail_on or "high").strip().lower()
     chain_line = (
         f'HOOK_DIR="$(dirname "$0")"\n'
         f'if [ -f "$HOOK_DIR/{backup_path.name}" ]; then\n'
-        f'  sh "$HOOK_DIR/{backup_path.name}" "$@" || exit $?\n'
+        f'  "$HOOK_DIR/{backup_path.name}" "$@" || exit $?\n'
         f"fi\n"
         if backup_path.is_file()
         else ""
@@ -647,10 +672,14 @@ def _cmd_post_github(args: argparse.Namespace) -> int:
     if run is None:
         print(f"Run not found: {args.run_id}", file=sys.stderr)
         return 1
+    ci_verified = bool(getattr(args, "ci_verified", False))
+    if ci_verified and not any(f.status == "verified" for f in run.findings):
+        print("No verified findings to post on GitHub PR.")
+        return 0
     ok, msg = post_github_pr_comment(
         args.pr,
         run.findings,
-        include_verified_pending=bool(getattr(args, "ci_verified", False)),
+        include_verified_pending=ci_verified,
     )
     if ok:
         print(msg)

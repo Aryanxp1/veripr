@@ -1,6 +1,5 @@
-import * as path from 'path';
 import * as vscode from 'vscode';
-import { findingLineRange, formatDiagnosticMessage } from './client';
+import { findingLineRange, formatDiagnosticMessage, resolveSafeFindingPath } from './client';
 import type { FindingItem, ReviewRun } from './types';
 
 function toSeverity(sev: string): vscode.DiagnosticSeverity {
@@ -14,9 +13,9 @@ function toSeverity(sev: string): vscode.DiagnosticSeverity {
   return vscode.DiagnosticSeverity.Information;
 }
 
-export function resolveFindingUri(repoPath: string, finding: FindingItem): vscode.Uri {
-  const rel = (finding.anchor?.resolved_path || finding.path).replace(/^[/\\]+/, '');
-  return vscode.Uri.file(path.resolve(repoPath, rel));
+export function resolveFindingUri(repoPath: string, finding: FindingItem): vscode.Uri | null {
+  const safePath = resolveSafeFindingPath(repoPath, finding);
+  return safePath ? vscode.Uri.file(safePath) : null;
 }
 
 export function applyRunDiagnostics(
@@ -33,6 +32,9 @@ export function applyRunDiagnostics(
       continue;
     }
     const uri = resolveFindingUri(run.repo_path, f);
+    if (!uri) {
+      continue;
+    }
     const { start, end } = findingLineRange(f);
     const range = new vscode.Range(start, 0, end, 240);
     const diag = new vscode.Diagnostic(range, formatDiagnosticMessage(f), toSeverity(f.severity));

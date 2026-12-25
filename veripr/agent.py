@@ -626,8 +626,9 @@ class VeriPRAgent:
             self.enable_fact_check = enable_fact_check
 
         try:
-            # Rule override from step 0 vs mid-trajectory branch preserving exact observation ledger & message prefix
-            use_mid_checkpoint = from_step > 0 and bool(parent_run.checkpoints) and not rule_preset
+            # Mid-trajectory branch preserves exact observation ledger & message prefix (including rule_preset overrides)
+            use_mid_checkpoint = from_step > 0 and bool(parent_run.checkpoints)
+            actual_from_step = 0
             seed_ledger: ObservationLedger | None = None
             seed_messages: list[dict[str, Any]] | None = None
             seed_candidates: list[Finding] | None = None
@@ -641,6 +642,7 @@ class VeriPRAgent:
                     if cp.step_index <= from_step and cp.messages_snapshot:
                         chosen_cp = cp
                 if chosen_cp is not None and chosen_cp.step_index > 0:
+                    actual_from_step = chosen_cp.step_index
                     obs_slice = parent_run.observations[: chosen_cp.obs_count]
                     seed_ledger = ObservationLedger.from_records(obs_slice)
                     seed_messages = _compact_messages(chosen_cp.messages_snapshot)
@@ -691,7 +693,7 @@ class VeriPRAgent:
                 parent_trace_id=parent_tid,
                 replay_meta=replay_meta,
                 branch_name=effective_branch,
-                from_step=from_step,
+                from_step=actual_from_step,
                 seed_ledger=seed_ledger,
                 seed_messages=seed_messages,
                 seed_candidates=seed_candidates,
@@ -990,7 +992,7 @@ class VeriPRAgent:
                     )
                     continue
 
-                # Add LLM round checkpoint first, then record tool checkpoints, attaching snapshot once per completed round.
+                # Add LLM round checkpoint first with pre-turn snapshot, then record tool checkpoints.
                 checkpoints.append(
                     TrajectoryStepCheckpoint(
                         step_index=next_step_idx,
@@ -999,6 +1001,7 @@ class VeriPRAgent:
                         label=f"Round {round_idx + 1} ({len(tool_calls)} tool call(s), {round_tokens} tok)",
                         obs_count=len(ledger.all_records()),
                         candidate_count=len(candidates),
+                        messages_snapshot=_compact_messages(messages[:-1]),
                         tokens=round_tokens,
                         duration_ms=round_dur_ms,
                         attributes={
@@ -1123,11 +1126,13 @@ class VeriPRAgent:
             for finding in candidates:
                 # 3A: Observation Citation Verification
                 cites_ok, merged_cites, cite_reason = ledger.validate_citations(
-                    finding.citations, f"{finding.title} {finding.content}"
+                    finding.citations,
+                    f"{finding.title} {finding.content}",
+                    existing_code=finding.existing_code,
                 )
                 finding.citations = merged_cites
 
-                # 3B: Deterministic Quote Anchor + Cross-file Relocation + LLM Re-location fallback
+                # 3B: Deterministic Quote Anchor + Cross-file Relocation + Overlap-Checked LLM Re-location fallback
                 with trace_span("anchor.resolve", {"finding.id": finding.id, "finding.path": finding.path}):
                     anchor = anchor_or_relocate(finding.existing_code, finding.path, diff_files)
                     if not anchor.anchored:
@@ -1139,11 +1144,15 @@ class VeriPRAgent:
                             completion_tokens += used_c
                             total_tokens += used_tokens
                             if reloc_snippet:
-                                retry_anchor = anchor_or_relocate(reloc_snippet, finding.path, diff_files)
-                                retry_anchor.relocation_retried = True
-                                if retry_anchor.anchored:
-                                    finding.existing_code = reloc_snippet
-                                    anchor = retry_anchor
+                                orig_toks = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", finding.existing_code or ""))
+                                new_toks = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", reloc_snippet))
+                                overlap_ok = bool(orig_toks) and (len(orig_toks & new_toks) / len(orig_toks)) >= 0.5
+                                if overlap_ok:
+                                    retry_anchor = anchor_or_relocate(reloc_snippet, finding.path, diff_files)
+                                    retry_anchor.relocation_retried = True
+                                    if retry_anchor.anchored:
+                                        finding.existing_code = reloc_snippet
+                                        anchor = retry_anchor
                     finding.anchor = anchor
                     if anchor.relocated and anchor.resolved_path:
                         finding.path = anchor.resolved_path

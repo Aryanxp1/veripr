@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import {
+  escapeHoverMarkdown,
   findingLineRange,
   formatDiagnosticMessage,
   humanCheckLabel,
   isFindingApplyEligible,
+  resolveSafeFindingPath,
   VeriPRClient,
 } from '../out/client.js';
 
@@ -152,4 +154,22 @@ test('VeriPRClient hits exact backend contract paths and unwraps verify/apply pa
 test('VeriPRClient reports clear startup guidance on connection failure', async () => {
   const client = new VeriPRClient('http://127.0.0.1:19999');
   await assert.rejects(() => client.health(), /Cannot reach VeriPR server.*start\.bat/i);
+});
+
+test('escapeHoverMarkdown neutralizes command-link injection', () => {
+  const raw = 'Bug [click](command:workbench.action.terminal.new) *bold* `x`';
+  const escaped = escapeHoverMarkdown(raw);
+  assert.doesNotMatch(escaped, /\]\(command:/);
+  assert.match(escaped, /\\\[click\\\]\\\(command:workbench\.action\.terminal\.new\\\)/);
+});
+
+test('resolveSafeFindingPath jails paths strictly to repository root', () => {
+  const repo = process.platform === 'win32' ? 'C:\\repo' : '/repo';
+  const ok = resolveSafeFindingPath(repo, baseFinding({ path: 'src/app.py', anchor: { anchored: false, resolved_path: '' } }));
+  assert.ok(ok && ok.toLowerCase().includes('src'));
+
+  for (const evil of ['../secret.txt', '../../etc/passwd', '/etc/passwd', 'C:/Windows/notepad.exe', '']) {
+    const res = resolveSafeFindingPath(repo, baseFinding({ path: evil, anchor: { anchored: false, resolved_path: '' } }));
+    assert.equal(res, null, `expected ${evil} to be blocked`);
+  }
 });

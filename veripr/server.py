@@ -69,6 +69,7 @@ from .security import (
     is_public_deployment,
     rate_limit_config,
     resolve_request_principal,
+    revoke_session_token,
     verify_token,
 )
 from .tools import ObservationLedger
@@ -323,7 +324,28 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             request.state.principal = principal
             is_public_route = (method, path) in _PUBLIC_API_ALLOWLIST or method == "OPTIONS"
             if not is_public_route and principal is None:
+                auth_lim, auth_win = rate_limit_config("auth")
+                allowed, _, retry_after = limiter.check(_rate_limit_key(request, None), "auth", auth_lim, auth_win)
+                if not allowed:
+                    return JSONResponse(
+                        {"detail": f"Rate limit exceeded for unauthenticated requests. Retry after {retry_after}s."},
+                        status_code=429,
+                        headers={
+                            "Retry-After": str(retry_after),
+                            "X-RateLimit-Limit": str(auth_lim),
+                            "X-RateLimit-Remaining": "0",
+                        },
+                    )
                 return JSONResponse({"detail": auth_msg or "Unauthorized"}, status_code=401)
+            if (
+                principal is not None
+                and principal.auth_method == "device"
+                and not (path.startswith("/api/cloud/") or path in {"/api/health", "/api/auth/me"})
+            ):
+                return JSONResponse(
+                    {"detail": "Forbidden: device tokens are restricted to /api/cloud/* endpoints."},
+                    status_code=403,
+                )
             bucket = classify_rate_limit_bucket(method, path)
             if bucket is not None:
                 lim, win = rate_limit_config(bucket)
@@ -417,6 +439,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/auth/logout")
     def auth_logout(request: Request) -> JSONResponse:
+        revoke_session_token(request.cookies.get(SESSION_COOKIE_NAME) or "")
         resp = JSONResponse({"ok": True})
         flags = _session_cookie_flags(request)
         resp.delete_cookie(
@@ -443,8 +466,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/api/health")
     def health(request: Request) -> dict[str, object]:
         principal: AuthPrincipal | None = getattr(request.state, "principal", None)
-        tdb_status = _cached_tdb_status()
         sb_disabled = is_sandbox_disabled_on_public_deploy()
+        if is_public_deployment() and principal is None:
+            return {
+                "ok": True,
+                "public_deploy": True,
+                "host_mutations_disabled": is_host_mutation_blocked(),
+                "auth_required": auth_is_required(),
+                "authenticated": False,
+                "sandbox_disabled_public": sb_disabled,
+            }
+        tdb_status = _cached_tdb_status()
         sb_docker_ok = False if sb_disabled else docker_daemon_available(timeout=0.5)[0]
         return {
             "ok": True,
@@ -495,8 +527,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return {"count": len(items), "items": items}
 
     @app.get("/api/trajectdb/status")
-    def trajectdb_status() -> dict[str, object]:
+    def trajectdb_status(request: Request) -> dict[str, object]:
         st = VeriPRTrajectLayer(timeout=1.5).status()
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if auth_is_required() and (principal is None or not principal.is_admin):
+            return {
+                "reachable": bool(st.get("reachable")),
+                "sql_presets": [],
+            }
         st["sql_presets"] = preset_sql_queries()
         return st
 
@@ -1429,8 +1467,25 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Notification not found")
         return {"ok": True}
 
+    def _ws_guard_ok(websocket: WebSocket) -> tuple[bool, int, str]:
+        host_header = (websocket.headers.get("host") or "").split(":", 1)[0].strip().lower()
+        if not is_allowed_host(host_header):
+            return False, 4403, f"Forbidden Host header: {host_header}"
+        if (websocket.headers.get("origin") or "").strip() and not is_same_origin_request(websocket):  # type: ignore[arg-type]
+            return False, 4403, "Cross-origin WebSocket connection forbidden"
+        client_ip = websocket.client.host if websocket.client else "unknown"
+        lim, win = rate_limit_config("auth")
+        allowed, _, _ = limiter.check(f"ws:{client_ip}", "auth", lim, win)
+        if not allowed:
+            return False, 4429, "WebSocket connection rate limit exceeded"
+        return True, 0, ""
+
     @app.websocket("/api/cloud/ws/device")
     async def cloud_ws_device(websocket: WebSocket) -> None:
+        ws_ok, ws_code, ws_reason = _ws_guard_ok(websocket)
+        if not ws_ok:
+            await websocket.close(code=ws_code, reason=ws_reason)
+            return
         auth_header = (websocket.headers.get("authorization") or "").strip()
         raw_tok = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
         if not raw_tok:
@@ -1517,10 +1572,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.websocket("/api/cloud/ws/client")
     async def cloud_ws_client(websocket: WebSocket) -> None:
+        ws_ok, ws_code, ws_reason = _ws_guard_ok(websocket)
+        if not ws_ok:
+            await websocket.close(code=ws_code, reason=ws_reason)
+            return
+        if (websocket.query_params.get("token") or "").strip():
+            await websocket.close(code=4401, reason="Query-string tokens are forbidden; use Authorization header.")
+            return
         auth_header = (websocket.headers.get("authorization") or "").strip()
         raw_tok = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
         if not raw_tok:
-            raw_tok = (websocket.query_params.get("token") or "").strip()
+            raw_tok = (websocket.headers.get("x-veripr-token") or "").strip()
         principal: AuthPrincipal | None = None
         if raw_tok.startswith("vprd_"):
             principal = _resolve_device_token(raw_tok)

@@ -133,9 +133,56 @@ def create_session_token(user_id: str, ttl_seconds: int = 43200) -> str:
     return f"{payload}.{sig}"
 
 
+_SESSION_LOCK = threading.Lock()
+_REVOKED_SESSIONS: dict[str, int] = {}
+
+
+def _prune_revoked_sessions_locked(now: int) -> None:
+    expired = [digest for digest, exp in _REVOKED_SESSIONS.items() if exp < now]
+    for digest in expired:
+        _REVOKED_SESSIONS.pop(digest, None)
+
+
+def _session_digest(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def revoke_session_token(raw: str) -> None:
+    """Revoke a signed session cookie server-side until its expiry timestamp."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return
+    parts = cleaned.rsplit(".", 2)
+    exp = int(time.time()) + 43200
+    if len(parts) == 3 and parts[1].isdigit():
+        exp = max(int(parts[1]), int(time.time()))
+    now = int(time.time())
+    digest = _session_digest(cleaned)
+    with _SESSION_LOCK:
+        _prune_revoked_sessions_locked(now)
+        _REVOKED_SESSIONS[digest] = exp
+
+
+def _is_session_revoked(raw: str) -> bool:
+    now = int(time.time())
+    digest = _session_digest(raw)
+    with _SESSION_LOCK:
+        if len(_REVOKED_SESSIONS) > 1024:
+            _prune_revoked_sessions_locked(now)
+        exp = _REVOKED_SESSIONS.get(digest)
+        if exp is None:
+            return False
+        if exp < now:
+            _REVOKED_SESSIONS.pop(digest, None)
+            return False
+        return True
+
+
 def verify_session_token(raw: str) -> AuthPrincipal | None:
     cleaned = (raw or "").strip()
     if not cleaned:
+        return None
+    if _is_session_revoked(cleaned):
         return None
     parts = cleaned.rsplit(".", 2)
     if len(parts) != 3:

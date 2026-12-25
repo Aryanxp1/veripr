@@ -18,14 +18,42 @@ def split_and_normalize(snippet: str) -> list[str]:
     return [line for line in out if line != ""]
 
 
-def _match_consecutive(haystack: list[tuple[int, str]], needle: list[str]) -> tuple[int, int] | None:
+def _find_all_consecutive(haystack: list[tuple[int, str]], needle: list[str]) -> list[tuple[int, int]]:
     if not needle or len(haystack) < len(needle):
-        return None
+        return []
     n = len(needle)
+    hits: list[tuple[int, int]] = []
     for idx in range(len(haystack) - n + 1):
         if all(haystack[idx + offset][1] == needle[offset] for offset in range(n)):
-            return haystack[idx][0], haystack[idx + n - 1][0]
-    return None
+            span = (haystack[idx][0], haystack[idx + n - 1][0])
+            if span not in hits:
+                hits.append(span)
+    return hits
+
+
+def _match_consecutive(haystack: list[tuple[int, str]], needle: list[str]) -> tuple[int, int] | None:
+    hits = _find_all_consecutive(haystack, needle)
+    return hits[0] if len(hits) == 1 else None
+
+
+def _unique_hunk_match(
+    hunks: list[Hunk],
+    needle: list[str],
+    *,
+    new_side: bool,
+    skip_blank: bool = False,
+) -> tuple[str, tuple[int, int] | None]:
+    spans: list[tuple[int, int]] = []
+    for hunk in hunks:
+        side = _extract_hunk_side(hunk, new_side=new_side, skip_blank=skip_blank)
+        for sp in _find_all_consecutive(side, needle):
+            if sp not in spans:
+                spans.append(sp)
+            if len(spans) > 1:
+                return "ambiguous", None
+    if len(spans) == 1:
+        return "unique", spans[0]
+    return "none", None
 
 
 def _extract_hunk_side(hunk: Hunk, new_side: bool, *, skip_blank: bool = False) -> list[tuple[int, str]]:
@@ -56,30 +84,42 @@ def resolve_comment_in_file(existing_code: str, diff_file: DiffFile) -> AnchorRe
         )
 
     # 1. Primary: new-side hunk lines
-    for hunk in diff_file.hunks:
-        new_side = _extract_hunk_side(hunk, new_side=True)
-        if hit := _match_consecutive(new_side, needle):
-            return AnchorResult(
-                anchored=True,
-                anchor_side="new_hunk",
-                resolved_path=diff_file.display_path,
-                start_line=hit[0],
-                end_line=hit[1],
-                reason="matched added/context lines in diff hunk",
-            )
+    st, hit = _unique_hunk_match(diff_file.hunks, needle, new_side=True)
+    if st == "ambiguous":
+        return AnchorResult(
+            anchored=False,
+            anchor_side="none",
+            resolved_path=diff_file.display_path,
+            reason="quoted existing_code is ambiguous (>1 match in file)",
+        )
+    if st == "unique" and hit is not None:
+        return AnchorResult(
+            anchored=True,
+            anchor_side="new_hunk",
+            resolved_path=diff_file.display_path,
+            start_line=hit[0],
+            end_line=hit[1],
+            reason="matched added/context lines in diff hunk",
+        )
 
     # 2. Secondary: new-side hunk lines skipping blank lines
-    for hunk in diff_file.hunks:
-        new_side = _extract_hunk_side(hunk, new_side=True, skip_blank=True)
-        if hit := _match_consecutive(new_side, needle):
-            return AnchorResult(
-                anchored=True,
-                anchor_side="new_hunk",
-                resolved_path=diff_file.display_path,
-                start_line=hit[0],
-                end_line=hit[1],
-                reason="matched added/context lines in diff hunk (blank-insensitive)",
-            )
+    st_nb, hit_nb = _unique_hunk_match(diff_file.hunks, needle, new_side=True, skip_blank=True)
+    if st_nb == "ambiguous":
+        return AnchorResult(
+            anchored=False,
+            anchor_side="none",
+            resolved_path=diff_file.display_path,
+            reason="quoted existing_code is ambiguous (>1 match in file)",
+        )
+    if st_nb == "unique" and hit_nb is not None:
+        return AnchorResult(
+            anchored=True,
+            anchor_side="new_hunk",
+            resolved_path=diff_file.display_path,
+            start_line=hit_nb[0],
+            end_line=hit_nb[1],
+            reason="matched added/context lines in diff hunk (blank-insensitive)",
+        )
 
     # 3. Full new file content fallback
     if diff_file.new_content:
@@ -88,28 +128,59 @@ def resolve_comment_in_file(existing_code: str, diff_file: DiffFile) -> AnchorRe
             for i, line in enumerate(diff_file.new_content.splitlines())
         ]
         non_blank = [(ln, txt) for ln, txt in indexed if txt != ""]
-        if hit := (_match_consecutive(indexed, needle) or _match_consecutive(non_blank, needle)):
+        hits_idx = _find_all_consecutive(indexed, needle)
+        if len(hits_idx) > 1:
+            return AnchorResult(
+                anchored=False,
+                anchor_side="none",
+                resolved_path=diff_file.display_path,
+                reason="quoted existing_code is ambiguous (>1 match in file)",
+            )
+        if len(hits_idx) == 1:
             return AnchorResult(
                 anchored=True,
                 anchor_side="new_file",
                 resolved_path=diff_file.display_path,
-                start_line=hit[0],
-                end_line=hit[1],
+                start_line=hits_idx[0][0],
+                end_line=hits_idx[0][1],
+                reason="matched in full new file content",
+            )
+        hits_nb = _find_all_consecutive(non_blank, needle)
+        if len(hits_nb) > 1:
+            return AnchorResult(
+                anchored=False,
+                anchor_side="none",
+                resolved_path=diff_file.display_path,
+                reason="quoted existing_code is ambiguous (>1 match in file)",
+            )
+        if len(hits_nb) == 1:
+            return AnchorResult(
+                anchored=True,
+                anchor_side="new_file",
+                resolved_path=diff_file.display_path,
+                start_line=hits_nb[0][0],
+                end_line=hits_nb[0][1],
                 reason="matched in full new file content",
             )
 
     # 4. Old-side hunk lines (for comments addressing deleted code)
-    for hunk in diff_file.hunks:
-        old_side = _extract_hunk_side(hunk, new_side=False)
-        if hit := _match_consecutive(old_side, needle):
-            return AnchorResult(
-                anchored=True,
-                anchor_side="old_hunk",
-                resolved_path=diff_file.display_path,
-                start_line=hit[0],
-                end_line=hit[1],
-                reason="matched deleted/context lines on old side",
-            )
+    st_old, hit_old = _unique_hunk_match(diff_file.hunks, needle, new_side=False)
+    if st_old == "ambiguous":
+        return AnchorResult(
+            anchored=False,
+            anchor_side="none",
+            resolved_path=diff_file.display_path,
+            reason="quoted existing_code is ambiguous (>1 match in file)",
+        )
+    if st_old == "unique" and hit_old is not None:
+        return AnchorResult(
+            anchored=True,
+            anchor_side="old_hunk",
+            resolved_path=diff_file.display_path,
+            start_line=hit_old[0],
+            end_line=hit_old[1],
+            reason="matched deleted/context lines on old side",
+        )
 
     return AnchorResult(
         anchored=False,

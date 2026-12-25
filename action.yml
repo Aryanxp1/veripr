@@ -121,6 +121,8 @@ runs:
         EFFECTIVE_BASE="$INPUT_BASE_REF"
         EFFECTIVE_HEAD="$INPUT_HEAD_REF"
         if [ "$EVENT_NAME" = "pull_request" ] && [ "$INPUT_MODE" = "auto" ] && [ -z "$EFFECTIVE_BASE" ] && [ -z "$EFFECTIVE_HEAD" ] && [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
+          git cat-file -e "$PR_BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$PR_BASE_SHA" || git fetch --no-tags origin "$PR_BASE_SHA" || true
+          git cat-file -e "$PR_HEAD_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$PR_HEAD_SHA" || git fetch --no-tags origin "$PR_HEAD_SHA" || true
           EFFECTIVE_MODE="range"
           EFFECTIVE_BASE="$PR_BASE_SHA"
           EFFECTIVE_HEAD="$PR_HEAD_SHA"
@@ -159,7 +161,11 @@ runs:
         if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_REF_NUM" ]; then
           RUN_ID="$(python -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('run_id',''))" "$OUT_JSON" 2>/dev/null || true)"
           if [ -n "$RUN_ID" ]; then
-            veripr post-github "$RUN_ID" --pr "${REPO_SLUG}#${PR_REF_NUM}" --ci-verified || true
+            veripr post-github "$RUN_ID" --pr "${REPO_SLUG}#${PR_REF_NUM}" --ci-verified
+            COMMENT_EXIT=$?
+            if [ "$COMMENT_EXIT" -ne 0 ] && [ "$REVIEW_EXIT" -eq 0 ]; then
+              REVIEW_EXIT=$COMMENT_EXIT
+            fi
           fi
         fi
 
