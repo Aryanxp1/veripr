@@ -10,7 +10,7 @@ from .agent import VeriPRAgent
 from .github_bridge import apply_approved_patch
 from .memory import VeriPRMemoryStore
 from .models import Finding, ReviewRun
-from .sandbox import verify_patch_in_sandbox
+from .sandbox import docker_daemon_available, verify_patch_in_sandbox
 from .trajectory import VeriPRTrajectLayer, validate_readonly_sql
 
 _SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -19,12 +19,38 @@ _SERVER_VERSION = "0.1.0"
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
+        "name": "veripr_status",
+        "description": (
+            "Check VeriPR engine readiness: active LLM model, Future AGI keys, "
+            "Docker daemon availability, TrajectDB status, and reviewed repository count."
+        ),
+        "annotations": {
+            "title": "VeriPR Engine Status",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "veripr_review_diff",
         "description": (
             "Run a grounded VeriPR code review on a local git repository or GitHub PR. "
             "Every returned verified finding is backed by immutable [[obs-id]] tool observations "
             "and verbatim code anchors; hallucinations are quarantined."
         ),
+        "annotations": {
+            "title": "Run Grounded PR Review",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -47,6 +73,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "veripr_get_evidence",
         "description": "Retrieve immutable [[obs-xxxxxx]] tool observations captured during a VeriPR review run.",
+        "annotations": {
+            "title": "Read Observation Evidence",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -63,6 +96,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "Test a finding's candidate patch inside a hardened, secret-free, --network=none Docker container. "
             "Never executes untrusted code on the host; marks patch unverified when Docker is offline."
         ),
+        "annotations": {
+            "title": "Verify Patch in Offline Docker",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -77,6 +117,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "veripr_decide_finding",
         "description": "Record a human-in-the-loop approval or rejection (persisted to repo memory and TrajectDB).",
+        "annotations": {
+            "title": "Approve or Reject Finding",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -95,6 +142,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "Fail-closed patch application: refuses unless finding is verified, human-approved, single-target valid, "
             "AND passed Docker --network=none verification (ran=true, ok=true, verification_status='verified')."
         ),
+        "annotations": {
+            "title": "Apply Docker-Verified Patch",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -108,6 +162,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "veripr_trajectdb_query",
         "description": "Run a strictly read-only SQL or ATQL query (SELECT, SHOW TREE, ANALYZE CACHE, DIFF TRAJECTORIES) against TrajectDB.",
+        "annotations": {
+            "title": "Query TrajectDB (Read-Only)",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -120,6 +181,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "veripr_branch_review",
         "description": "Fork a past VeriPR run at a checkpoint step and genuinely re-run with a different model, prompt, or team ruleset.",
+        "annotations": {
+            "title": "Counterfactual Branch Review",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -133,6 +201,49 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["run_id"],
             "additionalProperties": False,
         },
+    },
+]
+
+MCP_RESOURCES: list[dict[str, Any]] = [
+    {
+        "uri": "veripr://health",
+        "name": "VeriPR Engine Health",
+        "description": "Live status of LLM configuration, Future AGI keys, Docker sandbox daemon, and TrajectDB.",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "veripr://runs/recent",
+        "name": "Recent Review Runs",
+        "description": "Latest grounded PR review sessions persisted in VeriPR's SQLite store.",
+        "mimeType": "application/json",
+    },
+]
+
+MCP_RESOURCE_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "uriTemplate": "veripr://runs/{run_id}",
+        "name": "Review Run Details",
+        "description": "Verified findings, blocked hallucinations, check labels, and observations for a specific run.",
+        "mimeType": "application/json",
+    },
+]
+
+MCP_PROMPTS: list[dict[str, Any]] = [
+    {
+        "name": "pre_pr_audit",
+        "description": "Verify local uncommitted/staged changes with VeriPR before opening a Pull Request.",
+        "arguments": [
+            {"name": "repo_path", "description": "Path to local git repository (default: .)", "required": False},
+            {"name": "mode", "description": "Diff mode: staged, workspace, or auto", "required": False},
+        ],
+    },
+    {
+        "name": "security_counterfactual",
+        "description": "Branch an existing VeriPR review from Step 0 using stricter security_api.md rules and compare results.",
+        "arguments": [
+            {"name": "run_id", "description": "Existing VeriPR run_id to fork", "required": True},
+            {"name": "rule_preset", "description": "Rule preset to apply (default: security_api.md)", "required": False},
+        ],
     },
 ]
 
@@ -205,7 +316,35 @@ class McpServer:
         self.traject_layer = traject_layer or VeriPRTrajectLayer()
         self.agent_backend = agent_backend
 
+    def _build_status_payload(self) -> dict[str, Any]:
+        docker_ok, docker_detail = docker_daemon_available(timeout=2.0)
+        try:
+            tdb = self.traject_layer.status()
+        except Exception as exc:
+            tdb = {"reachable": False, "error": str(exc)}
+        return {
+            "status": "ok",
+            "version": _SERVER_VERSION,
+            "model": (os.getenv("VERIPR_MODEL") or "gemini-3.5-flash-lite").strip(),
+            "has_llm_key": bool((os.getenv("VERIPR_API_KEY") or "").strip()),
+            "has_future_agi_keys": bool(
+                (os.getenv("FI_API_KEY") or "").strip() and (os.getenv("FI_SECRET_KEY") or "").strip()
+            ),
+            "docker_available": docker_ok,
+            "docker_detail": docker_detail,
+            "trajectdb": {
+                "reachable": bool(tdb.get("reachable")),
+                "url": tdb.get("url", ""),
+                "span_count": int(tdb.get("span_count") or 0),
+                "trace_count": int(tdb.get("trace_count") or 0),
+            },
+            "repos_count": len(self.memory.list_repos(limit=500)),
+        }
+
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "veripr_status":
+            return _tool_result(self._build_status_payload())
+
         if name == "veripr_review_diff":
             repo_path = str(args.get("repo_path") or ".").strip() or "."
             mode = str(args.get("mode") or "auto").strip()
@@ -358,6 +497,90 @@ class McpServer:
 
         return _tool_result({"ok": False, "error": f"Unknown tool: {name}"}, is_error=True)
 
+    def _read_resource(self, uri: str) -> tuple[bool, dict[str, Any]]:
+        clean = (uri or "").strip()
+        if clean == "veripr://health":
+            return True, {
+                "contents": [
+                    {
+                        "uri": clean,
+                        "mimeType": "application/json",
+                        "text": json.dumps(self._build_status_payload(), indent=2),
+                    }
+                ]
+            }
+        if clean == "veripr://runs/recent":
+            runs = self.memory.list_runs(limit=20)
+            return True, {
+                "contents": [
+                    {
+                        "uri": clean,
+                        "mimeType": "application/json",
+                        "text": json.dumps({"count": len(runs), "runs": runs}, indent=2, default=str),
+                    }
+                ]
+            }
+        if clean.startswith("veripr://runs/"):
+            run_id = clean[len("veripr://runs/") :].strip()
+            run = self.memory.get_run(run_id)
+            if run is None:
+                return False, {"code": -32002, "message": f"Resource not found: {clean}"}
+            return True, {
+                "contents": [
+                    {
+                        "uri": clean,
+                        "mimeType": "application/json",
+                        "text": json.dumps(_summarize_run(run), indent=2, default=str),
+                    }
+                ]
+            }
+        return False, {"code": -32002, "message": f"Resource not found: {clean}"}
+
+    def _get_prompt(self, name: str, args: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        if name == "pre_pr_audit":
+            repo_path = str(args.get("repo_path") or ".").strip()
+            mode = str(args.get("mode") or "staged").strip()
+            return True, {
+                "description": "Grounded pre-PR audit with Docker verification gate.",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"Run `veripr_review_diff` on repo_path='{repo_path}' with mode='{mode}'. "
+                                "Inspect every verified finding's `[[obs-id]]` evidence and check_label "
+                                "(`turing`, `local fallback`, or `unverified`). For any finding with a candidate patch, "
+                                "call `veripr_verify_patch_docker` first and ask me for explicit approval before "
+                                "calling `veripr_decide_finding` or `veripr_apply_patch`."
+                            ),
+                        },
+                    }
+                ],
+            }
+        if name == "security_counterfactual":
+            run_id = str(args.get("run_id") or "").strip()
+            rule_preset = str(args.get("rule_preset") or "security_api.md").strip()
+            if not run_id:
+                return False, {"code": -32602, "message": "Missing required prompt argument: run_id"}
+            return True, {
+                "description": "Counterfactual rule comparison via TrajectDB branch.",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"Call `veripr_branch_review` on run_id='{run_id}' with from_step=0 and "
+                                f"rule_preset='{rule_preset}'. Summarize every newly caught vulnerability, "
+                                "changed finding status, and check_label delta between the base and branch runs."
+                            ),
+                        },
+                    }
+                ],
+            }
+        return False, {"code": -32602, "message": f"Unknown prompt: {name}"}
+
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         method = str(msg.get("method") or "")
         msg_id = msg.get("id")
@@ -374,7 +597,11 @@ class McpServer:
                 "id": msg_id,
                 "result": {
                     "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": False}},
+                    "capabilities": {
+                        "tools": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                        "prompts": {"listChanged": False},
+                    },
                     "serverInfo": {"name": _SERVER_NAME, "version": _SERVER_VERSION},
                 },
             }
@@ -394,6 +621,28 @@ class McpServer:
                 result = _tool_result({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, is_error=True)
             return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
+        if method == "resources/list":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": MCP_RESOURCES}}
+
+        if method == "resources/templates/list":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"resourceTemplates": MCP_RESOURCE_TEMPLATES}}
+
+        if method == "resources/read":
+            ok, payload = self._read_resource(str(params.get("uri") or ""))
+            if ok:
+                return {"jsonrpc": "2.0", "id": msg_id, "result": payload}
+            return {"jsonrpc": "2.0", "id": msg_id, "error": payload}
+
+        if method == "prompts/list":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": MCP_PROMPTS}}
+
+        if method == "prompts/get":
+            prompt_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            ok, payload = self._get_prompt(str(params.get("name") or ""), prompt_args)
+            if ok:
+                return {"jsonrpc": "2.0", "id": msg_id, "result": payload}
+            return {"jsonrpc": "2.0", "id": msg_id, "error": payload}
+
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
@@ -402,45 +651,56 @@ class McpServer:
 
 
 def run_stdio_server(db_path: str | Path | None = None) -> int:
-    server = McpServer(db_path=db_path)
-    out = sys.stdout
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError as exc:
-            err_resp = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32700, "message": f"Parse error: {exc}"},
-            }
-            out.write(json.dumps(err_resp) + "\n")
-            out.flush()
-            continue
-        if not isinstance(msg, dict):
-            continue
-        resp = server.handle_message(msg)
-        if resp is not None:
-            out.write(json.dumps(resp) + "\n")
-            out.flush()
-    return 0
+    protocol_out = sys.stdout
+    orig_stdout = sys.stdout
+    sys.stdout = sys.stderr
+    try:
+        server = McpServer(db_path=db_path)
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError as exc:
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                }
+                protocol_out.write(json.dumps(err_resp) + "\n")
+                protocol_out.flush()
+                continue
+            if not isinstance(msg, dict):
+                continue
+            resp = server.handle_message(msg)
+            if resp is not None:
+                protocol_out.write(json.dumps(resp) + "\n")
+                protocol_out.flush()
+        return 0
+    finally:
+        sys.stdout = orig_stdout
+
+
+def _discover_venv_site_packages(repo_root: Path) -> str:
+    win_site = repo_root / ".venv" / "Lib" / "site-packages"
+    if win_site.is_dir():
+        return f"{win_site}{os.pathsep}{repo_root}"
+    posix_lib = repo_root / ".venv" / "lib"
+    if posix_lib.is_dir():
+        matches = sorted(p for p in posix_lib.glob("python*/site-packages") if p.is_dir())
+        if matches:
+            return f"{matches[0]}{os.pathsep}{repo_root}"
+    return str(repo_root)
 
 
 def generate_mcp_client_configs(db_path: str | Path | None = None) -> dict[str, Any]:
-    repo_root = str(Path(__file__).resolve().parents[1])
+    repo_root = Path(__file__).resolve().parents[1]
     args = ["-m", "veripr.cli"]
     if db_path:
         args.extend(["--db", str(db_path)])
     args.append("mcp")
-    env: dict[str, str] = {}
-    venv_site = Path(repo_root) / ".venv" / "Lib" / "site-packages"
-    if venv_site.is_dir():
-        env["PYTHONPATH"] = f"{venv_site}{os.pathsep}{repo_root}"
-    else:
-        env["PYTHONPATH"] = repo_root
-
+    env = {"PYTHONPATH": _discover_venv_site_packages(repo_root)}
     entry: dict[str, Any] = {"command": sys.executable, "args": args, "env": env}
     return {
         "claude": {"mcpServers": {"veripr": entry}},

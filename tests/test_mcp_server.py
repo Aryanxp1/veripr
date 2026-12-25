@@ -124,6 +124,7 @@ def test_mcp_stdio_subprocess_roundtrip_and_fail_closed_guards(tmp_path: Path) -
 
     tool_names = {t["name"] for t in by_id[3]["result"]["tools"]}
     assert tool_names == {
+        "veripr_status",
         "veripr_review_diff",
         "veripr_get_evidence",
         "veripr_verify_patch_docker",
@@ -132,6 +133,9 @@ def test_mcp_stdio_subprocess_roundtrip_and_fail_closed_guards(tmp_path: Path) -
         "veripr_trajectdb_query",
         "veripr_branch_review",
     }
+    by_name = {t["name"]: t for t in by_id[3]["result"]["tools"]}
+    assert by_name["veripr_status"]["annotations"]["readOnlyHint"] is True
+    assert by_name["veripr_apply_patch"]["annotations"]["destructiveHint"] is True
 
     ev_res = by_id[4]["result"]
     assert ev_res["isError"] is False
@@ -180,4 +184,31 @@ def test_mcp_decide_and_client_configs(tmp_path: Path) -> None:
     assert set(configs.keys()) == {"claude", "cursor", "vscode", "codex", "antigravity"}
     assert "veripr" in configs["claude"]["mcpServers"]
     assert "veripr" in configs["vscode"]["servers"]
-    assert len(MCP_TOOLS) == 7
+    assert len(MCP_TOOLS) == 8
+
+    # Resources & prompts protocol support
+    r_list = server.handle_message({"jsonrpc": "2.0", "id": 10, "method": "resources/list"})
+    assert r_list is not None
+    assert {r["uri"] for r in r_list["result"]["resources"]} == {"veripr://health", "veripr://runs/recent"}
+
+    r_read = server.handle_message(
+        {"jsonrpc": "2.0", "id": 11, "method": "resources/read", "params": {"uri": "veripr://runs/run_mcp_seed"}}
+    )
+    assert r_read is not None
+    parsed_run = json.loads(r_read["result"]["contents"][0]["text"])
+    assert parsed_run["run_id"] == "run_mcp_seed"
+
+    p_list = server.handle_message({"jsonrpc": "2.0", "id": 12, "method": "prompts/list"})
+    assert p_list is not None
+    assert {p["name"] for p in p_list["result"]["prompts"]} == {"pre_pr_audit", "security_counterfactual"}
+
+    p_get = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "prompts/get",
+            "params": {"name": "security_counterfactual", "arguments": {"run_id": "run_mcp_seed"}},
+        }
+    )
+    assert p_get is not None
+    assert "security_api.md" in p_get["result"]["messages"][0]["content"]["text"]
