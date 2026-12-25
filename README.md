@@ -91,6 +91,59 @@ veripr serve --open
 
 ---
 
+## Use VeriPR Everywhere (GitHub Action · MCP Server · VS Code / Cursor)
+
+The same grounded, fail-closed engine plugs directly into where you already code and merge — no separate tab required:
+
+### 1. GitHub Action (`action.yml`) + `pre-commit` Hooks
+```yaml
+# .github/workflows/veripr.yml
+name: VeriPR Review
+on: [pull_request]
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: Aryanxp1/veripr@v0.1.0
+        with:
+          api-key: ${{ secrets.VERIPR_API_KEY }}
+          fi-api-key: ${{ secrets.FI_API_KEY }}
+          fi-secret-key: ${{ secrets.FI_SECRET_KEY }}
+          fail-on: high
+          upload-sarif: "true"
+          post-pr-comment: "true"
+```
+
+```bash
+# Install local pre-commit hook (backs up any existing hook & supports --uninstall)
+veripr install-hook --repo . --fail-on high
+```
+Also compatible with [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml) (`veripr-staged` and `veripr-staged-critical`).
+
+### 2. Local MCP Server (`veripr mcp`) — Claude Code, Cursor, VS Code, Codex & Antigravity
+Exposes 7 real fail-closed tools over zero-dependency JSON-RPC stdio (`veripr_review_diff`, `veripr_get_evidence`, `veripr_verify_patch_docker`, `veripr_decide_finding`, `veripr_apply_patch`, `veripr_trajectdb_query`, `veripr_branch_review`):
+
+```bash
+# Print ready-to-paste config for your agent
+veripr mcp config --client cursor     # or: claude | vscode | codex | antigravity | all
+```
+
+### 3. VS Code & Cursor Extension ([`vscode-extension/`](vscode-extension/))
+Shows verified findings as inline squigglies, a Sidebar Findings Tree (including a **Quarantined / Blocked Hallucinations** folder), and inline CodeLens actions (`Approve` → `Verify in Docker` → `Apply Fix`, strictly locked until both checks pass).
+
+```bash
+cd vscode-extension && npm ci && npm run compile && npm test
+# Install packaged veripr-vscode-0.1.0.vsix via Extensions → "Install from VSIX..."
+```
+
+---
+
 ## Security & Fail-Closed Guarantees
 
 1. **Authenticated, User-Scoped API & Multi-Tenant TrajectDB Isolation (`veripr/security.py`, `veripr/server.py`):** Supports multi-user `VERIPR_API_KEYS` (JSON or `user:tok,...`), `VERIPR_ACCESS_TOKEN`, signed HttpOnly `veripr_session` cookies (`/api/auth/login`, `/api/auth/logout`, `/api/auth/me`), SQLite `owner_id` isolation across runs/feedback/exports/compare (zero cross-user IDOR), and sliding-window `429` rate limits (`auth`, `expensive`, `mutation`, `read`). Global TrajectDB endpoints (`POST /api/trajectdb/sync`, `POST /api/trajectdb/query`, `POST /api/trajectdb/start`, `/api/v1/*`) are **admin-only** on public and multi-tenant deployments until owner-scoped trace access is enforced; `sync_all_runs` also enforces `owner_id` filtering (`tests/test_trajectdb_multitenant.py`).
