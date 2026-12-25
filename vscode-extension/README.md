@@ -36,7 +36,7 @@ Zero-hallucination code review inside your editor — backed by verbatim `[[obs-
 
 ## Setup
 1. Start your local VeriPR backend (`start.bat` on Windows, `./start.sh`, or `python start.py`).
-2. Install this extension from `veripr-vscode-0.1.0.vsix` (VS Code / Cursor: `Extensions → ... → Install from VSIX...`).
+2. Install this extension from `veripr-vscode-0.2.0.vsix` (VS Code / Cursor: `Extensions → ... → Install from VSIX...`).
 
 ## Development
 ```bash

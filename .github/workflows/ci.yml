@@ -77,9 +77,25 @@ jobs:
           node-version: "20"
           cache: "npm"
           cache-dependency-path: vscode-extension/package-lock.json
-      - name: Compile and test VS Code / Cursor extension
+      - name: Compile, test, and validate VSIX packaging
         working-directory: vscode-extension
         run: |
           npm ci
           npm run compile
+          npm test
+          npx --yes @vscode/vsce package --no-dependencies --out /tmp/veripr-vscode-check.vsix
+          ls -lh /tmp/veripr-vscode-check.vsix
+
+  mobile-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Typecheck and test mobile companion
+        working-directory: mobile
+        run: |
+          npm install
+          npm run typecheck
           npm test

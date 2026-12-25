@@ -99,7 +99,7 @@ export class VeriPRCloudClient {
           future_agi: false,
           secret_store: Platform.OS === 'ios' ? 'ios_keychain' : 'android_keystore',
           platform: Platform.OS,
-          app_version: '0.1.0',
+          app_version: '0.2.0',
         },
         allowed_repos: [],
       }),

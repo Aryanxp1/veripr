@@ -33,11 +33,26 @@ jobs:
           pip install -e ".[dev,desktop]"
           python scripts/generate_desktop_icons.py
           python scripts/build_sidecar.py --skip-frontend --target x86_64-pc-windows-msvc
+      - name: Smoke-test packaged sidecar (CLI help + MCP initialize)
+        shell: pwsh
+        run: |
+          $sidecar = "desktop/src-tauri/binaries/veripr-backend-x86_64-pc-windows-msvc.exe"
+          if (-not (Test-Path $sidecar)) { throw "Missing sidecar binary: $sidecar" }
+          & $sidecar --help | Out-Null
+          $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}'
+          $resp = $init | & $sidecar mcp
+          if ($resp -notmatch '"veripr-mcp"') { throw "Unexpected MCP handshake output: $resp" }
       - name: Build Tauri 2 Windows NSIS installer
         working-directory: desktop
         run: |
           npm install
           npx tauri build --target x86_64-pc-windows-msvc --bundles nsis
+      - name: Verify installer artifact exists
+        shell: pwsh
+        run: |
+          $installers = Get-ChildItem "desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe"
+          if (-not $installers) { throw "No NSIS installer produced." }
+          $installers | Select-Object Name, Length
       - uses: actions/upload-artifact@v4
         with:
           name: veripr-windows-installer
@@ -45,24 +60,42 @@ jobs:
             desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
             desktop/src-tauri/target/x86_64-pc-windows-msvc/release/veripr-desktop.exe
 
-  mobile-android-bundle:
+  mobile-android-apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Typecheck, test, and export Android production bundle
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - name: Typecheck, test, and export Android JS bundle
         working-directory: mobile
         run: |
           npm install
           npm run typecheck
           npm test
           npx expo export --platform android
+      - name: Build installable debug-signed Android APK
+        working-directory: mobile
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          npx expo prebuild --platform android --non-interactive
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "../veripr-mobile-${VERSION}-android-debug.apk"
+          ls -lh "../veripr-mobile-${VERSION}-android-debug.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: veripr-mobile-android-bundle
           path: mobile/dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veripr-mobile-android-apk
+          path: mobile/veripr-mobile-*-android-debug.apk
 
   vscode-extension:
     runs-on: ubuntu-latest
@@ -74,18 +107,20 @@ jobs:
       - name: Compile, test, and package VS Code / Cursor extension (.vsix)
         working-directory: vscode-extension
         run: |
+          VERSION="$(node -p "require('./package.json').version")"
           npm ci
           npm run compile
           npm test
-          npx --yes @vscode/vsce package --no-dependencies --out veripr-vscode-0.1.0.vsix
+          npx --yes @vscode/vsce package --no-dependencies --out "veripr-vscode-${VERSION}.vsix"
+          ls -lh "veripr-vscode-${VERSION}.vsix"
       - uses: actions/upload-artifact@v4
         with:
           name: veripr-vscode-extension
-          path: vscode-extension/veripr-vscode-0.1.0.vsix
+          path: vscode-extension/veripr-vscode-*.vsix
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows-desktop, mobile-android-bundle, vscode-extension]
+    needs: [windows-desktop, mobile-android-apk, vscode-extension]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -98,15 +133,20 @@ jobs:
           path: release-assets/mobile
       - uses: actions/download-artifact@v4
         with:
+          name: veripr-mobile-android-apk
+          path: release-assets/mobile-apk
+      - uses: actions/download-artifact@v4
+        with:
           name: veripr-vscode-extension
           path: release-assets/vscode
-      - name: Package release assets and checksums
+      - name: Package release assets and verify SHA256 checksums
         run: |
           mkdir -p release-upload
           find release-assets/windows -type f -name "*.exe" -exec cp {} release-upload/ \;
+          find release-assets/mobile-apk -type f -name "*.apk" -exec cp {} release-upload/ \;
           find release-assets/vscode -type f -name "*.vsix" -exec cp {} release-upload/ \;
           (cd release-assets/mobile && zip -rq ../../release-upload/veripr-mobile-android-bundle.zip .)
-          (cd release-upload && sha256sum * > SHA256SUMS.txt)
+          (cd release-upload && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           ls -lh release-upload
       - name: Upload assets to GitHub Release
         env:

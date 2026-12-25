@@ -34,7 +34,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: Aryanxp1/veripr@v0.1.0
+      - uses: Aryanxp1/veripr@main # switch to @v0.2.0 once tagged (action.yml ships in v0.2.0)
         with:
           api-key: ${{ secrets.VERIPR_API_KEY }}
           fi-api-key: ${{ secrets.FI_API_KEY }}
@@ -86,7 +86,7 @@ Add VeriPR to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/Aryanxp1/veripr
-    rev: v0.1.0
+    rev: main # switch to v0.2.0 once tagged (.pre-commit-hooks.yaml ships in v0.2.0)
     hooks:
       - id: veripr-staged # fails on verified high/critical findings
       # or stricter opt-in:
@@ -138,8 +138,8 @@ veripr install-hook --repo . --fail-on high
 | `veripr_review_diff` | Run a grounded VeriPR review on a local git repo or GitHub PR; quarantines hallucinations. | `false` | `false` | `false` | `true` | `repo_path`, `mode`, `pr_ref`, `base_ref`, `head_ref`, `commit`, `model`, `max_files` |
 | `veripr_get_evidence` | Retrieve immutable `[[obs-xxxxxx]]` tool observations captured during a run. | `true` | `false` | `true` | `false` | `run_id` *(req)*, `obs_id` |
 | `veripr_verify_patch_docker` | Test a candidate patch inside a hardened, secret-free, `--network=none` Docker container (never runs on host; marks `unverified` if Docker is offline). | `false` | `false` | `true` | `false` | `run_id` *(req)*, `finding_id` *(req)*, `timeout_seconds` (`45`) |
-| `veripr_decide_finding` | Record a human `approved` or `rejected` decision into SQLite repo memory and TrajectDB. | `false` | `false` | `true` | `false` | `run_id` *(req)*, `finding_id` *(req)*, `decision` *(req)*, `reason` |
-| `veripr_apply_patch` | **Fail-closed** patch apply: hard-locks `allow_unverified_override=False`; requires verified finding, human approval, single-target validation, AND Docker `ran=true`, `ok=true`, `verification_status='verified'`. | `false` | **`true`** | `false` | `false` | `run_id` *(req)*, `finding_id` *(req)* |
+| `veripr_decide_finding` | Record an automated agent triage recommendation (`approved` or `rejected`). **Cannot grant independent human approval** — `approved` returns `isError: true` (`requires_human_approval: true`) and leaves `human_decision` untouched; `rejected` records `agent_recommended_decision` only. | `false` | `false` | `true` | `false` | `run_id` *(req)*, `finding_id` *(req)*, `decision` *(req)*, `reason` |
+| `veripr_apply_patch` | **Fail-closed** patch apply enforced server-side: hard-locks `allow_unverified_override=False` and `require_trusted_approval_source=True`; requires verified finding, trusted human approval (`studio_ui` / `vscode_ui` / `cloud_ui` / `cli_human` — never MCP), single-target validation, AND Docker `ran=true`, `ok=true`, `verification_status='verified'`. | `false` | **`true`** | `false` | `false` | `run_id` *(req)*, `finding_id` *(req)* |
 | `veripr_trajectdb_query` | Run a strictly read-only SQL or ATQL query (`SELECT`, `SHOW TREE`, `ANALYZE CACHE`, `DIFF TRAJECTORIES`) against TrajectDB. | `true` | `false` | `true` | `false` | `sql` *(req)* |
 | `veripr_branch_review` | Fork a past run at `from_step` and genuinely re-run with a different model, prompt, or team ruleset (`security_api.md`, `default.md`). | `false` | `false` | `false` | `true` | `run_id` *(req)*, `from_step` (`0`), `rule_preset`, `model`, `prompt_override`, `branch_name` |
 
@@ -226,7 +226,7 @@ npm ci
 npm run compile
 npm test
 
-# Package locally into veripr-vscode-0.1.0.vsix (requires @vscode/vsce):
+# Package locally into veripr-vscode-0.2.0.vsix (requires @vscode/vsce):
 # npx @vscode/vsce package
 # Then in VS Code / Cursor: Extensions -> ... -> "Install from VSIX..."
 ```

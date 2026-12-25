@@ -5,7 +5,7 @@
 ### Grounded PR Review & Fail-Closed Docker-Sandboxed Patch Agent
 
 [![VeriPR CI](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml/badge.svg)](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml)
-[![Release v0.1.0](https://img.shields.io/badge/Release-v0.1.0-0EA5E9)](https://github.com/Aryanxp1/veripr/releases/tag/v0.1.0)
+[![Target Release v0.2.0](https://img.shields.io/badge/Release-v0.2.0_(pending_tag)%20%7C%20latest%3A%20v0.1.0-0EA5E9)](https://github.com/Aryanxp1/veripr/releases)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Future AGI](https://img.shields.io/badge/Future%20AGI-TraceAI%20%2B%20Turing%20Evals-2BDE5E)](docs/future-agi-trace-study.md)
 [![TrajectDB](https://img.shields.io/badge/TrajectDB-OTLP%20%2B%20ATQL%20%2B%20Branching-E11D48)](#trajectdb-integration-problem-usage--implementation)
@@ -30,7 +30,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ## Demo
 
-- **Latest Release (`v0.1.0`):** [GitHub Releases](https://github.com/Aryanxp1/veripr/releases/tag/v0.1.0) (Windows installer `VeriPR_0.1.0_x64-setup.exe`, Android bundle & `SHA256SUMS.txt`)
+- **Releases:** Latest published release is [`v0.1.0`](https://github.com/Aryanxp1/veripr/releases/tag/v0.1.0) (Windows installer & Android JS bundle). The GitHub Action (`action.yml`), MCP server (`veripr mcp`), VS Code extension (`veripr-vscode-0.2.0.vsix`), debug-signed Android APK, and security hardening ship on `main` / upcoming **`v0.2.0`** tag (not yet published — Windows installer is unsigned / SmartScreen prompts; Android APK is debug-signed for sideloading).
 - **2m15s walkthrough video:** [`docs/demo-video.mp4`](docs/demo-video.mp4) (1280×720 H.264, generated from live captures)
 - **2–3 minute judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
 - **Local Web Routes:** `/studio` (PR Review Workbench), `/observatory` (TrajectDB Waterfall & SQL/ATQL), `/benchmark` (24-PR Eval & Docker Proofs)
@@ -96,7 +96,7 @@ veripr serve --open
 The same grounded, fail-closed engine plugs directly into where you already code and merge — no separate tab required:
 
 ### 1. GitHub Action (`action.yml`) + `pre-commit` Hooks
-Automatically diffs the full multi-commit PR SHA range (`PR_BASE_SHA..PR_HEAD_SHA`), writes a GitHub Job Step Summary (`--step-summary`), uploads SARIF 2.1.0 to Code Scanning, and posts verified findings as PR comments (`--ci-verified`):
+Automatically diffs the full multi-commit PR SHA range (3-dot `merge-base(base, head)..head`, auto-fetching missing SHAs on shallow checkouts), writes a GitHub Job Step Summary (`--step-summary`), uploads SARIF 2.1.0 to Code Scanning, and posts verified findings as PR comments (`--ci-verified`). *(Ships on `main` / upcoming `v0.2.0` tag — use `@main` until `v0.2.0` is published.)*
 
 ```yaml
 # .github/workflows/veripr.yml
@@ -112,7 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: Aryanxp1/veripr@v0.1.0
+      - uses: Aryanxp1/veripr@main # switch to @v0.2.0 once tagged
         with:
           api-key: ${{ secrets.VERIPR_API_KEY }}
           fi-api-key: ${{ secrets.FI_API_KEY }}
@@ -123,13 +123,13 @@ jobs:
 ```
 
 ```bash
-# Install local pre-commit hook (backs up any existing hook & supports --uninstall)
+# Install local pre-commit hook (honors core.hooksPath & worktrees; binary-safe backup & --uninstall)
 veripr install-hook --repo . --fail-on high
 ```
 Also compatible with [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml) (`veripr-staged` and `veripr-staged-critical`).
 
 ### 2. Local MCP Server (`veripr mcp`) — Claude Code, Cursor, VS Code, Codex & Antigravity
-Zero-dependency JSON-RPC stdio server with **stdout frame isolation** (redirects library prints to `stderr`), exposing **8 real fail-closed tools** with official MCP **`annotations`** (`veripr_status`, `veripr_review_diff`, `veripr_get_evidence`, `veripr_verify_patch_docker`, `veripr_decide_finding`, `veripr_apply_patch`, `veripr_trajectdb_query`, `veripr_branch_review`), **Resources** (`veripr://health`, `veripr://runs/recent`, `veripr://runs/{run_id}`), and **Prompts** (`pre_pr_audit`, `security_counterfactual`):
+Zero-dependency JSON-RPC stdio server with **stdout frame isolation** (redirects library prints to `stderr`), exposing **8 real fail-closed tools** with official MCP **`annotations`** (`veripr_status`, `veripr_review_diff`, `veripr_get_evidence`, `veripr_verify_patch_docker`, `veripr_decide_finding`, `veripr_apply_patch`, `veripr_trajectdb_query`, `veripr_branch_review`), **Resources** (`veripr://health`, `veripr://runs/recent`, `veripr://runs/{run_id}`), and **Prompts** (`pre_pr_audit`, `security_counterfactual`). **Server-side human-auth invariant:** `veripr_decide_finding` only records an automated recommendation — independent human approval in Studio, VS Code/Cursor, Mobile Companion, or `veripr decide` CLI is required before `veripr_apply_patch` can run.
 
 ```bash
 # Print ready-to-paste config for your agent
@@ -137,11 +137,11 @@ veripr mcp config --client cursor     # or: claude | vscode | codex | antigravit
 ```
 
 ### 3. VS Code & Cursor Extension ([`vscode-extension/`](vscode-extension/))
-Shows verified findings as inline squigglies, a **Sidebar Findings Tree** (with inline actions and a **Quarantined / Blocked Hallucinations** folder), a **Stitch dark-theme Finding Inspector Webview**, **Inline Markdown Hover**, **Quick Fix Lightbulb (`CodeActionProvider`)**, and inline **CodeLens** actions (`Approve` → `Verify in Docker` → `Apply Fix`, strictly locked until both checks pass).
+Shows verified findings as inline squigglies, a **Sidebar Findings Tree** (with inline actions and a **Quarantined / Blocked Hallucinations** folder), a **Stitch dark-theme Finding Inspector Webview**, **Inline Markdown Hover** (escaped & command-restricted), **Quick Fix Lightbulb (`CodeActionProvider`)**, and inline **CodeLens** actions (`Approve` → `Verify in Docker` → `Apply Fix`, strictly locked until both checks pass).
 
 ```bash
 cd vscode-extension && npm ci && npm run compile && npm test
-# Install packaged veripr-vscode-0.1.0.vsix via Extensions → "Install from VSIX..."
+# Install packaged veripr-vscode-0.2.0.vsix via Extensions → "Install from VSIX..."
 ```
 
 > Full inputs/outputs, MCP tool annotations, resources, prompts, and VS Code setup: [`docs/integrations.md`](docs/integrations.md).

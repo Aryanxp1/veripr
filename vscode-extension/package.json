@@ -2,7 +2,7 @@
   "name": "veripr-vscode",
   "displayName": "VeriPR — Grounded PR Review & Docker Gate",
   "description": "Zero-hallucination code review inside VS Code and Cursor: verbatim [[obs-id]] evidence, Future AGI Turing check labels, and fail-closed Docker sandbox patch verification.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "aryanxp1",
   "license": "MIT",
   "repository": {

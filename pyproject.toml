@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "veripr"
-version = "0.1.0"
+version = "0.2.0"
 description = "Grounded Enterprise PR Review & Safe-Patch Agent with Deterministic Quote Anchoring, Observation Citations, and Future AGI Tracing & Evals"
 readme = "README.md"
 requires-python = ">=3.11"

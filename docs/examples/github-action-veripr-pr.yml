@@ -19,7 +19,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: Aryanxp1/veripr@v0.1.0
+      - uses: Aryanxp1/veripr@main # switch to @v0.2.0 once tagged (action.yml ships in v0.2.0)
         with:
           api-key: ${{ secrets.VERIPR_API_KEY }}
           fi-api-key: ${{ secrets.FI_API_KEY }}
