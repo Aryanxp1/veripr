@@ -29,6 +29,10 @@ def main(argv: list[str] | None = None) -> int:
         from veripr.observatory_proxy import main as observatory_main
 
         return observatory_main(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "mcp":
+        from veripr.mcp_server import run_stdio_server
+
+        return run_stdio_server()
 
     parser = argparse.ArgumentParser(description="VeriPR Desktop Sidecar (loopback-only FastAPI backend)")
     parser.add_argument("--host", default="127.0.0.1")
