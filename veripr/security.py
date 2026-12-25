@@ -196,7 +196,12 @@ def verify_session_token(raw: str) -> AuthPrincipal | None:
     expected_sig = _sign_session_payload(f"{user_id}.{exp_str}")
     if not hmac.compare_digest(sig, expected_sig):
         return None
-    if user_id not in configured_user_tokens():
+    tokens = configured_user_tokens()
+    if user_id == "local":
+        if tokens or is_public_deployment():
+            return None
+        return AuthPrincipal(user_id="local", auth_method="session", is_admin=True)
+    if user_id not in tokens:
         return None
     return AuthPrincipal(user_id=user_id, auth_method="session", is_admin=(user_id == "admin"))
 

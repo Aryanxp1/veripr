@@ -2,16 +2,29 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import hmac
 import json
 import os
+import secrets
 import sqlite3
 import sys
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-from .models import ReviewRun
+from .models import ReviewRun, TRUSTED_HUMAN_APPROVAL_SOURCES
 from .paths import candidate_db_paths
+
+_CONFIRM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _sha256_text(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _candidate_default_db_paths() -> list[Path]:
@@ -106,6 +119,37 @@ class VeriPRMemoryStore:
                 conn.execute("ALTER TABLE repo_feedback ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_owner ON review_runs(owner_id, created_at DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_owner ON repo_feedback(owner_id, repo_path)")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS approval_challenges (
+                    challenge_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    finding_id TEXT NOT NULL,
+                    patch_hash TEXT NOT NULL,
+                    ui_source TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS patch_authorizations (
+                    auth_id TEXT PRIMARY KEY,
+                    token_hash TEXT UNIQUE NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    finding_id TEXT NOT NULL,
+                    patch_hash TEXT NOT NULL,
+                    ui_source TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_patch_auth_lookup
+                    ON patch_authorizations(owner_id, run_id, finding_id);
+                """
+            )
 
     @staticmethod
     def fingerprint(path: str, title: str, existing_code: str) -> str:
@@ -362,3 +406,381 @@ class VeriPRMemoryStore:
             }
             for row in rows
         ]
+
+    def create_approval_challenge(
+        self,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+        ui_source: str,
+        ttl_seconds: int = 120,
+    ) -> dict[str, str]:
+        if ui_source not in TRUSTED_HUMAN_APPROVAL_SOURCES:
+            raise ValueError(f"Untrusted approval UI source: {ui_source!r}")
+        now = _utcnow()
+        expires = now + timedelta(seconds=max(30, min(600, int(ttl_seconds))))
+        challenge_id = f"ach-{uuid.uuid4().hex[:12]}"
+        confirm_code = "".join(secrets.choice(_CONFIRM_ALPHABET) for _ in range(6))
+        with self._session() as conn:
+            conn.execute(
+                """
+                INSERT INTO approval_challenges
+                    (challenge_id, owner_id, run_id, finding_id, patch_hash, ui_source, code_hash, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    challenge_id,
+                    owner_id,
+                    run_id,
+                    finding_id,
+                    patch_hash,
+                    ui_source,
+                    _sha256_text(confirm_code),
+                    expires.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+        return {
+            "challenge_id": challenge_id,
+            "confirm_code": confirm_code,
+            "patch_hash": patch_hash,
+            "ui_source": ui_source,
+            "expires_at": expires.isoformat(),
+        }
+
+    def confirm_approval_challenge(
+        self,
+        challenge_id: str,
+        confirm_code: str,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+        actor: str,
+        auth_ttl_seconds: int = 300,
+    ) -> tuple[dict[str, str] | None, str]:
+        cid = (challenge_id or "").strip()
+        code = (confirm_code or "").strip().upper()
+        if not cid or not code:
+            return None, "Approval challenge_id and confirm_code are required."
+        now = _utcnow()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM approval_challenges WHERE challenge_id = ?",
+                (cid,),
+            ).fetchone()
+            if row is None:
+                return None, "Invalid approval challenge."
+            if row["consumed_at"]:
+                return None, "Approval challenge has already been consumed."
+            if datetime.fromisoformat(str(row["expires_at"])) < now:
+                return None, "Approval challenge has expired."
+            if str(row["owner_id"]) != owner_id:
+                return None, "Approval challenge owner mismatch."
+            if str(row["run_id"]) != run_id or str(row["finding_id"]) != finding_id:
+                return None, "Approval challenge does not match target run or finding."
+            if not hmac.compare_digest(str(row["patch_hash"]), patch_hash):
+                return None, "Approval challenge patch hash mismatch; the patch changed after challenge creation."
+            ui_source = str(row["ui_source"])
+            if ui_source not in TRUSTED_HUMAN_APPROVAL_SOURCES:
+                return None, f"Untrusted approval UI source: {ui_source!r}."
+            if not hmac.compare_digest(_sha256_text(code), str(row["code_hash"])):
+                return None, "Invalid approval confirmation code."
+
+            cur = conn.execute(
+                "UPDATE approval_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL",
+                (now.isoformat(), cid),
+            )
+            if cur.rowcount != 1:
+                return None, "Approval challenge has already been consumed."
+
+            auth_id = f"auth-{uuid.uuid4().hex[:12]}"
+            secret = secrets.token_urlsafe(32)
+            raw_token = f"vpra_{auth_id}.{secret}"
+            expires = now + timedelta(seconds=max(30, min(900, int(auth_ttl_seconds))))
+            conn.execute(
+                """
+                INSERT INTO patch_authorizations
+                    (auth_id, token_hash, owner_id, run_id, finding_id, patch_hash, ui_source, actor, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    auth_id,
+                    _sha256_text(raw_token),
+                    owner_id,
+                    run_id,
+                    finding_id,
+                    patch_hash,
+                    ui_source,
+                    actor,
+                    expires.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+        return {
+            "auth_id": auth_id,
+            "approval_token": raw_token,
+            "patch_hash": patch_hash,
+            "ui_source": ui_source,
+            "expires_at": expires.isoformat(),
+        }, ""
+
+    def issue_trusted_patch_authorization(
+        self,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+        ui_source: str,
+        actor: str,
+        auth_id: str | None = None,
+        ttl_seconds: int = 300,
+    ) -> dict[str, str]:
+        if ui_source not in TRUSTED_HUMAN_APPROVAL_SOURCES:
+            raise ValueError(f"Untrusted approval UI source: {ui_source!r}")
+        now = _utcnow()
+        expires = now + timedelta(seconds=max(30, min(900, int(ttl_seconds))))
+        eff_auth_id = (auth_id or "").strip() or f"auth-{uuid.uuid4().hex[:12]}"
+        secret = secrets.token_urlsafe(32)
+        raw_token = f"vpra_{eff_auth_id}.{secret}"
+        with self._session() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO patch_authorizations
+                    (auth_id, token_hash, owner_id, run_id, finding_id, patch_hash, ui_source, actor, expires_at, consumed_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                """,
+                (
+                    eff_auth_id,
+                    _sha256_text(raw_token),
+                    owner_id,
+                    run_id,
+                    finding_id,
+                    patch_hash,
+                    ui_source,
+                    actor,
+                    expires.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+        return {
+            "auth_id": eff_auth_id,
+            "approval_token": raw_token,
+            "patch_hash": patch_hash,
+            "ui_source": ui_source,
+            "expires_at": expires.isoformat(),
+        }
+
+    def _validate_auth_row(
+        self,
+        row: sqlite3.Row | None,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+        expected_token_hash: str | None = None,
+    ) -> str:
+        if row is None:
+            return "Invalid patch approval authorization."
+        if expected_token_hash is not None and not hmac.compare_digest(expected_token_hash, str(row["token_hash"])):
+            return "Invalid patch approval authorization token."
+        if row["consumed_at"]:
+            return "Patch approval authorization has already been used (replay rejected)."
+        if datetime.fromisoformat(str(row["expires_at"])) < _utcnow():
+            return "Patch approval authorization has expired; approve the finding again in the UI."
+        if str(row["owner_id"]) != owner_id:
+            return "Patch approval authorization owner mismatch."
+        if str(row["run_id"]) != run_id or str(row["finding_id"]) != finding_id:
+            return "Patch approval authorization does not match target run or finding."
+        if not hmac.compare_digest(str(row["patch_hash"]), patch_hash):
+            return "Patch content changed after approval (patch hash mismatch)."
+        if str(row["ui_source"]) not in TRUSTED_HUMAN_APPROVAL_SOURCES:
+            return f"Untrusted approval UI source: {row['ui_source']!r}."
+        return ""
+
+    def validate_patch_authorization(
+        self,
+        raw_token: str,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+    ) -> tuple[dict[str, str] | None, str]:
+        cand = (raw_token or "").strip()
+        if not cand.startswith("vpra_") or "." not in cand:
+            return None, "Missing or malformed patch approval_token; confirm approval in the VeriPR UI first."
+        cand_hash = _sha256_text(cand)
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM patch_authorizations WHERE token_hash = ?",
+                (cand_hash,),
+            ).fetchone()
+        err = self._validate_auth_row(
+            row,
+            owner_id=owner_id,
+            run_id=run_id,
+            finding_id=finding_id,
+            patch_hash=patch_hash,
+            expected_token_hash=cand_hash,
+        )
+        if err:
+            return None, err
+        assert row is not None
+        return {
+            "auth_id": str(row["auth_id"]),
+            "patch_hash": str(row["patch_hash"]),
+            "ui_source": str(row["ui_source"]),
+            "actor": str(row["actor"]),
+            "expires_at": str(row["expires_at"]),
+        }, ""
+
+    def consume_patch_authorization(
+        self,
+        raw_token: str,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+    ) -> tuple[dict[str, str] | None, str]:
+        cand = (raw_token or "").strip()
+        if not cand.startswith("vpra_") or "." not in cand:
+            return None, "Missing or malformed patch approval_token."
+        cand_hash = _sha256_text(cand)
+        now = _utcnow().isoformat()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM patch_authorizations WHERE token_hash = ?",
+                (cand_hash,),
+            ).fetchone()
+            err = self._validate_auth_row(
+                row,
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding_id,
+                patch_hash=patch_hash,
+                expected_token_hash=cand_hash,
+            )
+            if err:
+                return None, err
+            assert row is not None
+            cur = conn.execute(
+                """
+                UPDATE patch_authorizations
+                SET consumed_at = ?
+                WHERE auth_id = ? AND consumed_at IS NULL AND owner_id = ? AND run_id = ? AND finding_id = ? AND patch_hash = ?
+                """,
+                (now, str(row["auth_id"]), owner_id, run_id, finding_id, patch_hash),
+            )
+            if cur.rowcount != 1:
+                return None, "Patch approval authorization has already been used (replay rejected)."
+        return {
+            "auth_id": str(row["auth_id"]),
+            "patch_hash": str(row["patch_hash"]),
+            "ui_source": str(row["ui_source"]),
+            "actor": str(row["actor"]),
+            "expires_at": str(row["expires_at"]),
+        }, ""
+
+    def validate_patch_authorization_by_id(
+        self,
+        auth_id: str,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+    ) -> tuple[dict[str, str] | None, str]:
+        aid = (auth_id or "").strip()
+        if not aid:
+            return None, "Missing approval_auth_id."
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM patch_authorizations WHERE auth_id = ?",
+                (aid,),
+            ).fetchone()
+        err = self._validate_auth_row(
+            row,
+            owner_id=owner_id,
+            run_id=run_id,
+            finding_id=finding_id,
+            patch_hash=patch_hash,
+        )
+        if err:
+            return None, err
+        assert row is not None
+        return {
+            "auth_id": str(row["auth_id"]),
+            "patch_hash": str(row["patch_hash"]),
+            "ui_source": str(row["ui_source"]),
+            "actor": str(row["actor"]),
+            "expires_at": str(row["expires_at"]),
+        }, ""
+
+    def consume_patch_authorization_by_id(
+        self,
+        auth_id: str,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+    ) -> tuple[dict[str, str] | None, str]:
+        aid = (auth_id or "").strip()
+        if not aid:
+            return None, "Missing approval_auth_id."
+        now = _utcnow().isoformat()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM patch_authorizations WHERE auth_id = ?",
+                (aid,),
+            ).fetchone()
+            err = self._validate_auth_row(
+                row,
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding_id,
+                patch_hash=patch_hash,
+            )
+            if err:
+                return None, err
+            assert row is not None
+            cur = conn.execute(
+                """
+                UPDATE patch_authorizations
+                SET consumed_at = ?
+                WHERE auth_id = ? AND consumed_at IS NULL AND owner_id = ? AND run_id = ? AND finding_id = ? AND patch_hash = ?
+                """,
+                (now, aid, owner_id, run_id, finding_id, patch_hash),
+            )
+            if cur.rowcount != 1:
+                return None, "Patch approval authorization has already been used (replay rejected)."
+        return {
+            "auth_id": str(row["auth_id"]),
+            "patch_hash": str(row["patch_hash"]),
+            "ui_source": str(row["ui_source"]),
+            "actor": str(row["actor"]),
+            "expires_at": str(row["expires_at"]),
+        }, ""
+
+    def backup_to(self, dest_path: str | Path) -> Path:
+        """Create a consistent WAL-safe online SQLite backup and run PRAGMA integrity_check."""
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        src_conn = self._connect()
+        dst_conn = sqlite3.connect(str(dest), timeout=5.0)
+        try:
+            src_conn.backup(dst_conn)
+            check = dst_conn.execute("PRAGMA integrity_check").fetchone()
+            if not check or str(check[0]).lower() != "ok":
+                raise RuntimeError(f"Backup integrity_check failed: {check}")
+        finally:
+            dst_conn.close()
+            src_conn.close()
+        return dest

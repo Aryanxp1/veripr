@@ -5,6 +5,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -50,7 +51,7 @@ from .evaluation import evaluate_finding
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment, resolve_target_input
 from .paths import resolve_veripr_home
 from .memory import VeriPRMemoryStore
-from .models import Finding, ReviewRun
+from .models import ApprovalSource, Finding, ReviewRun, compute_finding_patch_hash, compute_patch_hash
 from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_desktop_ui_origin, is_same_origin_request
 from .remote_worker import execute_remote_pr_job, validate_remote_pr_ref
 from .reporting import build_compare_payload, render_export_html, render_export_sarif
@@ -63,6 +64,7 @@ from .security import (
     SESSION_COOKIE_NAME,
     auth_is_required,
     classify_rate_limit_bucket,
+    configured_user_tokens,
     create_session_token,
     is_desktop_mode,
     is_host_mutation_blocked,
@@ -96,6 +98,7 @@ _LOCAL_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 _PUBLIC_API_ALLOWLIST = {
     ("GET", "/api/health"),
     ("POST", "/api/auth/login"),
+    ("POST", "/api/auth/ui-session"),
     ("POST", "/api/auth/logout"),
     ("GET", "/api/auth/me"),
     ("GET", "/api/benchmark/e2e"),
@@ -106,6 +109,10 @@ _PUBLIC_API_ALLOWLIST = {
 
 class LoginRequest(BaseModel):
     token: str = Field(..., min_length=1, max_length=512)
+
+
+class UiSessionUnlockRequest(BaseModel):
+    unlock_code: str = Field(..., min_length=1, max_length=512)
 
 
 class ReviewRequest(BaseModel):
@@ -124,6 +131,9 @@ class ReviewRequest(BaseModel):
 class DecisionRequest(BaseModel):
     decision: Literal["approved", "rejected"]
     reason: str = ""
+    challenge_id: str = Field(default="", max_length=128)
+    confirm_code: str = Field(default="", max_length=64)
+    patch_hash: str = Field(default="", max_length=128)
 
 
 class PostPRRequest(BaseModel):
@@ -131,6 +141,7 @@ class PostPRRequest(BaseModel):
 
 
 class ApplyPatchRequest(BaseModel):
+    approval_token: str = Field(default="", max_length=256)
     allow_unverified_override: bool = False
     override_reason: str = Field(default="", max_length=1000)
 
@@ -271,6 +282,47 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app.state.device_hub = device_hub
     app.state.secret_store = secret_store
     app.state.device_bridge = device_bridge
+    local_ui_unlock_code = (
+        ""
+        if (public_deploy or configured_user_tokens())
+        else ((os.getenv("VERIPR_UI_APPROVAL_SECRET") or "").strip() or secrets.token_urlsafe(24))
+    )
+    app.state.local_ui_unlock_code = local_ui_unlock_code
+
+    def _require_trusted_ui_approval_channel(request: Request) -> tuple[AuthPrincipal, ApprovalSource]:
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        if principal.auth_method == "session":
+            return principal, "studio_ui"
+        if principal.auth_method == "desktop":
+            return principal, "desktop_ui"
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Human patch approval requires an authenticated interactive UI session "
+                "(cookie session via /api/auth/login or /api/auth/ui-session, or desktop sidecar). "
+                "Direct API keys, unauthenticated localhost calls, and spoofed client headers are rejected."
+            ),
+        )
+
+    def _require_trusted_cloud_approval_channel(request: Request) -> AuthPrincipal:
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        if principal.auth_method == "device":
+            if "runs:decide" not in principal.scopes:
+                raise HTTPException(status_code=403, detail="Device token missing required scope: runs:decide")
+            return principal
+        if principal.auth_method in {"session", "desktop"}:
+            return principal
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Cloud approval requires an authenticated interactive UI session or paired mobile device "
+                "with runs:decide scope; raw Bearer/header API keys cannot manufacture human approval."
+            ),
+        )
 
     def _cached_tdb_status(*, force: bool = False) -> dict[str, object]:
         url = default_trajectdb_url()
@@ -429,6 +481,28 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         resp = JSONResponse(
             {"ok": True, "user_id": principal.user_id, "is_admin": principal.is_admin, "auth_method": "session"}
         )
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=tok,
+            max_age=43200,
+            **_session_cookie_flags(request),
+        )
+        return resp
+
+    @app.post("/api/auth/ui-session")
+    def auth_ui_session(req: UiSessionUnlockRequest, request: Request) -> JSONResponse:
+        import hmac as _hmac
+
+        expected = str(getattr(app.state, "local_ui_unlock_code", "") or "")
+        if not expected or is_public_deployment() or configured_user_tokens():
+            return JSONResponse(
+                {"detail": "Local UI unlock is disabled on public or multi-user deployments; use /api/auth/login."},
+                status_code=403,
+            )
+        if not _hmac.compare_digest(req.unlock_code.strip(), expected):
+            return JSONResponse({"detail": "Invalid local UI unlock code."}, status_code=401)
+        tok = create_session_token("local")
+        resp = JSONResponse({"ok": True, "user_id": "local", "is_admin": True, "auth_method": "session"})
         resp.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=tok,
@@ -1084,8 +1158,37 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         VeriPRTrajectLayer(timeout=1.5).record_sandbox_event(run, finding)
         return {"ok": result.ok, "result": result.model_dump(), "run": run.model_dump()}
 
+    @app.post("/api/runs/{run_id}/findings/{finding_id}/approval-challenge")
+    def create_finding_approval_challenge(run_id: str, finding_id: str, request: Request) -> dict[str, object]:
+        principal, ui_source = _require_trusted_ui_approval_channel(request)
+        owner_id = principal.user_id
+        run = memory.get_run(run_id, owner_id=owner_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        finding = next((f for f in run.findings if f.id == finding_id), None)
+        if finding is None:
+            raise HTTPException(status_code=404, detail="Finding not found")
+        if finding.status != "verified":
+            raise HTTPException(status_code=409, detail=f"Cannot approve finding with status={finding.status}.")
+        patch_hash = compute_patch_hash(finding)
+        challenge = memory.create_approval_challenge(
+            owner_id=owner_id,
+            run_id=run_id,
+            finding_id=finding_id,
+            patch_hash=patch_hash,
+            ui_source=ui_source,
+        )
+        return {
+            **challenge,
+            "run_id": run_id,
+            "finding_id": finding_id,
+            "path": finding.anchor.resolved_path or finding.path,
+            "title": finding.title,
+            "patch_diff": finding.patch_diff,
+        }
+
     @app.post("/api/runs/{run_id}/findings/{finding_id}/decision")
-    def decide_finding(run_id: str, finding_id: str, req: DecisionRequest, request: Request) -> ReviewRun:
+    def decide_finding(run_id: str, finding_id: str, req: DecisionRequest, request: Request) -> dict[str, object]:
         owner_id = _principal_owner_id(request)
         run = memory.get_run(run_id, owner_id=owner_id)
         if run is None:
@@ -1094,25 +1197,73 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if finding is None:
             raise HTTPException(status_code=404, detail="Finding not found")
         from datetime import datetime, timezone
-        client_hdr = (request.headers.get("x-veripr-client") or "").strip().lower()
-        finding.human_decision = req.decision
-        finding.human_decision_source = "vscode_ui" if client_hdr == "vscode" else "studio_ui"
-        finding.human_decision_actor = owner_id
+
+        if req.decision == "rejected":
+            finding.human_decision = "rejected"
+            finding.human_decision_source = "none"
+            finding.human_decision_actor = owner_id
+            finding.human_decision_at = datetime.now(timezone.utc).isoformat()
+            finding.human_decision_reason = req.reason
+            finding.approved_patch_hash = ""
+            memory.record_feedback(
+                repo_path=run.repo_path,
+                path=finding.path,
+                title=finding.title,
+                existing_code=finding.existing_code,
+                decision="rejected",
+                rule_matched=finding.rule_matched,
+                reason=req.reason,
+                owner_id=owner_id,
+            )
+            memory.save_run(run)
+            VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, "rejected", req.reason)
+            return run.model_dump()
+
+        principal, ui_source = _require_trusted_ui_approval_channel(request)
+        if finding.status != "verified":
+            raise HTTPException(status_code=409, detail=f"Cannot approve finding with status={finding.status}.")
+        if not req.challenge_id.strip() or not req.confirm_code.strip() or not req.patch_hash.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Approval requires challenge_id, confirm_code, and exact patch_hash from /approval-challenge.",
+            )
+        current_hash = compute_patch_hash(finding)
+        if req.patch_hash.strip() != current_hash:
+            raise HTTPException(status_code=409, detail="Patch hash mismatch; patch changed after challenge creation.")
+        auth_obj, auth_err = memory.confirm_approval_challenge(
+            req.challenge_id,
+            req.confirm_code,
+            owner_id=principal.user_id,
+            run_id=run_id,
+            finding_id=finding_id,
+            patch_hash=current_hash,
+            actor=principal.user_id,
+        )
+        if auth_err or auth_obj is None:
+            raise HTTPException(status_code=409, detail=auth_err or "Approval challenge rejected.")
+        finding.human_decision = "approved"
+        finding.human_decision_source = ui_source
+        finding.human_decision_actor = principal.user_id
         finding.human_decision_at = datetime.now(timezone.utc).isoformat()
         finding.human_decision_reason = req.reason
+        finding.approved_patch_hash = current_hash
         memory.record_feedback(
             repo_path=run.repo_path,
             path=finding.path,
             title=finding.title,
             existing_code=finding.existing_code,
-            decision=req.decision,
+            decision="approved",
             rule_matched=finding.rule_matched,
             reason=req.reason,
-            owner_id=owner_id,
+            owner_id=principal.user_id,
         )
         memory.save_run(run)
-        VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, req.decision, req.reason)
-        return run
+        VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, "approved", req.reason)
+        payload = run.model_dump()
+        payload["approval_token"] = auth_obj["approval_token"]
+        payload["approval_expires_at"] = auth_obj["expires_at"]
+        payload["approved_patch_hash"] = current_hash
+        return payload
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/apply")
     def apply_patch(
@@ -1135,6 +1286,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Finding not found")
         allow_override = bool(req.allow_unverified_override) if req is not None else False
         override_reason = (req.override_reason if req is not None else "").strip()
+        approval_token = (req.approval_token if req is not None else "").strip()
         if allow_override and is_public_deployment():
             raise HTTPException(
                 status_code=403,
@@ -1146,6 +1298,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             allow_unverified_override=allow_override,
             override_reason=override_reason,
             override_actor=owner_id,
+            require_trusted_approval_source=True,
+            approval_token=approval_token,
+            memory=memory,
+            owner_id=owner_id,
+            run_id=run_id,
+            require_authorization=True,
         )
         if not ok:
             raise HTTPException(status_code=409, detail=msg)
@@ -1356,6 +1514,28 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=409, detail="No online desktop device available for local execution.")
             req = req.model_copy(update={"target_device_id": req_target})
 
+        if req.job_type == "apply_patch":
+            if not req.run_id or not req.finding_id:
+                raise HTTPException(status_code=400, detail="apply_patch requires run_id and finding_id.")
+            synced_run = control_plane.get_synced_run(req.run_id, owner_id)
+            if synced_run is None:
+                raise HTTPException(status_code=404, detail="Synced run not found for apply_patch.")
+            target_f = next((f for f in synced_run.findings if f.id == req.finding_id), None)
+            if target_f is None:
+                raise HTTPException(status_code=404, detail="Finding not found in synced run.")
+            patch_hash = compute_finding_patch_hash(target_f.path, target_f.patch_diff)
+            auth_obj, auth_err = control_plane.consume_patch_authorization(
+                req.approval_token,
+                owner_id=owner_id,
+                run_id=req.run_id,
+                finding_id=req.finding_id,
+                patch_hash=patch_hash,
+            )
+            if auth_err or auth_obj is None:
+                raise HTTPException(status_code=409, detail=auth_err or "Approval authorization rejected.")
+            payload["approved_patch_hash"] = patch_hash
+            payload["approval_auth_id"] = auth_obj["auth_id"]
+
         job = control_plane.create_job(
             owner_id=owner_id,
             job_type=req.job_type,
@@ -1437,11 +1617,80 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Synced run not found")
         return run.model_dump()
 
+    @app.post("/api/cloud/runs/{run_id}/findings/{finding_id}/approval-challenge")
+    def cloud_create_approval_challenge(run_id: str, finding_id: str, request: Request) -> dict[str, object]:
+        principal = _require_trusted_cloud_approval_channel(request)
+        run = control_plane.get_synced_run(run_id, principal.user_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Synced run not found")
+        finding = next((f for f in run.findings if f.id == finding_id), None)
+        if finding is None:
+            raise HTTPException(status_code=404, detail="Finding not found")
+        if finding.status != "verified":
+            raise HTTPException(status_code=409, detail=f"Cannot approve finding with status={finding.status}.")
+        patch_hash = compute_finding_patch_hash(finding.path, finding.patch_diff)
+        challenge = control_plane.create_approval_challenge(
+            owner_id=principal.user_id,
+            run_id=run_id,
+            finding_id=finding_id,
+            patch_hash=patch_hash,
+        )
+        return {
+            **challenge,
+            "run_id": run_id,
+            "finding_id": finding_id,
+            "path": finding.path,
+            "title": finding.title,
+            "patch_diff": finding.patch_diff,
+        }
+
     @app.post("/api/cloud/runs/{run_id}/findings/{finding_id}/decision")
     async def cloud_decide_finding(
         run_id: str, finding_id: str, req: DecisionRequest, request: Request
     ) -> dict[str, object]:
         principal = _require_scope(request, "runs:decide")
+        run = control_plane.get_synced_run(run_id, principal.user_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Synced run not found")
+        finding = next((f for f in run.findings if f.id == finding_id), None)
+        if finding is None:
+            raise HTTPException(status_code=404, detail="Finding not found")
+
+        dispatch_extra: dict[str, str] = {}
+        auth_response: dict[str, str] = {}
+        if req.decision == "approved":
+            principal = _require_trusted_cloud_approval_channel(request)
+            if finding.status != "verified":
+                raise HTTPException(status_code=409, detail=f"Cannot approve finding with status={finding.status}.")
+            if not req.challenge_id.strip() or not req.confirm_code.strip() or not req.patch_hash.strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cloud approval requires challenge_id, confirm_code, and exact patch_hash from /approval-challenge.",
+                )
+            patch_hash = compute_finding_patch_hash(finding.path, finding.patch_diff)
+            if req.patch_hash.strip() != patch_hash:
+                raise HTTPException(status_code=409, detail="Patch hash mismatch; patch changed after challenge creation.")
+            auth_obj, auth_err = control_plane.confirm_approval_challenge(
+                req.challenge_id,
+                req.confirm_code,
+                owner_id=principal.user_id,
+                run_id=run_id,
+                finding_id=finding_id,
+                patch_hash=patch_hash,
+                actor=principal.user_id,
+            )
+            if auth_err or auth_obj is None:
+                raise HTTPException(status_code=409, detail=auth_err or "Cloud approval challenge rejected.")
+            dispatch_extra = {
+                "approved_patch_hash": patch_hash,
+                "approval_auth_id": auth_obj["auth_id"],
+            }
+            auth_response = {
+                "approval_token": auth_obj["approval_token"],
+                "approval_expires_at": auth_obj["expires_at"],
+                "approved_patch_hash": patch_hash,
+            }
+
         updated = control_plane.update_synced_finding_decision(run_id, finding_id, principal.user_id, req.decision)
         if updated is None:
             raise HTTPException(status_code=404, detail="Synced run or finding not found")
@@ -1451,7 +1700,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 job_type="decision",
                 execution_target="local_desktop",
                 target_device_id=updated.device_id,
-                payload={"run_id": run_id, "finding_id": finding_id, "decision": req.decision, "reason": req.reason},
+                payload={
+                    "run_id": run_id,
+                    "finding_id": finding_id,
+                    "decision": req.decision,
+                    "reason": req.reason,
+                    **dispatch_extra,
+                },
             )
             if device_hub.is_device_online(principal.user_id, updated.device_id):
                 dispatched_job, d_tok = control_plane.mark_job_dispatched(job.job_id, principal.user_id, updated.device_id)
@@ -1475,7 +1730,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                             principal.user_id, updated.device_id, reason="Desktop offline during decision dispatch."
                         )
         await device_hub.broadcast_to_owner(principal.user_id, {"type": "run_update", "run": updated.model_dump()})
-        return updated.model_dump()
+        return {**updated.model_dump(), **auth_response}
 
     @app.post("/api/cloud/push-tokens")
     def cloud_register_push_token(req: PushTokenRegisterRequest, request: Request) -> dict[str, object]:

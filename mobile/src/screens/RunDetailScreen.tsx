@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -22,6 +23,7 @@ export default function RunDetailScreen({
   const [run, setRun] = useState<SyncedRunPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
+  const [approvalTokens, setApprovalTokens] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
@@ -45,9 +47,48 @@ export default function RunDetailScreen({
     setErr('');
     setMsg('');
     try {
-      const updated = await client.decideFinding(runId, f.id, decision);
-      setRun(updated);
-      setMsg(`Marked ${f.id} as ${decision}.`);
+      if (decision === 'rejected') {
+        const updated = await client.decideFinding(runId, f.id, 'rejected', 'Dismissed on mobile');
+        setApprovalTokens((prev) => {
+          const next = { ...prev };
+          delete next[f.id];
+          return next;
+        });
+        setRun(updated);
+        setMsg(`Marked ${f.id} as rejected.`);
+        return;
+      }
+      const chal = await client.requestApprovalChallenge(runId, f.id);
+      await new Promise<void>((resolve) => {
+        Alert.alert(
+          'Confirm patch approval',
+          `File: ${chal.path}\nPatch SHA-256: ${chal.patch_hash.slice(0, 12)}\nCode: ${chal.confirm_code}\n\nIssue a single-use approval token?`,
+          [
+            { text: 'Cancel', style: 'cancel', onPress: () => resolve() },
+            {
+              text: 'Confirm Approval',
+              onPress: () => {
+                client
+                  .decideFinding(runId, f.id, 'approved', 'Confirmed on mobile', {
+                    challenge_id: chal.challenge_id,
+                    confirm_code: chal.confirm_code,
+                    patch_hash: chal.patch_hash,
+                  })
+                  .then((updated) => {
+                    if (updated.approval_token) {
+                      setApprovalTokens((prev) => ({ ...prev, [f.id]: updated.approval_token! }));
+                    }
+                    setRun(updated);
+                    setMsg(`Approved ${f.id} (single-use patch authorization issued).`);
+                  })
+                  .catch((e) => setErr(e instanceof Error ? e.message : 'Approval failed'))
+                  .finally(() => resolve());
+              },
+            },
+          ],
+          { cancelable: true, onDismiss: () => resolve() },
+        );
+      });
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Decision failed');
     } finally {
@@ -88,6 +129,12 @@ export default function RunDetailScreen({
         target_device_id: run.device_id !== 'remote-worker' ? run.device_id : undefined,
         run_id: run.run_id,
         finding_id: f.id,
+        approval_token: approvalTokens[f.id] || '',
+      });
+      setApprovalTokens((prev) => {
+        const next = { ...prev };
+        delete next[f.id];
+        return next;
       });
       setMsg(`Dispatched fail-closed apply_patch job for ${f.id}.`);
     } catch (e) {

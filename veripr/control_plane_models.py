@@ -106,6 +106,7 @@ class JobCreateRequest(BaseModel):
     finding_id: str | None = None
     decision: Literal["approved", "rejected"] | None = None
     reason: str = Field(default="", max_length=1000)
+    approval_token: str = Field(default="", max_length=256)
 
 
 class JobEvent(BaseModel):

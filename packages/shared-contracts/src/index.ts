@@ -105,6 +105,7 @@ export interface JobCreateRequest {
   finding_id?: string | null;
   decision?: 'approved' | 'rejected' | null;
   reason?: string;
+  approval_token?: string;
 }
 
 export interface JobEvent {

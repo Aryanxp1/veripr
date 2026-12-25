@@ -146,8 +146,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "name": "veripr_apply_patch",
         "description": (
             "Fail-closed patch application enforced server-side: refuses unless the finding is verified, "
-            "approved by an independent trusted human surface (Studio UI, VS Code/Cursor, Mobile Companion, or CLI — "
-            "never MCP), passes single-target validation, AND passed offline Docker --network=none verification "
+            "approved via an authenticated interactive VeriPR UI session (Studio, Desktop, or Mobile — never MCP or CLI), "
+            "carries a valid short-lived single-use approval_token matching the exact patch hash, "
+            "passes single-target validation, AND passed offline Docker --network=none verification "
             "(ran=true, ok=true, verification_status='verified')."
         ),
         "annotations": {
@@ -162,6 +163,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "run_id": {"type": "string"},
                 "finding_id": {"type": "string"},
+                "approval_token": {
+                    "type": "string",
+                    "description": "Single-use short-lived approval token minted by an authenticated VeriPR UI confirmation.",
+                },
             },
             "required": ["run_id", "finding_id"],
             "additionalProperties": False,
@@ -463,10 +468,9 @@ class McpServer:
                         "agent_recommended_decision": "approved",
                         "error": (
                             "Automated MCP agents cannot grant independent human approval. "
-                            "Approve in VeriPR Studio (/studio), VS Code/Cursor, Mobile Companion, "
-                            "or `veripr decide` CLI before calling veripr_apply_patch."
+                            "Confirm approval in an authenticated VeriPR Studio (/studio), Desktop, or Mobile Companion UI session "
+                            "to receive a single-use approval_token before applying a patch."
                         ),
-                        "cli_hint": f"veripr decide {run.run_id} {finding.id} --decision approved",
                     },
                     is_error=True,
                 )
@@ -497,6 +501,11 @@ class McpServer:
                 finding,
                 allow_unverified_override=False,
                 require_trusted_approval_source=True,
+                approval_token=str(args.get("approval_token") or ""),
+                memory=self.memory,
+                owner_id=run.owner_id or "local",
+                run_id=run.run_id,
+                require_authorization=True,
             )
             if not ok:
                 return _tool_result({"ok": False, "applied": False, "error": message}, is_error=True)

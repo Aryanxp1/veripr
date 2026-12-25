@@ -114,9 +114,13 @@ def test_scan_mode_and_cli_full_workflow(tmp_path: Path, capsys) -> None:
     capsys.readouterr()
     assert export_file.is_file() and "SQL injection" in export_file.read_text(encoding="utf-8")
 
-    assert cli_main(["--db", str(db_path), "decide", "run_cli_1", "f-001", "--decision", "approved"]) == 0
+    # CLI scripted approval MUST be refused; rejection/dismissal works
+    assert cli_main(["--db", str(db_path), "decide", "run_cli_1", "f-001", "--decision", "approved"]) == 2
     capsys.readouterr()
-    assert store.get_run("run_cli_1").findings[0].human_decision == "approved"  # type: ignore[union-attr]
+    assert store.get_run("run_cli_1").findings[0].human_decision == "pending"  # type: ignore[union-attr]
+    assert cli_main(["--db", str(db_path), "decide", "run_cli_1", "f-001", "--decision", "rejected"]) == 0
+    capsys.readouterr()
+    assert store.get_run("run_cli_1").findings[0].human_decision == "rejected"  # type: ignore[union-attr]
 
     # Server /api/review/preview works identically
     client = TestClient(create_app(db_path=db_path))

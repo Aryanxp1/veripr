@@ -80,7 +80,27 @@ export interface ApplyPatchResponse {
   run?: ReviewRun;
 }
 
+export interface ApprovalChallengeResponse {
+  challenge_id: string;
+  confirm_code: string;
+  patch_hash: string;
+  expires_at: string;
+  run_id: string;
+  finding_id: string;
+  path: string;
+  title: string;
+  patch_diff: string;
+}
+
+export interface DecideApprovalResponse extends ReviewRun {
+  approval_token?: string;
+  approval_expires_at?: string;
+  approved_patch_hash?: string;
+}
+
 export class VeriPRClient {
+  private sessionCookie = '';
+
   constructor(
     private readonly baseUrl: string,
     private readonly apiToken: string = '',
@@ -93,12 +113,36 @@ export class VeriPRClient {
   private headers(): Record<string, string> {
     const h: Record<string, string> = {
       'Content-Type': 'application/json',
-      'X-VeriPR-Client': 'vscode',
     };
-    if (this.apiToken.trim()) {
+    if (this.sessionCookie) {
+      h.Cookie = this.sessionCookie;
+    } else if (this.apiToken.trim()) {
       h.Authorization = `Bearer ${this.apiToken.trim()}`;
     }
     return h;
+  }
+
+  async ensureSessionCookie(unlockCode = ''): Promise<void> {
+    if (this.sessionCookie) {
+      return;
+    }
+    const route = this.apiToken.trim() ? '/api/auth/login' : '/api/auth/ui-session';
+    const body = this.apiToken.trim()
+      ? { token: this.apiToken.trim() }
+      : { unlock_code: unlockCode.trim() };
+    const resp = await fetch(this.url(route), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      throw new Error(`UI session authentication failed (HTTP ${resp.status}).`);
+    }
+    const setCookie = resp.headers.get('set-cookie') || '';
+    const pair = setCookie.split(';', 1)[0].trim();
+    if (pair) {
+      this.sessionCookie = pair;
+    }
   }
 
   private async requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -150,12 +194,25 @@ export class VeriPRClient {
     });
   }
 
-  decide(runId: string, findingId: string, decision: 'approved' | 'rejected', reason = ''): Promise<ReviewRun> {
-    return this.requestJson<ReviewRun>(
+  requestApprovalChallenge(runId: string, findingId: string): Promise<ApprovalChallengeResponse> {
+    return this.requestJson<ApprovalChallengeResponse>(
+      `/api/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/approval-challenge`,
+      { method: 'POST', body: '{}' },
+    );
+  }
+
+  decide(
+    runId: string,
+    findingId: string,
+    decision: 'approved' | 'rejected',
+    reason = '',
+    confirmation?: { challenge_id: string; confirm_code: string; patch_hash: string },
+  ): Promise<DecideApprovalResponse> {
+    return this.requestJson<DecideApprovalResponse>(
       `/api/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/decision`,
       {
         method: 'POST',
-        body: JSON.stringify({ decision, reason }),
+        body: JSON.stringify({ decision, reason, ...(confirmation || {}) }),
       },
     );
   }
@@ -167,10 +224,13 @@ export class VeriPRClient {
     );
   }
 
-  applyPatch(runId: string, findingId: string): Promise<ApplyPatchResponse> {
+  applyPatch(runId: string, findingId: string, approvalToken = ''): Promise<ApplyPatchResponse> {
     return this.requestJson<ApplyPatchResponse>(
       `/api/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/apply`,
-      { method: 'POST', body: JSON.stringify({ allow_unverified_override: false }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({ approval_token: approvalToken, allow_unverified_override: false }),
+      },
     );
   }
 }

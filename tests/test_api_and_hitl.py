@@ -83,12 +83,24 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
     early_gh = client.post("/api/runs/run_hitl_1/post-github", json={"pr_ref": "org/repo#1"})
     assert early_gh.status_code == 409
 
-    # Approve finding -> verify in Docker-only sandbox (marks unverified when Docker daemon is unavailable, never runs on host)
+    # Unlock interactive UI session -> challenge -> confirm -> verify in Docker-only sandbox
+    unlock_res = client.post("/api/auth/ui-session", json={"unlock_code": app.state.local_ui_unlock_code})
+    assert unlock_res.status_code == 200
+    chal_res = client.post("/api/runs/run_hitl_1/findings/f-001/approval-challenge")
+    assert chal_res.status_code == 200
+    chal = chal_res.json()
     approved = client.post(
         "/api/runs/run_hitl_1/findings/f-001/decision",
-        json={"decision": "approved", "reason": "Confirmed bug"},
+        json={
+            "decision": "approved",
+            "reason": "Confirmed bug",
+            "challenge_id": chal["challenge_id"],
+            "confirm_code": chal["confirm_code"],
+            "patch_hash": chal["patch_hash"],
+        },
     )
     assert approved.status_code == 200
+    approval_token = approved.json()["approval_token"]
 
     sandbox_res = client.post("/api/runs/run_hitl_1/findings/f-001/verify-sandbox")
     assert sandbox_res.status_code == 200
@@ -103,7 +115,10 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
     wt_list = subprocess.run(["git", "worktree", "list"], cwd=str(repo), capture_output=True, text=True, check=True).stdout
     assert len([ln for ln in wt_list.splitlines() if ln.strip()]) == 1
 
-    applied = client.post("/api/runs/run_hitl_1/findings/f-001/apply")
+    applied = client.post(
+        "/api/runs/run_hitl_1/findings/f-001/apply",
+        json={"approval_token": approval_token},
+    )
     if sb_payload["sandbox_mode"] == "docker":
         assert applied.status_code == 200
         assert "return 0" in f.read_text(encoding="utf-8")
@@ -111,7 +126,11 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
         assert applied.status_code == 409
         overridden = client.post(
             "/api/runs/run_hitl_1/findings/f-001/apply",
-            json={"allow_unverified_override": True, "override_reason": "Docker daemon offline in local test"},
+            json={
+                "approval_token": approval_token,
+                "allow_unverified_override": True,
+                "override_reason": "Docker daemon offline in local test",
+            },
         )
         assert overridden.status_code == 200
         assert "return 0" in f.read_text(encoding="utf-8")

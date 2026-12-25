@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Literal
 from pydantic import BaseModel, Field
 
@@ -104,14 +105,25 @@ HumanDecision = Literal["pending", "approved", "rejected", "applied"]
 ApprovalSource = Literal[
     "none",
     "studio_ui",
+    "desktop_ui",
     "cloud_ui",
-    "vscode_ui",
-    "cli_human",
     "mcp_agent",
     "legacy",
 ]
 
-TRUSTED_HUMAN_APPROVAL_SOURCES = frozenset({"studio_ui", "cloud_ui", "vscode_ui", "cli_human"})
+TRUSTED_HUMAN_APPROVAL_SOURCES = frozenset({"studio_ui", "desktop_ui", "cloud_ui"})
+
+
+def compute_finding_patch_hash(path: str, patch_diff: str) -> str:
+    """Compute canonical SHA-256 binding a target path to its exact unified patch diff."""
+    payload = f"{(path or '').strip()}\0{patch_diff or ''}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def compute_patch_hash(finding: "Finding") -> str:
+    """Compute canonical SHA-256 for a Finding's resolved target path and exact patch diff."""
+    resolved = finding.anchor.resolved_path or finding.path
+    return compute_finding_patch_hash(resolved, finding.patch_diff)
 
 
 class PatchOverrideAudit(BaseModel):
@@ -153,6 +165,7 @@ class Finding(BaseModel):
     human_decision_actor: str = ""
     human_decision_at: str = ""
     human_decision_reason: str = ""
+    approved_patch_hash: str = ""
     agent_recommended_decision: Literal["none", "approved", "rejected"] = "none"
     agent_recommendation_reason: str = ""
     filter_reason: str = ""

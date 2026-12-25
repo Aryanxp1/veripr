@@ -129,16 +129,47 @@ export function activate(context: vscode.ExtensionContext): void {
     editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
   };
 
+  const approvalTokens = new Map<string, string>();
+
   const approveAction = (arg: unknown) =>
     withFinding(arg, async (run, f, client) => {
-      const updated = await client.decide(run.run_id, f.id, 'approved');
+      try {
+        await client.ensureSessionCookie();
+      } catch {
+        const unlock = await vscode.window.showInputBox({
+          prompt: 'Enter the local UI approval unlock code printed by `veripr serve`',
+          password: true,
+        });
+        if (!unlock) {
+          return;
+        }
+        await client.ensureSessionCookie(unlock);
+      }
+      const chal = await client.requestApprovalChallenge(run.run_id, f.id);
+      const choice = await vscode.window.showWarningMessage(
+        `Confirm approval for ${chal.path} (patch ${chal.patch_hash.slice(0, 12)}, code ${chal.confirm_code})?`,
+        { modal: true },
+        'Confirm Approval',
+      );
+      if (choice !== 'Confirm Approval') {
+        return;
+      }
+      const updated = await client.decide(run.run_id, f.id, 'approved', 'Confirmed in VS Code', {
+        challenge_id: chal.challenge_id,
+        confirm_code: chal.confirm_code,
+        patch_hash: chal.patch_hash,
+      });
+      if (updated.approval_token) {
+        approvalTokens.set(`${run.run_id}:${f.id}`, updated.approval_token);
+      }
       syncUi(updated);
-      vscode.window.showInformationMessage(`Approved finding "${f.title}".`);
+      vscode.window.showInformationMessage(`Approved finding "${f.title}" (single-use patch authorization issued).`);
     });
 
   const rejectAction = (arg: unknown) =>
     withFinding(arg, async (run, f, client) => {
       const updated = await client.decide(run.run_id, f.id, 'rejected', 'Dismissed from VS Code');
+      approvalTokens.delete(`${run.run_id}:${f.id}`);
       syncUi(updated);
       vscode.window.showInformationMessage(`Dismissed finding "${f.title}" (recorded in repo memory).`);
     });
@@ -168,7 +199,9 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         return;
       }
-      const res = await client.applyPatch(run.run_id, latest.id);
+      const key = `${run.run_id}:${latest.id}`;
+      const res = await client.applyPatch(run.run_id, latest.id, approvalTokens.get(key) || '');
+      approvalTokens.delete(key);
       if (res.run) {
         syncUi(res.run);
       }

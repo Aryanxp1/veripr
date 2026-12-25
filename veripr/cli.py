@@ -575,6 +575,14 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
 
 
 def _cmd_decide(args: argparse.Namespace) -> int:
+    if args.decision == "approved":
+        print(
+            "Refusing scripted CLI approval: automated or CLI `--decision approved` cannot manufacture human authorization. "
+            "Confirm approval interactively inside an authenticated VeriPR Studio (/studio), Desktop, or Mobile UI session "
+            "to obtain a short-lived, single-use patch-hash approval token.",
+            file=sys.stderr,
+        )
+        return 2
     memory = VeriPRMemoryStore(args.db)
     run = memory.get_run(args.run_id)
     if run is None:
@@ -584,24 +592,25 @@ def _cmd_decide(args: argparse.Namespace) -> int:
     if finding is None:
         print(f"Finding not found: {args.finding_id}", file=sys.stderr)
         return 1
-    finding.human_decision = args.decision
-    finding.human_decision_source = "cli_human"
+    finding.human_decision = "rejected"
+    finding.human_decision_source = "none"
     finding.human_decision_actor = "cli"
     from datetime import datetime, timezone
     finding.human_decision_at = datetime.now(timezone.utc).isoformat()
     finding.human_decision_reason = args.reason or ""
+    finding.approved_patch_hash = ""
     memory.record_feedback(
         repo_path=run.repo_path,
         path=finding.path,
         title=finding.title,
         existing_code=finding.existing_code,
-        decision=args.decision,
+        decision="rejected",
         rule_matched=finding.rule_matched,
         reason=args.reason or "",
     )
     memory.save_run(run)
-    VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, args.decision, args.reason or "")
-    print(f"Recorded HITL decision '{args.decision}' for {finding.id} ({finding.title}).")
+    VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, "rejected", args.reason or "")
+    print(f"Recorded dismissal ('rejected') for {finding.id} ({finding.title}).")
     return 0
 
 
@@ -643,18 +652,24 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         print(f"Finding not found: {args.finding_id}", file=sys.stderr)
         return 1
     if args.approve:
-        from datetime import datetime, timezone
-        finding.human_decision = "approved"
-        finding.human_decision_source = "cli_human"
-        finding.human_decision_actor = "cli"
-        finding.human_decision_at = datetime.now(timezone.utc).isoformat()
-        finding.human_decision_reason = "Approved via veripr apply-patch --approve"
+        print(
+            "Refusing `apply-patch --approve`: automated CLI approval is disabled. "
+            "Confirm approval in an authenticated VeriPR Studio (/studio), Desktop, or Mobile UI session "
+            "and pass the returned single-use `--approval-token`.",
+            file=sys.stderr,
+        )
+        return 2
     ok, msg = apply_approved_patch(
         run.repo_path,
         finding,
         allow_unverified_override=bool(getattr(args, "override_unverified", False)),
         override_reason=str(getattr(args, "override_reason", "") or ""),
         override_actor="cli",
+        approval_token=str(getattr(args, "approval_token", "") or ""),
+        memory=memory,
+        owner_id=run.owner_id or "local",
+        run_id=run.run_id,
+        require_authorization=True,
     )
     if ok:
         finding.human_decision = "applied"
@@ -781,12 +796,17 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     print(f"VeriPR Studio:       {studio_url}")
     print(f"TrajectDB Explorer:  http://{browser_host}:{port}/observatory")
     print(f"Health Check:        {health_url}")
+    unlock_code = getattr(app.state, "local_ui_unlock_code", "")
+    open_url = studio_url
+    if unlock_code:
+        print(f"Local UI approval unlock code: {unlock_code}", file=sys.stderr, flush=True)
+        open_url = f"{studio_url}#unlock={unlock_code}"
     print("Press Ctrl+C to stop.")
 
     if should_open:
         threading.Thread(
             target=_open_browser_when_ready,
-            args=(studio_url, health_url),
+            args=(open_url, health_url),
             daemon=True,
         ).start()
 
@@ -1093,7 +1113,12 @@ def main(argv: list[str] | None = None) -> int:
     p_app = sub.add_parser("apply-patch", help="Apply an approved, Docker-verified finding patch via git apply")
     p_app.add_argument("run_id")
     p_app.add_argument("finding_id")
-    p_app.add_argument("--approve", action="store_true", help="Explicitly mark human approval before applying")
+    p_app.add_argument("--approve", action="store_true", help="Deprecated & refused: use interactive UI confirmation instead")
+    p_app.add_argument(
+        "--approval-token",
+        default="",
+        help="Short-lived single-use approval token obtained from an authenticated VeriPR UI confirmation",
+    )
     p_app.add_argument(
         "--override-unverified",
         action="store_true",

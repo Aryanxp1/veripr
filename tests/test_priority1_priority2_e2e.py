@@ -431,11 +431,23 @@ def test_end_to_end_phone_to_desktop_review_approval_and_mcp_gate(tmp_path: Path
             })
             assert mcp_app is not None and mcp_app["result"]["isError"] is True
 
-            # Phone approves via trusted Cloud UI -> desktop applies decision with cloud_ui provenance
+            # Phone approves via trusted Cloud UI challenge/confirm -> desktop applies decision with cloud_ui provenance
+            c_chal = client.post(
+                f"/api/cloud/runs/{run_id}/findings/{finding_id}/approval-challenge",
+                headers=phone_hdr,
+            )
+            assert c_chal.status_code == 200
+            ch = c_chal.json()
             dec_resp = client.post(
                 f"/api/cloud/runs/{run_id}/findings/{finding_id}/decision",
                 headers=phone_hdr,
-                json={"decision": "approved", "reason": "Reviewed on Android"},
+                json={
+                    "decision": "approved",
+                    "reason": "Reviewed on Android",
+                    "challenge_id": ch["challenge_id"],
+                    "confirm_code": ch["confirm_code"],
+                    "patch_hash": ch["patch_hash"],
+                },
             )
             assert dec_resp.status_code == 200
             dec_disp = ws_dev.receive_json()
@@ -450,7 +462,16 @@ def test_end_to_end_phone_to_desktop_review_approval_and_mcp_gate(tmp_path: Path
             assert f_obj.human_decision == "approved"
             assert f_obj.human_decision_source == "cloud_ui"
 
-            # Even with trusted cloud_ui approval, apply_approved_patch STILL fails closed without Docker verification
-            ok_apply, msg_apply = apply_approved_patch(repo_dir, f_obj, require_trusted_approval_source=True)
+            # Even with trusted cloud_ui approval + auth_id, apply_approved_patch STILL fails closed without Docker verification
+            ok_apply, msg_apply = apply_approved_patch(
+                repo_dir,
+                f_obj,
+                require_trusted_approval_source=True,
+                approval_auth_id=dec_disp["payload"]["approval_auth_id"],
+                memory=memory,
+                owner_id="alice",
+                run_id=run_id,
+                require_authorization=True,
+            )
             assert ok_apply is False
             assert "docker sandbox" in msg_apply.lower()

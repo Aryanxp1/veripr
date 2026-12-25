@@ -13,7 +13,7 @@ import httpx
 
 from .anchor import validate_patch_targets
 from .diff_parser import is_sensitive_repo_path, parse_unified_diff
-from .models import DiffFile, Finding, PatchOverrideAudit, TRUSTED_HUMAN_APPROVAL_SOURCES
+from .models import DiffFile, Finding, PatchOverrideAudit, TRUSTED_HUMAN_APPROVAL_SOURCES, compute_patch_hash
 from .paths import resolve_veripr_home
 
 _SLUG_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -362,11 +362,18 @@ def apply_approved_patch(
     allow_unverified_override: bool = False,
     override_reason: str = "",
     override_actor: str = "local",
-    require_trusted_approval_source: bool = False,
+    require_trusted_approval_source: bool = True,
+    approval_token: str = "",
+    approval_auth_id: str = "",
+    memory: object | None = None,
+    owner_id: str = "local",
+    run_id: str = "",
+    require_authorization: bool = True,
 ) -> tuple[bool, str]:
     """
-    Fail-closed patch application: requires verified finding, human approval, single-target safety,
-    a git repository passing `git apply --check`, AND a verified Docker sandbox run
+    Fail-closed patch application: requires verified finding, trusted UI human approval,
+    single-use short-lived authorization bound to (owner, run, finding, exact patch_hash),
+    single-target safety, a git repository passing `git apply --check`, AND a verified Docker sandbox run
     (`sandbox_mode='docker'`, `ran=True`, `ok=True`, `verification_status='verified'`).
     Explicit audited override is permitted ONLY when sandbox did NOT fail and reason >= 12 chars.
     """
@@ -377,17 +384,45 @@ def apply_approved_patch(
     if finding.human_decision_source == "mcp_agent":
         return False, (
             "Refusing patch apply: automated MCP agent approvals are not trusted as independent human authorization. "
-            "Approve in VeriPR Studio, VS Code/Cursor, Mobile Companion, or `veripr decide` CLI first."
+            "Confirm approval in an authenticated VeriPR UI session first."
         )
     if require_trusted_approval_source and finding.human_decision_source not in TRUSTED_HUMAN_APPROVAL_SOURCES:
         return False, (
-            f"Refusing patch apply: trusted human approval provenance is required "
-            f"(current source={finding.human_decision_source!r}; approve in Studio UI, VS Code/Cursor, Mobile Companion, or CLI)."
+            f"Refusing patch apply: trusted interactive UI approval provenance is required "
+            f"(current source={finding.human_decision_source!r}; confirm approval in VeriPR Studio, Desktop, or Mobile)."
         )
     if not finding.patch_diff.strip():
         return False, "Finding has no generated patch diff."
     if finding.patch_valid is False:
         return False, "Refusing patch apply: patch failed git apply --check validation."
+
+    current_patch_hash = compute_patch_hash(finding)
+    if finding.approved_patch_hash and finding.approved_patch_hash != current_patch_hash:
+        return False, "Refusing patch apply: patch content changed after human approval (patch hash mismatch)."
+
+    if require_authorization:
+        if memory is None or not run_id:
+            return False, "Refusing patch apply: server-side single-use approval authorization context is required."
+        if approval_token:
+            _, auth_err = memory.validate_patch_authorization(  # type: ignore[attr-defined]
+                approval_token,
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding.id,
+                patch_hash=current_patch_hash,
+            )
+        elif approval_auth_id:
+            _, auth_err = memory.validate_patch_authorization_by_id(  # type: ignore[attr-defined]
+                approval_auth_id,
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding.id,
+                patch_hash=current_patch_hash,
+            )
+        else:
+            auth_err = "Missing single-use approval_token; confirm approval in an authenticated VeriPR UI session first."
+        if auth_err:
+            return False, f"Refusing patch apply: {auth_err}"
 
     allowed_target = finding.anchor.resolved_path or finding.path
     ok_target, target_msg = validate_patch_targets(finding.patch_diff, allowed_path=allowed_target)
@@ -448,6 +483,26 @@ def apply_approved_patch(
     )
     if check_proc.returncode != 0:
         return False, f"git apply --check failed: {check_proc.stderr.strip()}"
+
+    if require_authorization and memory is not None:
+        if approval_token:
+            _, consume_err = memory.consume_patch_authorization(  # type: ignore[attr-defined]
+                approval_token,
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding.id,
+                patch_hash=current_patch_hash,
+            )
+        else:
+            _, consume_err = memory.consume_patch_authorization_by_id(  # type: ignore[attr-defined]
+                approval_auth_id,
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding.id,
+                patch_hash=current_patch_hash,
+            )
+        if consume_err:
+            return False, f"Refusing patch apply: {consume_err}"
 
     apply_proc = subprocess.run(
         ["git", "apply", "-"],

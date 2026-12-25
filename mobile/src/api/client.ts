@@ -128,6 +128,7 @@ export class VeriPRCloudClient {
     run_id?: string | null;
     finding_id?: string | null;
     mode?: 'auto' | 'workspace' | 'staged' | 'range' | 'commit' | 'scan';
+    approval_token?: string;
   }): Promise<JobRecord> {
     return this.request<JobRecord>('/api/cloud/jobs', {
       method: 'POST',
@@ -149,17 +150,28 @@ export class VeriPRCloudClient {
     return this.request<SyncedRunPayload>(`/api/cloud/runs/${encodeURIComponent(runId)}`);
   }
 
+  requestApprovalChallenge(
+    runId: string,
+    findingId: string,
+  ): Promise<{ challenge_id: string; confirm_code: string; patch_hash: string; expires_at: string; path: string; title: string }> {
+    return this.request(
+      `/api/cloud/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/approval-challenge`,
+      { method: 'POST', body: '{}' },
+    );
+  }
+
   decideFinding(
     runId: string,
     findingId: string,
     decision: 'approved' | 'rejected',
     reason = '',
-  ): Promise<SyncedRunPayload> {
-    return this.request<SyncedRunPayload>(
+    confirmation?: { challenge_id: string; confirm_code: string; patch_hash: string },
+  ): Promise<SyncedRunPayload & { approval_token?: string; approved_patch_hash?: string }> {
+    return this.request<SyncedRunPayload & { approval_token?: string; approved_patch_hash?: string }>(
       `/api/cloud/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/decision`,
       {
         method: 'POST',
-        body: JSON.stringify({ decision, reason }),
+        body: JSON.stringify({ decision, reason, ...(confirmation || {}) }),
       },
     );
   }

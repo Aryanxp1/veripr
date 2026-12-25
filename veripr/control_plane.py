@@ -284,6 +284,31 @@ class ControlPlaneStore:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_cp_notifs_owner ON cp_notifications(owner_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS cp_approval_challenges (
+                    challenge_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    finding_id TEXT NOT NULL,
+                    patch_hash TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS cp_patch_authorizations (
+                    auth_id TEXT PRIMARY KEY,
+                    token_hash TEXT UNIQUE NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    finding_id TEXT NOT NULL,
+                    patch_hash TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_cp_patch_auth_lookup
+                    ON cp_patch_authorizations(owner_id, run_id, finding_id);
                 """
             )
             # Safe idempotent migrations for existing SQLite databases
@@ -1240,6 +1265,163 @@ class ControlPlaneStore:
                 (notification_id, owner_id),
             )
             return cur.rowcount > 0
+
+    def create_approval_challenge(
+        self,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+        ttl_seconds: int = 120,
+    ) -> dict[str, str]:
+        now = _utcnow()
+        expires = now + timedelta(seconds=max(30, min(600, int(ttl_seconds))))
+        challenge_id = f"cpach-{uuid.uuid4().hex[:12]}"
+        confirm_code = _generate_pairing_code(6)
+        with self._session() as conn:
+            conn.execute(
+                """
+                INSERT INTO cp_approval_challenges
+                    (challenge_id, owner_id, run_id, finding_id, patch_hash, code_hash, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    challenge_id,
+                    owner_id,
+                    run_id,
+                    finding_id,
+                    patch_hash,
+                    _hash_token(confirm_code),
+                    expires.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+        return {
+            "challenge_id": challenge_id,
+            "confirm_code": confirm_code,
+            "patch_hash": patch_hash,
+            "expires_at": expires.isoformat(),
+        }
+
+    def confirm_approval_challenge(
+        self,
+        challenge_id: str,
+        confirm_code: str,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+        actor: str,
+        auth_ttl_seconds: int = 300,
+    ) -> tuple[dict[str, str] | None, str]:
+        cid = (challenge_id or "").strip()
+        code = (confirm_code or "").strip().upper()
+        if not cid or not code:
+            return None, "Approval challenge_id and confirm_code are required."
+        now = _utcnow()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_approval_challenges WHERE challenge_id = ?",
+                (cid,),
+            ).fetchone()
+            if row is None:
+                return None, "Invalid approval challenge."
+            if row["consumed_at"]:
+                return None, "Approval challenge has already been consumed."
+            if datetime.fromisoformat(str(row["expires_at"])) < now:
+                return None, "Approval challenge has expired."
+            if str(row["owner_id"]) != owner_id:
+                return None, "Approval challenge owner mismatch."
+            if str(row["run_id"]) != run_id or str(row["finding_id"]) != finding_id:
+                return None, "Approval challenge does not match target run or finding."
+            if not hmac.compare_digest(str(row["patch_hash"]), patch_hash):
+                return None, "Approval challenge patch hash mismatch."
+            if not hmac.compare_digest(_hash_token(code), str(row["code_hash"])):
+                return None, "Invalid approval confirmation code."
+            cur = conn.execute(
+                "UPDATE cp_approval_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL",
+                (now.isoformat(), cid),
+            )
+            if cur.rowcount != 1:
+                return None, "Approval challenge has already been consumed."
+            auth_id = f"cpauth-{uuid.uuid4().hex[:12]}"
+            secret = secrets.token_urlsafe(32)
+            raw_token = f"vpra_{auth_id}.{secret}"
+            expires = now + timedelta(seconds=max(30, min(900, int(auth_ttl_seconds))))
+            conn.execute(
+                """
+                INSERT INTO cp_patch_authorizations
+                    (auth_id, token_hash, owner_id, run_id, finding_id, patch_hash, actor, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    auth_id,
+                    _hash_token(raw_token),
+                    owner_id,
+                    run_id,
+                    finding_id,
+                    patch_hash,
+                    actor,
+                    expires.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+        return {
+            "auth_id": auth_id,
+            "approval_token": raw_token,
+            "patch_hash": patch_hash,
+            "expires_at": expires.isoformat(),
+        }, ""
+
+    def consume_patch_authorization(
+        self,
+        raw_token: str,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+    ) -> tuple[dict[str, str] | None, str]:
+        cand = (raw_token or "").strip()
+        if not cand.startswith("vpra_") or "." not in cand:
+            return None, "Missing or malformed approval_token; confirm approval in the Cloud/Mobile UI first."
+        cand_hash = _hash_token(cand)
+        now = _utcnow()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_patch_authorizations WHERE token_hash = ?",
+                (cand_hash,),
+            ).fetchone()
+            if row is None:
+                return None, "Invalid cloud patch approval_token."
+            if row["consumed_at"]:
+                return None, "Cloud patch approval_token has already been used (replay rejected)."
+            if datetime.fromisoformat(str(row["expires_at"])) < now:
+                return None, "Cloud patch approval_token has expired; approve again in the UI."
+            if str(row["owner_id"]) != owner_id:
+                return None, "Cloud patch approval_token owner mismatch."
+            if str(row["run_id"]) != run_id or str(row["finding_id"]) != finding_id:
+                return None, "Cloud patch approval_token does not match target run or finding."
+            if not hmac.compare_digest(str(row["patch_hash"]), patch_hash):
+                return None, "Synced patch changed after approval (patch hash mismatch)."
+            cur = conn.execute(
+                """
+                UPDATE cp_patch_authorizations
+                SET consumed_at = ?
+                WHERE auth_id = ? AND consumed_at IS NULL AND owner_id = ? AND run_id = ? AND finding_id = ? AND patch_hash = ?
+                """,
+                (now.isoformat(), str(row["auth_id"]), owner_id, run_id, finding_id, patch_hash),
+            )
+            if cur.rowcount != 1:
+                return None, "Cloud patch approval_token has already been used (replay rejected)."
+        return {
+            "auth_id": str(row["auth_id"]),
+            "patch_hash": str(row["patch_hash"]),
+            "actor": str(row["actor"]),
+            "expires_at": str(row["expires_at"]),
+        }, ""
 
 
 _EVENT_REQUIRED_SCOPE: dict[str, str] = {

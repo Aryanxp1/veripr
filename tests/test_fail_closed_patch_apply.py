@@ -16,6 +16,7 @@ from veripr.models import (
     ReviewMetrics,
     ReviewRun,
     SandboxVerificationResult,
+    compute_patch_hash,
 )
 from veripr.server import create_app
 
@@ -47,7 +48,9 @@ def _make_repo(tmp_path: Path) -> tuple[Path, Finding]:
         eval_verdict=EvalVerdict(faithfulness_score=0.95, groundedness_score=0.95, citation_valid=True, passed=True),
         status="verified",
         human_decision="approved",
+        human_decision_source="studio_ui",
     )
+    finding.approved_patch_hash = compute_patch_hash(finding)
     return repo, finding
 
 
@@ -55,7 +58,7 @@ def test_apply_refuses_without_verified_docker_sandbox(tmp_path: Path) -> None:
     repo, finding = _make_repo(tmp_path)
 
     # 1. No sandbox run at all -> refused
-    ok, msg = apply_approved_patch(repo, finding)
+    ok, msg = apply_approved_patch(repo, finding, require_authorization=False)
     assert ok is False
     assert "verified docker sandbox" in msg.lower()
 
@@ -63,7 +66,7 @@ def test_apply_refuses_without_verified_docker_sandbox(tmp_path: Path) -> None:
     finding.sandbox_verification = SandboxVerificationResult(
         ran=False, ok=False, verification_status="unverified", sandbox_mode="unverified"
     )
-    ok, msg = apply_approved_patch(repo, finding)
+    ok, msg = apply_approved_patch(repo, finding, require_authorization=False)
     assert ok is False
     assert "current=unverified" in msg.lower()
 
@@ -71,7 +74,7 @@ def test_apply_refuses_without_verified_docker_sandbox(tmp_path: Path) -> None:
     finding.sandbox_verification = SandboxVerificationResult(
         ran=True, ok=True, verification_status="partially_verified", sandbox_mode="docker"
     )
-    ok, msg = apply_approved_patch(repo, finding)
+    ok, msg = apply_approved_patch(repo, finding, require_authorization=False)
     assert ok is False
     assert "partially_verified" in msg.lower()
 
@@ -85,6 +88,7 @@ def test_apply_refuses_without_verified_docker_sandbox(tmp_path: Path) -> None:
         allow_unverified_override=True,
         override_reason="emergency hotfix attempted despite failure",
         override_actor="alice",
+        require_authorization=False,
     )
     assert ok is False
     assert "cannot be overridden" in msg.lower()
@@ -94,7 +98,7 @@ def test_apply_refuses_without_verified_docker_sandbox(tmp_path: Path) -> None:
         ran=False, ok=False, verification_status="unverified", sandbox_mode="unverified"
     )
     ok, msg = apply_approved_patch(
-        repo, finding, allow_unverified_override=True, override_reason="too short", override_actor="alice"
+        repo, finding, allow_unverified_override=True, override_reason="too short", override_actor="alice", require_authorization=False
     )
     assert ok is False
     assert "at least 12 characters" in msg.lower()
@@ -106,6 +110,7 @@ def test_apply_refuses_without_verified_docker_sandbox(tmp_path: Path) -> None:
         allow_unverified_override=True,
         override_reason="Docker daemon offline; reviewed tests manually on CI",
         override_actor="alice",
+        require_authorization=False,
     )
     assert ok is True
     assert "AUDITED OVERRIDE" in msg
@@ -121,12 +126,12 @@ def test_apply_succeeds_only_with_docker_verified_and_human_approval(tmp_path: P
     finding.sandbox_verification = SandboxVerificationResult(
         ran=True, ok=True, verification_status="verified", sandbox_mode="docker", checks_run=["py_compile", "unittest"]
     )
-    ok, msg = apply_approved_patch(repo, finding)
+    ok, msg = apply_approved_patch(repo, finding, require_authorization=False)
     assert ok is False
     assert "human approval required" in msg.lower()
 
     finding.human_decision = "approved"
-    ok, msg = apply_approved_patch(repo, finding)
+    ok, msg = apply_approved_patch(repo, finding, require_authorization=False)
     assert ok is True
     assert finding.patch_override_audit is None
     assert "return 0 if b == 0 else a / b" in (repo / "calc.py").read_text(encoding="utf-8")
@@ -151,15 +156,28 @@ def test_apply_endpoint_blocks_override_on_public_deploy_and_persists_audit(tmp_
             metrics=ReviewMetrics(files_changed=1, total_candidates=1, verified_count=1),
         )
     )
-    client = TestClient(create_app(db_path=db_path))
+    auth_obj = store.issue_trusted_patch_authorization(
+        owner_id="local",
+        run_id="run_ov",
+        finding_id="f-fc-1",
+        patch_hash=compute_patch_hash(finding),
+        ui_source="studio_ui",
+        actor="local",
+    )
+    app = create_app(db_path=db_path)
+    client = TestClient(app)
 
     # Default apply fails closed (409)
-    assert client.post("/api/runs/run_ov/findings/f-fc-1/apply").status_code == 409
+    assert client.post("/api/runs/run_ov/findings/f-fc-1/apply", json={"approval_token": auth_obj["approval_token"]}).status_code == 409
 
-    # Explicit override with audit reason succeeds and records audit in SQLite
+    # Explicit override with audit reason + valid approval token succeeds and records audit in SQLite
     ok_res = client.post(
         "/api/runs/run_ov/findings/f-fc-1/apply",
-        json={"allow_unverified_override": True, "override_reason": "Emergency fix verified by CI runner"},
+        json={
+            "approval_token": auth_obj["approval_token"],
+            "allow_unverified_override": True,
+            "override_reason": "Emergency fix verified by CI runner",
+        },
     )
     assert ok_res.status_code == 200
     saved = store.get_run("run_ov")

@@ -132,10 +132,11 @@ test('VeriPRClient hits exact backend contract paths and unwraps verify/apply pa
     assert.equal(verified.result.verification_status, 'verified');
     assert.equal(verified.run.run_id, 'run_123');
 
-    const applied = await client.applyPatch('run_123', 'f-1');
+    const applied = await client.applyPatch('run_123', 'f-1', 'vpra_tok_123');
     assert.equal(applied.ok, true);
     assert.equal(applied.run.run_id, 'run_123');
     assert.equal(JSON.parse(seen[2].body).allow_unverified_override, false);
+    assert.equal(JSON.parse(seen[2].body).approval_token, 'vpra_tok_123');
 
     assert.deepEqual(
       seen.map((s) => `${s.method} ${s.url}`),

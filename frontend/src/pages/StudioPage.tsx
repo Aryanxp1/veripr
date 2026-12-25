@@ -372,7 +372,35 @@ export default function StudioPage() {
   const [rulesData, setRulesData] = useState<RulesPayload | null>(null);
   const [feedbackItems, setFeedbackItems] = useState<FeedbackItem[]>([]);
   const [quickDemoBusy, setQuickDemoBusy] = useState(false);
-  const [promptDialog, setPromptDialog] = useState<null | { kind: 'dismiss' | 'github'; findingId?: string; value: string }>(null);
+  const [promptDialog, setPromptDialog] = useState<null | { kind: 'dismiss' | 'github' | 'unlock'; findingId?: string; value: string }>(null);
+  const [approvalTokens, setApprovalTokens] = useState<Record<string, string>>({});
+  const [approvalChallenge, setApprovalChallenge] = useState<null | {
+    challenge_id: string;
+    confirm_code: string;
+    patch_hash: string;
+    expires_at: string;
+    run_id: string;
+    finding_id: string;
+    path: string;
+    title: string;
+    patch_diff: string;
+    typedCode: string;
+    reason: string;
+  }>(null);
+
+  useEffect(() => {
+    const hash = window.location.hash || '';
+    const match = hash.match(/(?:^#|&)unlock=([^&]+)/);
+    if (!match) return;
+    const code = decodeURIComponent(match[1]);
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    apiJson('/api/auth/ui-session', {
+      method: 'POST',
+      body: JSON.stringify({ unlock_code: code }),
+    })
+      .then(() => notify('Interactive UI approval session unlocked.'))
+      .catch(() => {});
+  }, []);
 
   const tabParam = searchParams.get('tab');
   const sessionTab: 'findings' | 'files' | 'verification' | 'trajectory' =
@@ -728,7 +756,12 @@ export default function StudioPage() {
     }
   }
 
-  async function submitHitlDecision(findingId: string, decision: 'approved' | 'rejected', reason: string) {
+  async function submitHitlDecision(
+    findingId: string,
+    decision: 'approved' | 'rejected',
+    reason: string,
+    confirmation?: { challenge_id: string; confirm_code: string; patch_hash: string },
+  ) {
     if (!run || mutationBusyRef.current) return;
     const activeRunId = run.run_id;
     const seq = ++mutationSeqRef.current;
@@ -736,16 +769,29 @@ export default function StudioPage() {
     setMutationBusy(true);
     setErrorMsg('');
     try {
-      const updated = await apiJson<ReviewRun>(
+      const updated = await apiJson<ReviewRun & { approval_token?: string }>(
         `/api/runs/${encodeURIComponent(activeRunId)}/findings/${encodeURIComponent(findingId)}/decision`,
         {
           method: 'POST',
-          body: JSON.stringify({ decision, reason }),
+          body: JSON.stringify({
+            decision,
+            reason,
+            ...(confirmation || {}),
+          }),
         },
       );
       if (seq !== mutationSeqRef.current) return;
+      if (decision === 'approved' && updated.approval_token) {
+        setApprovalTokens((prev) => ({ ...prev, [`${activeRunId}:${findingId}`]: updated.approval_token! }));
+      } else if (decision === 'rejected') {
+        setApprovalTokens((prev) => {
+          const next = { ...prev };
+          delete next[`${activeRunId}:${findingId}`];
+          return next;
+        });
+      }
       setRun(updated);
-      notify(decision === 'approved' ? 'Finding approved.' : 'Finding dismissed and saved to memory.');
+      notify(decision === 'approved' ? 'Finding approved (single-use patch authorization issued).' : 'Finding dismissed and saved to memory.');
     } catch (err) {
       if (seq !== mutationSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save decision');
@@ -755,13 +801,43 @@ export default function StudioPage() {
     }
   }
 
+  async function requestApprovalModal(findingId: string) {
+    if (!run || mutationBusyRef.current) return;
+    const activeRunId = run.run_id;
+    setErrorMsg('');
+    try {
+      const chal = await apiJson<{
+        challenge_id: string;
+        confirm_code: string;
+        patch_hash: string;
+        expires_at: string;
+        run_id: string;
+        finding_id: string;
+        path: string;
+        title: string;
+        patch_diff: string;
+      }>(
+        `/api/runs/${encodeURIComponent(activeRunId)}/findings/${encodeURIComponent(findingId)}/approval-challenge`,
+        { method: 'POST', body: '{}' },
+      );
+      setApprovalChallenge({ ...chal, typedCode: '', reason: 'Confirmed in Studio UI' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to start approval challenge';
+      if (/interactive ui session/i.test(msg)) {
+        setPromptDialog({ kind: 'unlock', findingId, value: '' });
+      } else {
+        setErrorMsg(msg);
+      }
+    }
+  }
+
   function handleHitlDecision(findingId: string, decision: 'approved' | 'rejected') {
     if (!run || mutationBusyRef.current) return;
     if (decision === 'rejected') {
       setPromptDialog({ kind: 'dismiss', findingId, value: '' });
       return;
     }
-    void submitHitlDecision(findingId, 'approved', 'Approved by reviewer');
+    void requestApprovalModal(findingId);
   }
 
   async function handleVerifySandbox(findingId: string) {
@@ -797,12 +873,22 @@ export default function StudioPage() {
     mutationBusyRef.current = true;
     setMutationBusy(true);
     setErrorMsg('');
+    const tokenKey = `${activeRunId}:${findingId}`;
+    const approvalToken = approvalTokens[tokenKey] || '';
     try {
       const res = await apiJson<{ ok: boolean; message: string; run: ReviewRun }>(
         `/api/runs/${encodeURIComponent(activeRunId)}/findings/${encodeURIComponent(findingId)}/apply`,
-        { method: 'POST' },
+        {
+          method: 'POST',
+          body: JSON.stringify({ approval_token: approvalToken, allow_unverified_override: false }),
+        },
       );
       if (seq !== mutationSeqRef.current) return;
+      setApprovalTokens((prev) => {
+        const next = { ...prev };
+        delete next[tokenKey];
+        return next;
+      });
       setRun(res.run);
       notify(res.message || 'Patch applied.');
     } catch (err) {
@@ -2740,27 +2826,121 @@ export default function StudioPage() {
                 void submitHitlDecision(dialog.findingId, 'rejected', dialog.value.trim() || 'Dismissed by reviewer');
               } else if (dialog.kind === 'github') {
                 void submitGithubPost(dialog.value);
+              } else if (dialog.kind === 'unlock') {
+                void apiJson('/api/auth/ui-session', {
+                  method: 'POST',
+                  body: JSON.stringify({ unlock_code: dialog.value.trim() }),
+                })
+                  .then(() => {
+                    notify('Interactive UI approval session unlocked.');
+                    if (dialog.findingId) void requestApprovalModal(dialog.findingId);
+                  })
+                  .catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Unlock failed'));
               }
             }}
           >
             <div className="vp-modal-head">
               <div>
-                <h2 id="vp-prompt-title">{promptDialog.kind === 'dismiss' ? 'Dismiss finding' : 'Post to GitHub'}</h2>
-                <p>{promptDialog.kind === 'dismiss' ? 'Optional note saved to repo memory so future reviews learn from this.' : 'GitHub PR to post approved findings to (owner/repo#123 or URL).'}</p>
+                <h2 id="vp-prompt-title">
+                  {promptDialog.kind === 'dismiss'
+                    ? 'Dismiss finding'
+                    : promptDialog.kind === 'unlock'
+                      ? 'Unlock interactive approval session'
+                      : 'Post to GitHub'}
+                </h2>
+                <p>
+                  {promptDialog.kind === 'dismiss'
+                    ? 'Optional note saved to repo memory so future reviews learn from this.'
+                    : promptDialog.kind === 'unlock'
+                      ? 'Paste the one-time local UI unlock code printed by `veripr serve` in your terminal.'
+                      : 'GitHub PR to post approved findings to (owner/repo#123 or URL).'}
+                </p>
               </div>
             </div>
-            <label className="vp-field-label" htmlFor="vp-prompt-input">{promptDialog.kind === 'dismiss' ? 'Note' : 'Pull request'}</label>
+            <label className="vp-field-label" htmlFor="vp-prompt-input">
+              {promptDialog.kind === 'dismiss' ? 'Note' : promptDialog.kind === 'unlock' ? 'Unlock code' : 'Pull request'}
+            </label>
             <input
               id="vp-prompt-input"
               className="vp-input"
+              type={promptDialog.kind === 'unlock' ? 'password' : 'text'}
               value={promptDialog.value}
               onChange={(e) => setPromptDialog({ ...promptDialog, value: e.target.value })}
               autoFocus
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
               <button type="button" className="ocr-btn" onClick={() => setPromptDialog(null)}>Cancel</button>
-              <button type="submit" className="vp-btn-emerald" disabled={promptDialog.kind === 'github' && !promptDialog.value.trim()}>
-                {promptDialog.kind === 'dismiss' ? 'Dismiss' : 'Post'}
+              <button
+                type="submit"
+                className="vp-btn-emerald"
+                disabled={(promptDialog.kind === 'github' || promptDialog.kind === 'unlock') && !promptDialog.value.trim()}
+              >
+                {promptDialog.kind === 'dismiss' ? 'Dismiss' : promptDialog.kind === 'unlock' ? 'Unlock' : 'Post'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {approvalChallenge && (
+        <div className="vp-modal-backdrop" onClick={() => setApprovalChallenge(null)}>
+          <form
+            className="vp-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="vp-approve-title"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const ch = approvalChallenge;
+              setApprovalChallenge(null);
+              void submitHitlDecision(ch.finding_id, 'approved', ch.reason.trim() || 'Confirmed in Studio UI', {
+                challenge_id: ch.challenge_id,
+                confirm_code: ch.typedCode.trim().toUpperCase(),
+                patch_hash: ch.patch_hash,
+              });
+            }}
+          >
+            <div className="vp-modal-head">
+              <div>
+                <h2 id="vp-approve-title">Confirm human approval</h2>
+                <p>
+                  Single-use authorization bound to <code>{approvalChallenge.path}</code> (patch SHA-256{' '}
+                  <code>{approvalChallenge.patch_hash.slice(0, 12)}</code>).
+                </p>
+              </div>
+            </div>
+            {approvalChallenge.patch_diff && (
+              <pre style={{ maxHeight: 160, overflow: 'auto', fontSize: 11, background: '#05080b', padding: 8, borderRadius: 6, border: '1px solid rgba(255,255,255,0.1)' }}>
+                {approvalChallenge.patch_diff}
+              </pre>
+            )}
+            <label className="vp-field-label" htmlFor="vp-confirm-code">
+              Type confirmation code <code>{approvalChallenge.confirm_code}</code>
+            </label>
+            <input
+              id="vp-confirm-code"
+              className="vp-input"
+              value={approvalChallenge.typedCode}
+              onChange={(e) => setApprovalChallenge({ ...approvalChallenge, typedCode: e.target.value })}
+              placeholder={approvalChallenge.confirm_code}
+              autoFocus
+            />
+            <label className="vp-field-label" htmlFor="vp-approve-reason" style={{ marginTop: 10 }}>Reason (optional)</label>
+            <input
+              id="vp-approve-reason"
+              className="vp-input"
+              value={approvalChallenge.reason}
+              onChange={(e) => setApprovalChallenge({ ...approvalChallenge, reason: e.target.value })}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+              <button type="button" className="ocr-btn" onClick={() => setApprovalChallenge(null)}>Cancel</button>
+              <button
+                type="submit"
+                className="vp-btn-emerald"
+                disabled={approvalChallenge.typedCode.trim().toUpperCase() !== approvalChallenge.confirm_code}
+              >
+                Confirm Approval
               </button>
             </div>
           </form>

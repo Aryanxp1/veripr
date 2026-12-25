@@ -20,6 +20,7 @@ from .control_plane_models import (
 from .desktop_setup import build_device_capabilities, is_repo_path_allowed, load_desktop_config
 from .github_bridge import apply_approved_patch, resolve_target_input
 from .memory import VeriPRMemoryStore
+from .models import compute_patch_hash
 from .sandbox import verify_patch_in_sandbox
 from .secret_store import EncryptedSecretStore
 
@@ -157,6 +158,8 @@ def handle_dispatched_frame(
             finding_id = str(payload.get("finding_id") or "")
             decision = str(payload.get("decision") or "")
             reason = str(payload.get("reason") or "")
+            approved_patch_hash = str(payload.get("approved_patch_hash") or "").strip()
+            approval_auth_id = str(payload.get("approval_auth_id") or "").strip()
             if decision not in {"approved", "rejected"}:
                 return _err_frame("invalid_decision", f"Invalid decision: {decision!r}")
             run = _load_owned_run(memory, run_id, owner_id)
@@ -165,6 +168,30 @@ def handle_dispatched_frame(
             finding = next((f for f in run.findings if f.id == finding_id), None)
             if finding is None:
                 return _err_frame("not_found", f"Finding {finding_id} not found.")
+            if decision == "approved":
+                if not approved_patch_hash or not approval_auth_id:
+                    return _err_frame(
+                        "missing_approval_binding",
+                        "Cloud approval dispatch requires approved_patch_hash and approval_auth_id.",
+                    )
+                local_hash = compute_patch_hash(finding)
+                if local_hash != approved_patch_hash:
+                    return _err_frame(
+                        "patch_hash_mismatch",
+                        "Local finding patch_diff does not match the patch approved in the Cloud UI.",
+                    )
+                finding.approved_patch_hash = local_hash
+                memory.issue_trusted_patch_authorization(
+                    owner_id=run.owner_id or owner_id,
+                    run_id=run.run_id,
+                    finding_id=finding.id,
+                    patch_hash=local_hash,
+                    ui_source="cloud_ui",
+                    actor=owner_id,
+                    auth_id=approval_auth_id,
+                )
+            else:
+                finding.approved_patch_hash = ""
             finding.human_decision = decision  # type: ignore[assignment]
             finding.human_decision_source = "cloud_ui"
             finding.human_decision_actor = owner_id
@@ -195,6 +222,8 @@ def handle_dispatched_frame(
         # job_type == "apply_patch": ALWAYS fail-closed, NEVER allow remote unverified override.
         run_id = str(payload.get("run_id") or "")
         finding_id = str(payload.get("finding_id") or "")
+        approval_auth_id = str(payload.get("approval_auth_id") or "").strip()
+        approved_patch_hash = str(payload.get("approved_patch_hash") or "").strip()
         if payload.get("allow_unverified_override"):
             return _err_frame("override_forbidden", "Unverified patch overrides are strictly forbidden over the remote device bridge.")
         run = _load_owned_run(memory, run_id, owner_id)
@@ -203,11 +232,18 @@ def handle_dispatched_frame(
         finding = next((f for f in run.findings if f.id == finding_id), None)
         if finding is None:
             return _err_frame("not_found", f"Finding {finding_id} not found.")
+        if approved_patch_hash and compute_patch_hash(finding) != approved_patch_hash:
+            return _err_frame("patch_hash_mismatch", "Local patch diff differs from the approved patch hash.")
         ok, msg = apply_approved_patch(
             run.repo_path,
             finding,
             allow_unverified_override=False,
             require_trusted_approval_source=True,
+            approval_auth_id=approval_auth_id,
+            memory=memory,
+            owner_id=run.owner_id or owner_id,
+            run_id=run.run_id,
+            require_authorization=True,
         )
         if not ok:
             return _err_frame("patch_refused", msg)
