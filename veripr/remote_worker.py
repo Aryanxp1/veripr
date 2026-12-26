@@ -46,32 +46,14 @@ def execute_remote_pr_job(
 
     eff_lease = lease_token or ""
     if not eff_lease:
-        claimed = control_plane.claim_next_remote_job(eff_worker, lease_seconds=lease_seconds)
-        if claimed is not None and claimed[0].job_id == job.job_id:
-            job, eff_lease = claimed
-        else:
-            control_plane.append_job_event(
-                job.job_id,
-                job.owner_id,
-                kind="start",
-                message=f"Starting isolated remote PR review for {pr_ref}.",
-                new_status="running",
+        claimed = control_plane.claim_specific_remote_job(
+            job.job_id, job.owner_id, eff_worker, lease_seconds=lease_seconds
+        )
+        if claimed is None:
+            raise RuntimeError(
+                f"Remote job {job.job_id} is not queued or was already claimed by another worker."
             )
-            with control_plane._session() as conn:
-                row = conn.execute(
-                    "SELECT worker_id, lease_token FROM cp_jobs WHERE job_id = ? AND owner_id = ?",
-                    (job.job_id, job.owner_id),
-                ).fetchone()
-            if row and row["lease_token"]:
-                eff_worker = str(row["worker_id"] or eff_worker)
-                eff_lease = str(row["lease_token"])
-            else:
-                eff_lease = uuid.uuid4().hex
-                with control_plane._session() as conn:
-                    conn.execute(
-                        "UPDATE cp_jobs SET worker_id = ?, lease_token = ?, attempt_count = MAX(attempt_count, 1) WHERE job_id = ? AND owner_id = ?",
-                        (eff_worker, eff_lease, job.job_id, job.owner_id),
-                    )
+        job, eff_lease = claimed
     else:
         control_plane.append_job_event(
             job.job_id,

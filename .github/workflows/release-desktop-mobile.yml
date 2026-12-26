@@ -26,6 +26,11 @@ jobs:
         with:
           node-version: "20"
       - uses: dtolnay/rust-toolchain@stable
+      - name: Export SOURCE_DATE_EPOCH
+        shell: pwsh
+        run: |
+          $epoch = (git log -1 --format=%ct).Trim()
+          "SOURCE_DATE_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build frontend bundle
         working-directory: frontend
         run: |
@@ -76,6 +81,8 @@ jobs:
         with:
           distribution: "temurin"
           java-version: "17"
+      - name: Export SOURCE_DATE_EPOCH
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Typecheck, test, and export Android JS bundle
         working-directory: mobile
         run: |
@@ -109,6 +116,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Export SOURCE_DATE_EPOCH
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Compile, test, and package VS Code / Cursor extension (.vsix)
         working-directory: vscode-extension
         run: |
@@ -155,11 +164,12 @@ jobs:
           find release-assets/mobile-apk -type f -name "*.apk" -exec cp {} release-upload/ \;
           find release-assets/vscode -type f -name "*.vsix" -exec cp {} release-upload/ \;
           (cd release-assets/mobile && zip -rq ../../release-upload/veripr-mobile-android-bundle.zip .)
-          python scripts/generate_release_provenance.py release-upload --normalize-zips --out release-upload/veripr-build-provenance.json
+          python scripts/generate_release_provenance.py release-upload --normalize-zips --require-clean --out release-upload/veripr-build-provenance.json
           for f in release-upload/*.apk release-upload/*.vsix release-upload/*.zip; do
             unzip -tq "$f"
           done
-          (cd release-upload && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          (cd release-upload && LC_ALL=C find . -maxdepth 1 -type f ! -name "SHA256SUMS.txt" -printf "%f\n" | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          python scripts/generate_release_provenance.py release-upload --out release-upload/veripr-build-provenance.json --verify-checksums release-upload/SHA256SUMS.txt
           cat release-upload/SHA256SUMS.txt
           ls -lh release-upload
       - uses: actions/upload-artifact@v4

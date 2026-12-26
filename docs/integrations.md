@@ -34,7 +34,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: Aryanxp1/veripr@main # switch to @v0.2.0 once tagged (action.yml ships in v0.2.0)
+      - uses: Aryanxp1/veripr@v0.2.0 # ships action.yml and .pre-commit-hooks.yaml
         with:
           api-key: ${{ secrets.VERIPR_API_KEY }}
           fi-api-key: ${{ secrets.FI_API_KEY }}
@@ -86,7 +86,7 @@ Add VeriPR to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/Aryanxp1/veripr
-    rev: main # switch to v0.2.0 once tagged (.pre-commit-hooks.yaml ships in v0.2.0)
+    rev: v0.2.0 # ships .pre-commit-hooks.yaml
     hooks:
       - id: veripr-staged # fails on verified high/critical findings
       # or stricter opt-in:
@@ -139,7 +139,7 @@ veripr install-hook --repo . --fail-on high
 | `veripr_get_evidence` | Retrieve immutable `[[obs-xxxxxx]]` tool observations captured during a run. | `true` | `false` | `true` | `false` | `run_id` *(req)*, `obs_id` |
 | `veripr_verify_patch_docker` | Test a candidate patch inside a hardened, secret-free, `--network=none` Docker container (never runs on host; marks `unverified` if Docker is offline). | `false` | `false` | `true` | `false` | `run_id` *(req)*, `finding_id` *(req)*, `timeout_seconds` (`45`) |
 | `veripr_decide_finding` | Record an automated agent triage recommendation (`approved` or `rejected`). **Cannot grant independent human approval** — `approved` returns `isError: true` (`requires_human_approval: true`) and leaves `human_decision` untouched; `rejected` records `agent_recommended_decision` only. | `false` | `false` | `true` | `false` | `run_id` *(req)*, `finding_id` *(req)*, `decision` *(req)*, `reason` |
-| `veripr_apply_patch` | **Fail-closed** patch apply enforced server-side: hard-locks `allow_unverified_override=False` and `require_authorization=True`; requires verified finding, authenticated trusted UI human approval (`studio_ui` / `desktop_ui` / `cloud_ui` — never MCP, CLI scripts, or spoofed headers), a short-lived single-use `approval_token` bound to `(owner_id, run_id, finding_id, exact patch_hash)`, single-target validation, AND Docker `ran=true`, `ok=true`, `verification_status='verified'`. | `false` | **`true`** | `false` | `false` | `run_id` *(req)*, `finding_id` *(req)*, `approval_token` *(req)* |
+| `veripr_apply_patch` | **Fail-closed** patch apply enforced server-side: hard-locks `allow_unverified_override=False` and `require_authorization=True`; requires verified finding, authenticated WebAuthn step-up human approval (`UV=1`, never MCP, CLI scripts, API-key sessions, or spoofed headers), a short-lived single-use `approval_token` bound to `(owner_id, run_id, finding_id, exact patch_hash)`, single-target validation, AND Docker `ran=true`, `ok=true`, `verification_status='verified'`. | `false` | **`true`** | `false` | `false` | `run_id` *(req)*, `finding_id` *(req)*, `approval_token` *(req)* |
 | `veripr_trajectdb_query` | Run a strictly read-only SQL or ATQL query (`SELECT`, `SHOW TREE`, `ANALYZE CACHE`, `DIFF TRAJECTORIES`) against TrajectDB. | `true` | `false` | `true` | `false` | `sql` *(req)* |
 | `veripr_branch_review` | Fork a past run at `from_step` and genuinely re-run with a different model, prompt, or team ruleset (`security_api.md`, `default.md`). | `false` | `false` | `false` | `true` | `run_id` *(req)*, `from_step` (`0`), `rule_preset`, `model`, `prompt_override`, `branch_name` |
 
@@ -192,7 +192,7 @@ The [`vscode-extension/`](../vscode-extension/) package brings VeriPR directly i
 | Action | HTTP Request |
 |---|---|
 | Run Review | `POST /api/review` |
-| Approve / Reject | `POST /api/runs/{run_id}/findings/{finding_id}/decision` |
+| Approve / Reject | `Approve` opens VeriPR Studio for WebAuthn (`UV=1`) step-up approval (API-key sessions cannot self-approve patches). `Reject` calls `POST /api/runs/{run_id}/findings/{finding_id}/decision`. |
 | Verify in Offline Docker | `POST /api/runs/{run_id}/findings/{finding_id}/verify-sandbox` |
 | Apply Verified Fix | `POST /api/runs/{run_id}/findings/{finding_id}/apply` |
 

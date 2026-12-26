@@ -13,7 +13,15 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-_DEFAULT_SOURCE_DATE_EPOCH = 1735689600  # 2025-01-01T00:00:00Z fallback when git epoch unavailable
+_DEFAULT_SOURCE_DATE_EPOCH = 1735689600
+_BUILD_INPUT_FILES = (
+    "pyproject.toml",
+    "frontend/package-lock.json",
+    "mobile/package-lock.json",
+    "vscode-extension/package-lock.json",
+    "desktop/src-tauri/Cargo.toml",
+    ".github/workflows/release-desktop-mobile.yml",
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -59,6 +67,29 @@ def _detect_git_sha(repo_root: Path) -> str:
         return "unknown"
 
 
+def _detect_git_dirty(repo_root: Path) -> bool | None:
+    try:
+        out = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            cwd=str(repo_root),
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        )
+        return bool(out.strip())
+    except Exception:
+        return None
+
+
+def _collect_build_input_digests(repo_root: Path) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    for rel in _BUILD_INPUT_FILES:
+        p = repo_root / rel
+        if p.is_file():
+            digests[rel] = _sha256_file(p)
+    return digests
+
+
 def _signing_status_for_artifact(filename: str) -> str:
     low = filename.lower()
     if low.endswith(".apk") and "debug" in low:
@@ -91,6 +122,45 @@ def normalize_zip_timestamps(zip_path: Path, epoch: int = _DEFAULT_SOURCE_DATE_E
     shutil.move(str(tmp_path), str(zip_path))
 
 
+def verify_provenance_against_checksums(provenance_path: Path, checksums_path: Path) -> tuple[bool, str]:
+    """Verify exact 1-to-1 subject/digest parity between provenance JSON and SHA256SUMS.txt."""
+    if not provenance_path.is_file():
+        return False, f"Provenance file not found: {provenance_path}"
+    if not checksums_path.is_file():
+        return False, f"Checksums file not found: {checksums_path}"
+    doc = json.loads(provenance_path.read_text(encoding="utf-8"))
+    subjects: dict[str, str] = {}
+    for entry in doc.get("subject") or []:
+        name = str(entry.get("name") or "").strip()
+        sha = str((entry.get("digest") or {}).get("sha256") or "").strip().lower()
+        if not name or not sha:
+            return False, f"Malformed subject entry in provenance: {entry!r}"
+        subjects[name] = sha
+
+    checksums: dict[str, str] = {}
+    prov_name = provenance_path.name
+    for line in checksums_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 1)
+        if len(parts) != 2:
+            return False, f"Malformed checksum line: {line!r}"
+        sha, fname = parts[0].strip().lower(), parts[1].strip().lstrip("*")
+        if fname in {checksums_path.name, prov_name}:
+            continue
+        checksums[fname] = sha
+
+    if set(subjects.keys()) != set(checksums.keys()):
+        only_prov = sorted(set(subjects) - set(checksums))
+        only_chk = sorted(set(checksums) - set(subjects))
+        return False, f"Subject mismatch between provenance and SHA256SUMS.txt (only_prov={only_prov}, only_checksums={only_chk})."
+    for name, sha in sorted(subjects.items()):
+        if checksums[name] != sha:
+            return False, f"SHA-256 mismatch for {name}: provenance={sha} != checksums={checksums[name]}."
+    return True, f"Verified {len(subjects)} subject digest(s) match SHA256SUMS.txt."
+
+
 def generate_provenance(
     artifacts_dir: Path,
     *,
@@ -100,10 +170,19 @@ def generate_provenance(
     ref: str = "",
     workflow_run_id: str = "",
     normalize_zips: bool = False,
+    allow_unknown_sha: bool = False,
+    require_clean: bool = False,
 ) -> dict[str, object]:
     root = repo_root or Path(__file__).resolve().parent.parent
     epoch = _detect_git_epoch(root)
     commit_sha = _detect_git_sha(root)
+    if commit_sha == "unknown" and not allow_unknown_sha:
+        raise ValueError("Refusing to emit provenance with unknown git commit SHA (pass --allow-unknown-sha to override).")
+    git_dirty = _detect_git_dirty(root)
+    if require_clean and git_dirty is not False:
+        raise ValueError(f"Refusing to emit release provenance from dirty or unverified working tree (git_dirty={git_dirty!r}).")
+
+    build_inputs = _collect_build_input_digests(root)
     subjects: list[dict[str, object]] = []
     artifact_metadata: list[dict[str, object]] = []
 
@@ -143,8 +222,10 @@ def generate_provenance(
                     "repository": repository or os.getenv("GITHUB_REPOSITORY") or "Aryanxp1/veripr",
                     "ref": ref or os.getenv("GITHUB_REF") or "",
                     "commit_sha": commit_sha,
+                    "git_dirty": git_dirty,
                     "source_date_epoch": epoch,
                     "pythonhashseed": os.getenv("PYTHONHASHSEED") or "0",
+                    "build_inputs_sha256": build_inputs,
                 },
                 "resolvedDependencies": [
                     {
@@ -180,17 +261,34 @@ def generate_provenance(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Generate SLSA v1.0 build provenance JSON for VeriPR release assets.")
+    ap = argparse.ArgumentParser(description="Generate or verify SLSA v1.0 build provenance JSON for VeriPR release assets.")
     ap.add_argument("artifacts_dir", help="Directory containing built release artifacts.")
     ap.add_argument("--out", default="", help="Output path (defaults to <artifacts_dir>/veripr-build-provenance.json).")
     ap.add_argument("--normalize-zips", action="store_true", help="Normalize .zip/.vsix timestamps to SOURCE_DATE_EPOCH.")
+    ap.add_argument("--allow-unknown-sha", action="store_true", help="Allow emitting provenance if git HEAD SHA is unavailable.")
+    ap.add_argument("--require-clean", action="store_true", help="Fail if the working tree is dirty or git status is unavailable.")
+    ap.add_argument("--verify-checksums", default="", help="Verify provenance JSON subjects match the given SHA256SUMS.txt.")
     args = ap.parse_args()
     art_dir = Path(args.artifacts_dir)
     if not art_dir.is_dir():
         print(f"Artifacts directory not found: {art_dir}", file=sys.stderr)
         return 1
     out = Path(args.out) if args.out else (art_dir / "veripr-build-provenance.json")
-    doc = generate_provenance(art_dir, output_path=out, normalize_zips=args.normalize_zips)
+    if args.verify_checksums:
+        ok, msg = verify_provenance_against_checksums(out, Path(args.verify_checksums))
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    try:
+        doc = generate_provenance(
+            art_dir,
+            output_path=out,
+            normalize_zips=args.normalize_zips,
+            allow_unknown_sha=args.allow_unknown_sha,
+            require_clean=args.require_clean,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     print(f"Wrote {out} ({len(doc['subject'])} subject(s)).")  # type: ignore[arg-type]
     return 0
 

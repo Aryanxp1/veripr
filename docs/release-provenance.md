@@ -33,26 +33,19 @@ git verify-tag v0.3.0
 ## GitHub Actions SLSA Provenance & Attestation
 
 On every `v*` tag push, [`.github/workflows/release-desktop-mobile.yml`](../.github/workflows/release-desktop-mobile.yml):
-1. Exports `SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)` and `PYTHONHASHSEED=0`.
-2. Normalizes `.zip`/`.vsix` member ordering and timestamps via [`scripts/generate_release_provenance.py`](../scripts/generate_release_provenance.py).
-3. Verifies archive integrity (`unzip -tq`), writes `SHA256SUMS.txt` (`sha256sum -c`), and writes `veripr-build-provenance.json`.
-4. Uses `actions/attest-build-provenance@v2` (OIDC `id-token: write` + `attestations: write`) on tagged releases to produce GitHub Artifact Attestations verifiable via:
+1. Exports `SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)` in **every** build job (`windows-desktop`, `mobile-android-apk`, `vscode-extension`, `verify-checksums`) and `PYTHONHASHSEED=0`.
+2. Normalizes `.zip`/`.vsix` member ordering and timestamps via [`scripts/generate_release_provenance.py`](../scripts/generate_release_provenance.py) with `--require-clean` (fails on dirty tree or unknown git SHA).
+3. Records SHA-256 digests of reproducible build inputs (`pyproject.toml`, `frontend/package-lock.json`, `mobile/package-lock.json`, `vscode-extension/package-lock.json`, `desktop/src-tauri/Cargo.toml`, and `.github/workflows/release-desktop-mobile.yml`) plus `git_dirty` inside `externalParameters`.
+4. Verifies archive integrity (`unzip -tq`), writes `SHA256SUMS.txt` using `LC_ALL=C` deterministic sorting (excluding `SHA256SUMS.txt`), validates `sha256sum -c`, and enforces 1-to-1 subject/digest parity with `--verify-checksums release-upload/SHA256SUMS.txt`.
+5. Uses `actions/attest-build-provenance@v2` (OIDC `id-token: write` + `attestations: write`) on tagged releases to produce GitHub Artifact Attestations verifiable via:
 
 ```bash
 gh attestation verify <downloaded-artifact> --repo Aryanxp1/veripr
 ```
 
-## Reproducible Build Investigation by Platform
-
-| Platform | Deterministic Controls Applied | Remaining Non-Determinism |
-|---|---|---|
-| **VS Code (`.vsix`)** | Sorted zip entries + fixed `SOURCE_DATE_EPOCH` timestamps in `normalize_zip_timestamps()`. | TypeScript map/emit identical per pinned `node`/`tsc`; npm lockfile pinned. |
-| **Android Bundle (`.zip`)** | Sorted zip entries + fixed `SOURCE_DATE_EPOCH` timestamps. | Exact Hermes bytecode depends on Expo/React Native CLI & host OS build. |
-| **Android APK (`.apk`)** | Pinned Java 17 & Expo SDK 52. | Ephemeral debug keystore + AGP/zip metadata vary across runners. |
-| **Windows EXE / NSIS** | `PYTHONHASHSEED=0` & `SOURCE_DATE_EPOCH` exported. | PyInstaller archive ordering, PE COFF header timestamps, Rust/Cargo build paths, and NSIS header timestamps remain non-deterministic across different runner images/paths. |
-
-## Generating Provenance Locally
+## Generating & Verifying Provenance Locally
 
 ```bash
 python scripts/generate_release_provenance.py path/to/artifacts --normalize-zips
+python scripts/generate_release_provenance.py path/to/artifacts --verify-checksums path/to/artifacts/SHA256SUMS.txt
 ```

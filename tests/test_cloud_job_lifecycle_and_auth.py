@@ -226,3 +226,85 @@ def test_startup_recovery_reconciles_interrupted_reservations(tmp_path: Path) ->
         states = {str(r["auth_id"]): str(r["state"]) for r in conn.execute("SELECT auth_id, state FROM cp_patch_authorizations").fetchall()}
     assert states["auth-orphan"] == "available"
     assert states["auth-sent"] == "consumed"
+
+
+def test_stale_lease_rejected_apply_never_auto_requeues_and_cancel_releases_reservation(tmp_path: Path) -> None:
+    db = tmp_path / "hardened_cp.db"
+    cp = ControlPlaneStore(db)
+    j = cp.create_job(
+        owner_id="alice",
+        job_type="review_remote_pr",
+        execution_target="remote_worker",
+        target_device_id=None,
+        payload={"pr_ref": "org/repo#1"},
+    )
+    claimed = cp.claim_specific_remote_job(j.job_id, "alice", "rw-1", lease_seconds=10)
+    assert claimed is not None
+    _, lease_tok = claimed
+    # Cannot double-claim running job
+    assert cp.claim_specific_remote_job(j.job_id, "alice", "rw-2", lease_seconds=10) is None
+
+    # Expire lease artificially -> stale worker cannot renew, complete, or fail
+    with cp._session() as conn:
+        conn.execute(
+            "UPDATE cp_jobs SET lease_expires_at = ? WHERE job_id = ?",
+            ((datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat(), j.job_id),
+        )
+    assert cp.renew_remote_job_lease(j.job_id, "rw-1", lease_tok) is False
+    dummy_run = SyncedRunPayload(
+        run_id="r-stale", owner_id="alice", device_id="remote-worker", repo_name="repo", target_label="pr",
+        created_at=datetime.now(timezone.utc).isoformat(), model="stub",
+    )
+    done_job, newly = cp.complete_remote_job(j.job_id, "alice", "rw-1", lease_tok, dummy_run)
+    assert done_job is None and newly is False
+    assert cp.fail_remote_job(j.job_id, "alice", "rw-1", lease_tok, "late err") is None
+
+    # apply_patch without synced_run proof is rejected, and interrupted apply_patch FAILS instead of auto-requeueing
+    ja, _ = cp.create_job_with_reservation(
+        job_id="job-apply-1",
+        owner_id="alice",
+        job_type="apply_patch",
+        execution_target="local_desktop",
+        target_device_id="dev-1",
+        payload={"run_id": "r1", "finding_id": "f1"},
+        apply_run_id="r1",
+        apply_finding_id="f1",
+    )
+    assert ja is not None and ja.max_attempts == 1
+    dja, dtok = cp.mark_job_dispatched(ja.job_id, "alice", "dev-1")
+    assert dja is not None
+    _, _, no_proof_err = cp.validate_and_complete_device_job(
+        ja.job_id, "alice", "dev-1", ok=True, job_type="apply_patch", attempt=1, dispatch_token=dtok, synced_run=None
+    )
+    assert "requires synced_run" in no_proof_err.lower()
+    requeued = cp.requeue_interrupted_jobs_for_device("alice", "dev-1", reason="disconnect")
+    assert len(requeued) == 1 and requeued[0].status == "failed"
+
+    # Cancelling a queued apply_patch releases its reserved patch authorization
+    now = datetime.now(timezone.utc)
+    with cp._session() as conn:
+        conn.execute(
+            """
+            INSERT INTO cp_patch_authorizations
+                (auth_id, token_hash, owner_id, run_id, finding_id, patch_hash, actor, state, reserved_by_job_id, reserved_at, reservation_expires_at, expires_at, created_at)
+            VALUES ('auth-c', 'th-c', 'alice', 'r2', 'f2', 'ph', 'alice', 'reserved', 'job-c', ?, ?, ?, ?)
+            """,
+            (now.isoformat(), (now + timedelta(seconds=60)).isoformat(), (now + timedelta(minutes=5)).isoformat(), now.isoformat()),
+        )
+    jc, _ = cp.create_job_with_reservation(
+        job_id="job-c",
+        owner_id="alice",
+        job_type="apply_patch",
+        execution_target="local_desktop",
+        target_device_id="dev-1",
+        payload={"run_id": "r2", "finding_id": "f2"},
+        apply_run_id="r2",
+        apply_finding_id="f2",
+        approval_auth_id="auth-c",
+    )
+    assert jc is not None
+    cancelled = cp.cancel_job("job-c", "alice")
+    assert cancelled is not None and cancelled.status == "cancelled"
+    with cp._session() as conn:
+        row = conn.execute("SELECT state, reserved_by_job_id FROM cp_patch_authorizations WHERE auth_id = 'auth-c'").fetchone()
+    assert str(row["state"]) == "available" and str(row["reserved_by_job_id"]) == ""

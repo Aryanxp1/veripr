@@ -307,16 +307,29 @@ class ControlPlaneStore:
                     sign_count INTEGER NOT NULL DEFAULT 0,
                     device_id TEXT NOT NULL DEFAULT '',
                     require_biometric INTEGER NOT NULL DEFAULT 0,
+                    attestation_format TEXT NOT NULL DEFAULT 'none',
+                    hardware_attestation_verified INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     revoked_at TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_cp_approval_creds_owner ON cp_approval_credentials(owner_id);
+                CREATE TABLE IF NOT EXISTS cp_approval_enrollment_tokens (
+                    token_id TEXT PRIMARY KEY,
+                    token_hash TEXT UNIQUE NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_cp_approval_enroll_tokens_owner ON cp_approval_enrollment_tokens(owner_id);
                 CREATE TABLE IF NOT EXISTS cp_approval_registration_challenges (
                     challenge_id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL,
                     rp_id TEXT NOT NULL,
                     challenge_b64url TEXT NOT NULL,
                     label TEXT NOT NULL DEFAULT '',
+                    enrollment_token_id TEXT NOT NULL DEFAULT '',
                     expires_at TEXT NOT NULL,
                     consumed_at TEXT,
                     created_at TEXT NOT NULL
@@ -402,6 +415,16 @@ class ControlPlaneStore:
             ):
                 if cname not in cp_pa_cols:
                     conn.execute(f"ALTER TABLE cp_patch_authorizations ADD COLUMN {cname} {cdef}")
+            cp_cred_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(cp_approval_credentials)").fetchall()}
+            for cname, cdef in (
+                ("attestation_format", "TEXT NOT NULL DEFAULT 'none'"),
+                ("hardware_attestation_verified", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if cname not in cp_cred_cols:
+                    conn.execute(f"ALTER TABLE cp_approval_credentials ADD COLUMN {cname} {cdef}")
+            cp_rc_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(cp_approval_registration_challenges)").fetchall()}
+            if "enrollment_token_id" not in cp_rc_cols:
+                conn.execute("ALTER TABLE cp_approval_registration_challenges ADD COLUMN enrollment_token_id TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 """
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_cp_jobs_idempotency
@@ -515,18 +538,36 @@ class ControlPlaneStore:
                     f"approval_key_algorithm {approval_key_algorithm!r} does not match public key ({detected_alg})."
                 )
         now = _utcnow()
-        with self._session() as conn:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM cp_pairing_sessions WHERE pairing_code = ?",
                 (norm_code,),
             ).fetchone()
             if not row:
+                conn.rollback()
                 raise ValueError("Invalid pairing code.")
             if row["consumed_at"]:
+                conn.rollback()
                 raise ValueError("Pairing code has already been used.")
             expires = datetime.fromisoformat(str(row["expires_at"]))
             if expires < now:
+                conn.rollback()
                 raise ValueError("Pairing code has expired.")
+            platform_val = str(row["platform"])
+            if key_pem:
+                if platform_val in {"windows", "macos", "linux", "web"}:
+                    conn.rollback()
+                    raise ValueError(
+                        "Desktop and web clients cannot enroll device_key credentials during pairing; "
+                        "use WebAuthn passkeys (UV=1) with a one-time enrollment token."
+                    )
+                if not approval_require_biometric:
+                    conn.rollback()
+                    raise ValueError(
+                        "Mobile device approval keys must require biometric confirmation (approval_require_biometric=true)."
+                    )
 
             device_id = f"dev-{uuid.uuid4().hex[:12]}"
             secret = secrets.token_urlsafe(32)
@@ -540,6 +581,7 @@ class ControlPlaneStore:
                 (now.isoformat(), str(row["pairing_id"])),
             )
             if cur.rowcount != 1:
+                conn.rollback()
                 raise ValueError("Pairing code has already been used.")
             conn.execute(
                 """
@@ -551,7 +593,7 @@ class ControlPlaneStore:
                     device_id,
                     owner_id,
                     str(row["device_name"]),
-                    str(row["platform"]),
+                    platform_val,
                     token_hash,
                     json.dumps(scopes),
                     capabilities.model_dump_json(),
@@ -565,8 +607,8 @@ class ControlPlaneStore:
                 conn.execute(
                     """
                     INSERT INTO cp_approval_credentials
-                        (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, created_at, revoked_at)
-                    VALUES (?, ?, 'device_key', ?, ?, ?, '', 0, ?, ?, ?, NULL)
+                        (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, attestation_format, hardware_attestation_verified, created_at, revoked_at)
+                    VALUES (?, ?, 'device_key', ?, ?, ?, '', 0, ?, 1, 'device_key', 0, ?, NULL)
                     """,
                     (
                         cred_id,
@@ -575,11 +617,17 @@ class ControlPlaneStore:
                         key_pem,
                         detected_alg,
                         device_id,
-                        int(bool(approval_require_biometric)),
                         now.isoformat(),
                     ),
                 )
             dev_row = conn.execute("SELECT * FROM cp_devices WHERE device_id = ?", (device_id,)).fetchone()
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
         return PairingCompleteResponse(
             device=self._row_to_device(dev_row),
             device_token=raw_token,
@@ -833,13 +881,58 @@ class ControlPlaneStore:
         return self._row_to_job(updated)
 
     def cancel_job(self, job_id: str, owner_id: str) -> JobRecord | None:
-        return self.append_job_event(
-            job_id,
-            owner_id,
-            kind="cancelled",
-            message="Cancellation requested by user.",
-            new_status="cancelled",
-        )
+        now = _utcnow_iso()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ?",
+                (job_id, owner_id),
+            ).fetchone()
+            if not row:
+                conn.rollback()
+                return None
+            cur_status = str(row["status"])
+            if cur_status in {"completed", "failed", "cancelled"}:
+                conn.commit()
+                return self._row_to_job(row)
+            events = json.loads(row["events_json"] or "[]")
+            events.append(
+                JobEvent(
+                    seq=len(events) + 1,
+                    kind="cancelled",
+                    message="Cancellation requested by user.",
+                    created_at=now,
+                ).model_dump()
+            )
+            events = events[-100:]
+            conn.execute(
+                """
+                UPDATE cp_jobs
+                SET status = 'cancelled', dispatch_token = '', worker_id = '', lease_token = '',
+                    lease_expires_at = NULL, next_retry_at = NULL, events_json = ?, updated_at = ?
+                WHERE job_id = ? AND owner_id = ? AND status IN ('queued', 'dispatched', 'running')
+                """,
+                (json.dumps(events), now, job_id, owner_id),
+            )
+            auth_id = str(row["approval_auth_id"] or "") if "approval_auth_id" in row.keys() else ""
+            if auth_id and cur_status == "queued":
+                conn.execute(
+                    """
+                    UPDATE cp_patch_authorizations
+                    SET state = 'available', reserved_by_job_id = '', reserved_at = NULL, reservation_expires_at = NULL
+                    WHERE auth_id = ? AND state = 'reserved' AND reserved_by_job_id = ? AND consumed_at IS NULL
+                    """,
+                    (auth_id, job_id),
+                )
+            updated = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            conn.commit()
+            return self._row_to_job(updated)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def mark_job_dispatched(
         self,
@@ -920,8 +1013,9 @@ class ControlPlaneStore:
             for row in rows:
                 attempts = int(row["attempt_count"] or 0)
                 max_att = max(1, int(row["max_attempts"] or 3))
+                is_apply = str(row["job_type"]) == "apply_patch"
                 events = json.loads(row["events_json"] or "[]")
-                if attempts < max_att:
+                if not is_apply and attempts < max_att:
                     next_status = "queued"
                     events.append(
                         JobEvent(
@@ -934,7 +1028,11 @@ class ControlPlaneStore:
                     err_val = ""
                 else:
                     next_status = "failed"
-                    err_val = f"{reason} Exceeded max attempts ({attempts}/{max_att})."
+                    err_val = (
+                        f"{reason} Interrupted apply_patch jobs are never auto-requeued to prevent double application."
+                        if is_apply
+                        else f"{reason} Exceeded max attempts ({attempts}/{max_att})."
+                    )
                     events.append(
                         JobEvent(
                             seq=len(events) + 1,
@@ -1066,6 +1164,73 @@ class ControlPlaneStore:
         finally:
             conn.close()
 
+    def claim_specific_remote_job(
+        self,
+        job_id: str,
+        owner_id: str,
+        worker_id: str,
+        *,
+        lease_seconds: int = 120,
+        now: datetime | None = None,
+    ) -> tuple[JobRecord, str] | None:
+        """Atomically claim a specific queued remote_worker job by ID with a bounded lease."""
+        eff_now = now or _utcnow()
+        now_iso = eff_now.isoformat()
+        lease_exp = (eff_now + timedelta(seconds=max(5, int(lease_seconds)))).isoformat()
+        lease_token = secrets.token_hex(16)
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT * FROM cp_jobs
+                WHERE job_id = ? AND owner_id = ?
+                  AND execution_target = 'remote_worker'
+                  AND status = 'queued'
+                  AND attempt_count < COALESCE(max_attempts, 3)
+                """,
+                (job_id, owner_id),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return None
+            nra = row["next_retry_at"]
+            if nra and datetime.fromisoformat(str(nra)) > eff_now:
+                conn.rollback()
+                return None
+            next_attempt = int(row["attempt_count"] or 0) + 1
+            events = json.loads(row["events_json"] or "[]")
+            events.append(
+                JobEvent(
+                    seq=len(events) + 1,
+                    kind="claimed",
+                    message=f"Claimed attempt {next_attempt} by remote worker {worker_id}.",
+                    created_at=now_iso,
+                    data={"worker_id": worker_id, "attempt": next_attempt, "lease_expires_at": lease_exp},
+                ).model_dump()
+            )
+            events = events[-100:]
+            cur = conn.execute(
+                """
+                UPDATE cp_jobs
+                SET status = 'running', attempt_count = ?, worker_id = ?, lease_token = ?,
+                    lease_expires_at = ?, next_retry_at = NULL, events_json = ?, updated_at = ?
+                WHERE job_id = ? AND owner_id = ? AND status = 'queued'
+                """,
+                (next_attempt, worker_id, lease_token, lease_exp, json.dumps(events), now_iso, job_id, owner_id),
+            )
+            if cur.rowcount != 1:
+                conn.rollback()
+                return None
+            upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            conn.commit()
+            return self._row_to_job(upd), lease_token
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def renew_remote_job_lease(
         self,
         job_id: str,
@@ -1076,7 +1241,29 @@ class ControlPlaneStore:
     ) -> bool:
         now = _utcnow()
         lease_exp = (now + timedelta(seconds=max(5, int(lease_seconds)))).isoformat()
-        with self._session() as conn:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT lease_expires_at FROM cp_jobs
+                WHERE job_id = ? AND execution_target = 'remote_worker'
+                  AND status = 'running' AND worker_id = ? AND lease_token = ?
+                """,
+                (job_id, worker_id, lease_token),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return False
+            exp_raw = row["lease_expires_at"]
+            if exp_raw:
+                try:
+                    if datetime.fromisoformat(str(exp_raw)) <= now:
+                        conn.rollback()
+                        return False
+                except ValueError:
+                    conn.rollback()
+                    return False
             cur = conn.execute(
                 """
                 UPDATE cp_jobs
@@ -1086,7 +1273,13 @@ class ControlPlaneStore:
                 """,
                 (lease_exp, now.isoformat(), job_id, worker_id, lease_token),
             )
+            conn.commit()
             return cur.rowcount == 1
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def recover_expired_remote_jobs(
         self,
@@ -1179,25 +1372,42 @@ class ControlPlaneStore:
         message: str = "",
     ) -> tuple[JobRecord | None, bool]:
         """Lease-bound idempotent completion of a remote PR job (returns (job, newly_completed))."""
-        now_iso = _utcnow_iso()
-        with self._session() as conn:
+        eff_now = _utcnow()
+        now_iso = eff_now.isoformat()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ? AND execution_target = 'remote_worker'",
                 (job_id, owner_id),
             ).fetchone()
             if row is None:
+                conn.rollback()
                 return None, False
             if str(row["status"]) == "completed" and str(row["result_run_id"] or "") == synced.run_id:
+                conn.commit()
                 return self._row_to_job(row), False
             if str(row["status"]) != "running":
+                conn.rollback()
                 return None, False
             if str(row["worker_id"] or "") != worker_id or not lease_token or not hmac.compare_digest(str(row["lease_token"] or ""), lease_token):
+                conn.rollback()
                 return None, False
+            exp_raw = row["lease_expires_at"]
+            if exp_raw:
+                try:
+                    if datetime.fromisoformat(str(exp_raw)) <= eff_now:
+                        conn.rollback()
+                        return None, False
+                except ValueError:
+                    conn.rollback()
+                    return None, False
             existing_run = conn.execute(
                 "SELECT owner_id, device_id FROM cp_synced_runs WHERE run_id = ?",
                 (synced.run_id,),
             ).fetchone()
             if existing_run is not None and (str(existing_run["owner_id"]) != owner_id or str(existing_run["device_id"]) != "remote-worker"):
+                conn.rollback()
                 return None, False
             synced.owner_id = owner_id
             synced.device_id = "remote-worker"
@@ -1223,9 +1433,16 @@ class ControlPlaneStore:
                 (synced.run_id, json.dumps(events), now_iso, job_id, owner_id, worker_id, lease_token),
             )
             if cur.rowcount != 1:
+                conn.rollback()
                 return None, False
             upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
             job = self._row_to_job(upd)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
         self.create_notification(
             owner_id=owner_id,
             kind="review_completed",
@@ -1252,15 +1469,28 @@ class ControlPlaneStore:
         now_iso = eff_now.isoformat()
         err_text = (error or "Remote worker execution error")[:500]
         exhausted = False
-        with self._session() as conn:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ? AND execution_target = 'remote_worker'",
                 (job_id, owner_id),
             ).fetchone()
             if row is None or str(row["status"]) != "running":
+                conn.rollback()
                 return None
             if str(row["worker_id"] or "") != worker_id or not lease_token or not hmac.compare_digest(str(row["lease_token"] or ""), lease_token):
+                conn.rollback()
                 return None
+            exp_raw = row["lease_expires_at"]
+            if exp_raw:
+                try:
+                    if datetime.fromisoformat(str(exp_raw)) <= eff_now:
+                        conn.rollback()
+                        return None
+                except ValueError:
+                    conn.rollback()
+                    return None
             attempts = int(row["attempt_count"] or 0)
             max_att = max(1, int(row["max_attempts"] or 3))
             events = json.loads(row["events_json"] or "[]")
@@ -1299,9 +1529,16 @@ class ControlPlaneStore:
                 (next_status, err_text, next_retry_at, json.dumps(events), now_iso, job_id, owner_id, worker_id, lease_token),
             )
             if cur.rowcount != 1:
+                conn.rollback()
                 return None
             upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
             job = self._row_to_job(upd)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
         if exhausted:
             self.create_notification(
                 owner_id=owner_id,
@@ -1438,6 +1675,9 @@ class ControlPlaneStore:
             expected_finding_id = str(job_payload.get("finding_id") or "")
             result_run_id: str | None = None
             saved_run: SyncedRunPayload | None = None
+
+            if actual_job_type == "apply_patch" and ok and synced_run is None:
+                return None, None, "apply_patch completion requires synced_run with server-verified Docker proof."
 
             if synced_run is not None:
                 if synced_run.owner_id not in {"", "local", owner_id}:
@@ -1750,6 +1990,8 @@ class ControlPlaneStore:
         sign_count: int = 0,
         device_id: str = "",
         require_biometric: bool = False,
+        attestation_format: str = "none",
+        hardware_attestation_verified: bool = False,
     ) -> dict[str, object]:
         if kind not in {"webauthn", "device_key"}:
             raise ValueError(f"Unsupported approval credential kind: {kind!r}")
@@ -1763,8 +2005,8 @@ class ControlPlaneStore:
             conn.execute(
                 """
                 INSERT INTO cp_approval_credentials
-                    (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, created_at, revoked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                    (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, attestation_format, hardware_attestation_verified, created_at, revoked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                 ON CONFLICT(credential_id) DO UPDATE SET
                     public_key_pem = excluded.public_key_pem,
                     algorithm = excluded.algorithm,
@@ -1773,10 +2015,26 @@ class ControlPlaneStore:
                     sign_count = excluded.sign_count,
                     device_id = excluded.device_id,
                     require_biometric = excluded.require_biometric,
+                    attestation_format = excluded.attestation_format,
+                    hardware_attestation_verified = excluded.hardware_attestation_verified,
                     revoked_at = NULL
                 WHERE cp_approval_credentials.owner_id = excluded.owner_id
                 """,
-                (cid, owner_id, kind, label[:120], public_key_pem.strip(), eff_alg, rp_id.strip(), int(sign_count), device_id.strip(), int(bool(require_biometric)), now),
+                (
+                    cid,
+                    owner_id,
+                    kind,
+                    label[:120],
+                    public_key_pem.strip(),
+                    eff_alg,
+                    rp_id.strip(),
+                    int(sign_count),
+                    device_id.strip(),
+                    int(bool(require_biometric)),
+                    (attestation_format or "none")[:40],
+                    int(bool(hardware_attestation_verified)),
+                    now,
+                ),
             )
             row = conn.execute(
                 "SELECT * FROM cp_approval_credentials WHERE credential_id = ? AND owner_id = ?",
@@ -1794,6 +2052,8 @@ class ControlPlaneStore:
             "sign_count": int(row["sign_count"]),
             "device_id": str(row["device_id"]),
             "require_biometric": bool(row["require_biometric"]),
+            "attestation_format": str(row["attestation_format"]),
+            "hardware_attestation_verified": bool(row["hardware_attestation_verified"]),
             "created_at": str(row["created_at"]),
             "revoked_at": row["revoked_at"],
         }
@@ -1829,11 +2089,65 @@ class ControlPlaneStore:
                 "sign_count": int(r["sign_count"]),
                 "device_id": str(r["device_id"]),
                 "require_biometric": bool(r["require_biometric"]),
+                "attestation_format": str(r["attestation_format"]) if "attestation_format" in r.keys() else "none",
+                "hardware_attestation_verified": bool(r["hardware_attestation_verified"]) if "hardware_attestation_verified" in r.keys() else False,
                 "created_at": str(r["created_at"]),
                 "revoked_at": r["revoked_at"],
             }
             for r in rows
         ]
+
+    def issue_enrollment_token(
+        self,
+        owner_id: str,
+        *,
+        label: str = "",
+        ttl_seconds: int = 300,
+    ) -> dict[str, str]:
+        owner = (owner_id or "").strip()
+        if not owner:
+            raise ValueError("owner_id is required to issue a cloud enrollment token.")
+        now = _utcnow()
+        expires = now + timedelta(seconds=max(30, min(900, int(ttl_seconds))))
+        token_id = f"cpenr-{uuid.uuid4().hex[:12]}"
+        secret = secrets.token_urlsafe(32)
+        raw_token = f"vpenr_{token_id}.{secret}"
+        with self._session() as conn:
+            conn.execute(
+                """
+                INSERT INTO cp_approval_enrollment_tokens
+                    (token_id, token_hash, owner_id, label, expires_at, consumed_at, created_at)
+                VALUES (?, ?, ?, ?, ?, NULL, ?)
+                """,
+                (token_id, _hash_token(raw_token), owner, label[:120], expires.isoformat(), now.isoformat()),
+            )
+        return {
+            "token_id": token_id,
+            "enrollment_token": raw_token,
+            "owner_id": owner,
+            "expires_at": expires.isoformat(),
+        }
+
+    def validate_enrollment_token(self, raw_token: str, owner_id: str) -> tuple[str | None, str]:
+        cand = (raw_token or "").strip()
+        if not cand.startswith("vpenr_") or "." not in cand:
+            return None, "Missing or malformed one-time enrollment_token (expected vpenr_...)."
+        cand_hash = _hash_token(cand)
+        now = _utcnow()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_approval_enrollment_tokens WHERE token_hash = ?",
+                (cand_hash,),
+            ).fetchone()
+        if row is None:
+            return None, "Invalid cloud WebAuthn enrollment token."
+        if row["consumed_at"]:
+            return None, "Cloud WebAuthn enrollment token has already been used."
+        if str(row["owner_id"]) != owner_id:
+            return None, "Cloud WebAuthn enrollment token owner mismatch."
+        if datetime.fromisoformat(str(row["expires_at"])) < now:
+            return None, "Cloud WebAuthn enrollment token has expired."
+        return str(row["token_id"]), ""
 
     def revoke_approval_credential(self, credential_id: str, owner_id: str) -> bool:
         with self._session() as conn:
@@ -1848,9 +2162,12 @@ class ControlPlaneStore:
         *,
         owner_id: str,
         rp_id: str,
+        enrollment_token_id: str,
         label: str = "",
         ttl_seconds: int = 180,
     ) -> dict[str, object]:
+        if not (enrollment_token_id or "").strip():
+            raise ValueError("enrollment_token_id is required for cloud WebAuthn registration challenge.")
         now = _utcnow()
         expires = now + timedelta(seconds=max(60, min(600, int(ttl_seconds))))
         cid = f"cpwreg-{uuid.uuid4().hex[:12]}"
@@ -1859,10 +2176,10 @@ class ControlPlaneStore:
             conn.execute(
                 """
                 INSERT INTO cp_approval_registration_challenges
-                    (challenge_id, owner_id, rp_id, challenge_b64url, label, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (challenge_id, owner_id, rp_id, challenge_b64url, label, enrollment_token_id, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (cid, owner_id, rp_id, challenge, label[:120], expires.isoformat(), now.isoformat()),
+                (cid, owner_id, rp_id, challenge, label[:120], enrollment_token_id.strip(), expires.isoformat(), now.isoformat()),
             )
         return {
             "challenge_id": cid,
@@ -1879,36 +2196,84 @@ class ControlPlaneStore:
                 {"type": "public-key", "alg": -257},
             ],
             "authenticatorSelection": {"userVerification": "required"},
+            "attestation": "none",
             "timeout": int(ttl_seconds * 1000),
             "expires_at": expires.isoformat(),
         }
 
-    def consume_webauthn_registration_challenge(self, challenge_id: str, owner_id: str) -> tuple[dict[str, str] | None, str]:
+    def consume_webauthn_registration_challenge(
+        self,
+        challenge_id: str,
+        owner_id: str,
+        raw_enrollment_token: str,
+    ) -> tuple[dict[str, str] | None, str]:
+        cand = (raw_enrollment_token or "").strip()
+        if not cand.startswith("vpenr_") or "." not in cand:
+            return None, "Missing or malformed one-time enrollment_token (expected vpenr_...)."
+        cand_hash = _hash_token(cand)
         now = _utcnow()
-        with self._session() as conn:
+        now_iso = now.isoformat()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM cp_approval_registration_challenges WHERE challenge_id = ?",
                 (challenge_id.strip(),),
             ).fetchone()
             if row is None:
+                conn.rollback()
                 return None, "Invalid WebAuthn registration challenge."
             if row["consumed_at"]:
+                conn.rollback()
                 return None, "WebAuthn registration challenge already used."
             if str(row["owner_id"]) != owner_id:
+                conn.rollback()
                 return None, "WebAuthn registration challenge owner mismatch."
             if datetime.fromisoformat(str(row["expires_at"])) < now:
+                conn.rollback()
                 return None, "WebAuthn registration challenge expired."
-            cur = conn.execute(
+            bound_tok_id = str(row["enrollment_token_id"] or "")
+            tok_row = conn.execute(
+                "SELECT * FROM cp_approval_enrollment_tokens WHERE token_hash = ?",
+                (cand_hash,),
+            ).fetchone()
+            if tok_row is None:
+                conn.rollback()
+                return None, "Invalid cloud WebAuthn enrollment token."
+            if tok_row["consumed_at"]:
+                conn.rollback()
+                return None, "Cloud WebAuthn enrollment token has already been used."
+            if str(tok_row["owner_id"]) != owner_id:
+                conn.rollback()
+                return None, "Cloud WebAuthn enrollment token owner mismatch."
+            if datetime.fromisoformat(str(tok_row["expires_at"])) < now:
+                conn.rollback()
+                return None, "Cloud WebAuthn enrollment token has expired."
+            if not bound_tok_id or str(tok_row["token_id"]) != bound_tok_id:
+                conn.rollback()
+                return None, "Cloud WebAuthn enrollment token does not match the registration challenge."
+            c_upd = conn.execute(
                 "UPDATE cp_approval_registration_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL",
-                (now.isoformat(), challenge_id.strip()),
+                (now_iso, challenge_id.strip()),
             )
-            if cur.rowcount != 1:
-                return None, "WebAuthn registration challenge already used."
-        return {
-            "challenge": str(row["challenge_b64url"]),
-            "rp_id": str(row["rp_id"]),
-            "label": str(row["label"]),
-        }, ""
+            t_upd = conn.execute(
+                "UPDATE cp_approval_enrollment_tokens SET consumed_at = ? WHERE token_id = ? AND consumed_at IS NULL",
+                (now_iso, bound_tok_id),
+            )
+            if c_upd.rowcount != 1 or t_upd.rowcount != 1:
+                conn.rollback()
+                return None, "WebAuthn registration challenge or enrollment token already used."
+            conn.commit()
+            return {
+                "challenge": str(row["challenge_b64url"]),
+                "rp_id": str(row["rp_id"]),
+                "label": str(row["label"]),
+            }, ""
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def create_approval_challenge(
         self,
@@ -2331,9 +2696,9 @@ class ControlPlaneStore:
             conn.execute(
                 """
                 INSERT INTO cp_jobs
-                    (job_id, owner_id, job_type, execution_target, target_device_id, status, payload_json, events_json,
+                    (job_id, owner_id, job_type, execution_target, target_device_id, status, max_attempts, payload_json, events_json,
                      idempotency_key, request_fingerprint, apply_run_id, apply_finding_id, approval_auth_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -2341,6 +2706,7 @@ class ControlPlaneStore:
                     job_type,
                     execution_target,
                     target_device_id,
+                    1 if job_type == "apply_patch" else 3,
                     json.dumps(payload),
                     json.dumps(events),
                     idem,
