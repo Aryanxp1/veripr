@@ -7,6 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .anchor import validate_patch_targets, validate_stage_target_no_symlink_escape
 from .models import Finding
 from .sandbox import (
     _build_docker_run_cmd,
@@ -16,7 +17,46 @@ from .sandbox import (
     is_sandbox_disabled_on_public_deploy,
 )
 
-_DEFAULT_PYTEST_CMD = ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"]
+# Pure-stdlib fallback runner used inside minimal Docker images (e.g. python:3.12-slim) without pytest.
+# Exit codes: 0=all passed, 1=test failure, 2=import/syntax error, 5=0 tests collected.
+_CONTAINER_TEST_RUNNER_SCRIPT = r"""
+import importlib.util, inspect, sys, traceback, unittest
+target = sys.argv[1]
+try:
+    import pytest  # type: ignore
+except ImportError:
+    pytest = None
+if pytest is not None:
+    raise SystemExit(pytest.main(["-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider", target]))
+spec = importlib.util.spec_from_file_location("_veripr_regr_mod", target)
+if spec is None or spec.loader is None:
+    print("Could not load regression test module", file=sys.stderr)
+    raise SystemExit(2)
+mod = importlib.util.module_from_spec(spec)
+try:
+    spec.loader.exec_module(mod)
+except (ImportError, ModuleNotFoundError, SyntaxError) as exc:
+    traceback.print_exc()
+    raise SystemExit(2)
+funcs = [obj for name, obj in inspect.getmembers(mod, inspect.isfunction) if name.startswith("test_") and obj.__module__ == mod.__name__]
+suite = unittest.defaultTestLoader.loadTestsFromModule(mod)
+total = len(funcs) + suite.countTestCases()
+if total == 0:
+    print("Collected 0 tests.", file=sys.stderr)
+    raise SystemExit(5)
+failed = 0
+for fn in funcs:
+    try:
+        fn()
+    except Exception:
+        failed += 1
+        traceback.print_exc()
+if suite.countTestCases() > 0:
+    res = unittest.TextTestRunner(verbosity=0).run(suite)
+    if not res.wasSuccessful():
+        failed += len(res.failures) + len(res.errors)
+raise SystemExit(1 if failed else 0)
+""".strip()
 
 
 def _run_pytest_in_docker(
@@ -33,7 +73,9 @@ def _run_pytest_in_docker(
         "env",
         f"PYTHONPATH={':'.join(py_paths)}",
         "PYTHONDONTWRITEBYTECODE=1",
-        *_DEFAULT_PYTEST_CMD,
+        "python3",
+        "-c",
+        _CONTAINER_TEST_RUNNER_SCRIPT,
         test_rel_path,
     ]
     cmd = _build_docker_run_cmd(worktree_dir, image, inner_cmd, container_name=container_name)
@@ -80,12 +122,13 @@ def verify_finding_regression_in_docker(
     timeout_s: int = 30,
 ) -> dict[str, Any]:
     """
-    Execute a finding's generated pytest regression test strictly inside a hardened,
+    Execute a finding's generated regression test strictly inside a hardened,
     secret-free, `--network=none` Docker container against:
       1. The buggy repository state (expect assertion/runtime failure).
-      2. The patched repository state (when patch_diff applies cleanly; expect pass).
+      2. The patched repository state (when patch_diff passes strict path/symlink validation
+         and applies cleanly without `--unsafe-paths`; expect pass).
 
-    NEVER executes untrusted code on the host. Honestly classifies unavailable/unsupported.
+    NEVER executes untrusted code on the host. Honestly classifies unavailable/unsupported/rejected.
     """
     test_code = (finding.regression_test_code or "").strip()
     if not test_code:
@@ -140,12 +183,11 @@ def verify_finding_regression_in_docker(
         if buggy_rc == 5:
             return {
                 "status": "unsupported",
-                "detail": "pytest collected 0 tests from generated regression snippet.",
+                "detail": "Collected 0 tests from generated regression snippet.",
                 "buggy_rc": 5,
                 "patched_rc": None,
             }
 
-        # Buggy state failed! Now verify patched state if a valid patch_diff exists.
         if not finding.patch_diff.strip() or not (repo_dir / ".git").exists():
             return {
                 "status": "failed_on_buggy_only",
@@ -154,10 +196,48 @@ def verify_finding_regression_in_docker(
                 "patched_rc": None,
             }
 
+        allowed_target = finding.anchor.resolved_path or finding.path
+        ok_target, target_msg = validate_patch_targets(finding.patch_diff, allowed_path=allowed_target)
+        if not ok_target:
+            return {
+                "status": "rejected_unsafe_patch",
+                "detail": target_msg,
+                "buggy_rc": buggy_rc,
+                "patched_rc": None,
+            }
+
         patched_stage = tmp_root / "patched"
         _stage_secret_free_copy(repo_dir, patched_stage)
+        ok_sym, sym_msg = validate_stage_target_no_symlink_escape(patched_stage, target_msg)
+        if not ok_sym:
+            return {
+                "status": "rejected_unsafe_patch",
+                "detail": sym_msg,
+                "buggy_rc": buggy_rc,
+                "patched_rc": None,
+            }
+
+        check_proc = subprocess.run(
+            ["git", "apply", "--check", "-"],
+            cwd=str(patched_stage),
+            input=finding.patch_diff,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+        if check_proc.returncode != 0:
+            return {
+                "status": "failed_on_buggy_only",
+                "detail": f"Failed on buggy (rc={buggy_rc}); patch failed git apply --check: {(check_proc.stderr or '').strip()[:260]}",
+                "buggy_rc": buggy_rc,
+                "patched_rc": None,
+            }
+
         apply_proc = subprocess.run(
-            ["git", "apply", "--unsafe-paths", "-"],
+            ["git", "apply", "-"],
             cwd=str(patched_stage),
             input=finding.patch_diff,
             capture_output=True,
@@ -170,10 +250,11 @@ def verify_finding_regression_in_docker(
         if apply_proc.returncode != 0:
             return {
                 "status": "failed_on_buggy_only",
-                "detail": f"Failed on buggy (rc={buggy_rc}); patch did not apply cleanly for patched test.",
+                "detail": f"Failed on buggy (rc={buggy_rc}); patch did not apply cleanly: {(apply_proc.stderr or '').strip()[:260]}",
                 "buggy_rc": buggy_rc,
                 "patched_rc": None,
             }
+
         (patched_stage / rel_test).write_text(test_code + "\n", encoding="utf-8")
         patched_rc, patched_out = _run_pytest_in_docker(
             patched_stage,

@@ -109,7 +109,7 @@ def _stage_secret_free_copy(src_dir: Path, dst_dir: Path) -> None:
     for root_str, dirnames, filenames in os.walk(src_dir):
         root_path = Path(root_str)
         rel_root = root_path.relative_to(src_dir).as_posix()
-        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs and not (root_path / d).is_symlink())
         for fname in sorted(filenames):
             rel_posix = fname if rel_root == "." else f"{rel_root}/{fname}"
             if is_sensitive_repo_path(rel_posix):

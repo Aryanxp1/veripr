@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -321,16 +322,82 @@ def build_unified_patch(
     return "\n".join(patch_lines) + "\n"
 
 
+def _check_raw_patch_header_path(raw: str) -> tuple[bool, str]:
+    p = (raw or "").strip()
+    if not p:
+        return False, "Empty patch header path."
+    if "\x00" in p or any(ord(ch) < 32 for ch in p):
+        return False, f"Refusing control character or NUL byte in patch path: {raw!r}"
+    if p.startswith('"') or p.endswith('"'):
+        return False, f"Refusing quoted patch header path: {raw!r}"
+    # Strip trailing tab metadata (e.g. timestamps) on --- / +++ lines
+    p = p.split("\t", 1)[0].strip()
+    if p == "/dev/null":
+        return True, "/dev/null"
+    norm = p.replace("\\", "/")
+    if norm.startswith(("a/", "b/")):
+        norm = norm[2:]
+    if norm.startswith("/") or norm.startswith("//") or p.startswith("\\\\") or (":" in norm.split("/", 1)[0]):
+        return False, f"Refusing absolute or drive-qualified patch path: {raw!r}"
+    parts = [seg for seg in norm.split("/") if seg]
+    if not parts or any(seg in {".", ".."} for seg in parts):
+        return False, f"Refusing path traversal in patch: {raw!r}"
+    return True, "/".join(parts)
+
+
+def validate_stage_target_no_symlink_escape(stage_dir: Path, rel_path: str) -> tuple[bool, str]:
+    """Verify no path component along rel_path inside stage_dir is a symlink or escapes stage_dir."""
+    root_real = os.path.realpath(str(stage_dir))
+    clean_rel = (rel_path or "").strip().replace("\\", "/").lstrip("/")
+    if not clean_rel or any(seg in {"", ".", ".."} for seg in clean_rel.split("/")):
+        return False, f"Invalid staged patch target path: {rel_path!r}"
+    cur = stage_dir
+    for seg in clean_rel.split("/"):
+        cur = cur / seg
+        if cur.is_symlink():
+            return False, f"Refusing patch target traversing symlink component: {cur.relative_to(stage_dir).as_posix()!r}"
+    target_real = os.path.realpath(str(cur))
+    try:
+        common = os.path.commonpath([root_real, target_real])
+    except ValueError:
+        return False, f"Refusing patch target escaping staged repository: {rel_path!r}"
+    if common != root_real:
+        return False, f"Refusing patch target escaping staged repository: {rel_path!r}"
+    return True, target_real
+
+
 def validate_patch_targets(patch_text: str, allowed_path: str | None = None) -> tuple[bool, str]:
     """Ensure a unified patch touches only one safe repository-relative file matching allowed_path."""
     if not patch_text or not patch_text.strip():
         return False, "empty patch"
+    if "\x00" in patch_text:
+        return False, "Refusing patch containing NUL byte."
 
     from .diff_parser import is_sensitive_repo_path, parse_unified_diff
 
     for raw_line in patch_text.splitlines():
         if raw_line.startswith(("rename from ", "rename to ", "copy from ", "copy to ", "GIT binary patch")):
             return False, "Refusing patch containing rename/copy/binary directives."
+        if raw_line.startswith(("new file mode 120000", "old file mode 120000", "deleted file mode 120000", "new mode 120000", "old mode 120000")):
+            return False, "Refusing patch modifying symlink mode (120000)."
+        if raw_line.startswith("index ") and " 120000" in raw_line:
+            return False, "Refusing patch referencing symlink mode (120000)."
+        if raw_line.startswith("diff --git "):
+            tokens = raw_line[len("diff --git ") :].split(" ")
+            if len(tokens) != 2:
+                return False, f"Refusing malformed or quoted diff --git header: {raw_line!r}"
+            for tok in tokens:
+                ok_tok, tok_msg = _check_raw_patch_header_path(tok)
+                if not ok_tok:
+                    return False, tok_msg
+        elif raw_line.startswith("--- "):
+            ok_hdr, hdr_msg = _check_raw_patch_header_path(raw_line[4:])
+            if not ok_hdr:
+                return False, hdr_msg
+        elif raw_line.startswith("+++ "):
+            ok_hdr, hdr_msg = _check_raw_patch_header_path(raw_line[4:])
+            if not ok_hdr:
+                return False, hdr_msg
 
     parsed = parse_unified_diff(patch_text)
     if len(parsed) != 1:
