@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, Callable, Protocol
 from openai import APIStatusError, OpenAI, RateLimitError
 
 from .anchor import anchor_or_relocate, build_unified_patch, validate_patch_with_git
+from .calibration import calibrate_confidence, load_calibration_profile
+from .dependency_context import extract_changed_symbol_impact
 from .diff_parser import load_git_diff
 from .evaluation import _select_eval_engine, evaluate_finding
 from .github_bridge import fetch_github_pr_diff, resolve_target_input
@@ -27,6 +29,7 @@ from .models import (
     ReviewRun,
     TrajectoryStepCheckpoint,
 )
+from .regression_runner import verify_finding_regression_in_docker
 from .rules import TeamRuleEngine
 from .telemetry import current_trace_id, flush_telemetry, get_recorder, init_telemetry, trace_span
 from .tools import ObservationLedger, RepoToolchain, openai_tool_definitions
@@ -380,15 +383,17 @@ class OpenAIChatBackend:
         ) from last_err
 
 
-_SYSTEM_PROMPT = """You are VeriPR, a grounded code-review agent.
+_SYSTEM_PROMPT = """You are VeriPR, a grounded code-review agent focused on real behavioral regressions.
 
 Rules:
-1. Review any pre-seeded `[[obs-xxxxxx]]` diff hunks directly. Call `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, or `inspect_python_symbols` only when needed to inspect unseeded files or verify callers/surrounding code.
-2. Every `submit_finding` call MUST cite real observation IDs from this run in `citations` (one ID per list item, e.g. `["obs-000001"]`) and copy `existing_code` verbatim from the diff or file.
-3. Only wrap identifiers that literally appear in the observed code in backticks (`name`); mention suggested external libraries or replacements in plain text or inside `suggestion_code`.
-4. Prioritize concrete bugs, regressions, crashes, security flaws, concurrency races, and memory leaks over style comments. Check explicitly for: invalid/deprecated API keyword arguments or missing methods, non-hashable/None/iterator/generator edge cases, caching decorators retaining `self` on instance methods, shell/quoting/loop mistakes, exception/type mismatches, and concurrency races.
-5. Respect repository memory and team rules.
-6. Finish promptly with `task_done`, citing `[[obs-xxxxxx]]` for factual claims."""
+1. Review any pre-seeded `[[obs-xxxxxx]]` diff hunks AND the `Dependency & Behavioral Impact Map` (callers, callees, related tests). Call `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, `inspect_python_symbols`, or `trace_symbol_impact` only when needed to inspect unseeded files or verify downstream contracts.
+2. Think regression-test-first: before submitting a finding, identify the exact `behavioral_contract` affected and, when feasible, supply a minimal self-contained pytest `regression_test_code` that fails on the buggy code and passes once fixed.
+3. Every `submit_finding` call MUST cite real observation IDs from this run in `citations` (one ID per list item, e.g. `["obs-000001"]`) and copy `existing_code` verbatim from the diff or file.
+4. Set `evidence_tier` honestly (`confirmed_bug` only for concrete contract violations/crashes, `plausible_risk` for likely edge-case bugs, `speculative` for weaker hypotheses) and `confidence` (0.0–1.0).
+5. Only wrap identifiers that literally appear in the observed code in backticks (`name`); mention suggested external libraries or replacements in plain text or inside `suggestion_code`.
+6. Prioritize concrete bugs, regressions, crashes, security flaws, concurrency races, and memory leaks over style comments. Check explicitly for: invalid/deprecated API keyword arguments or missing methods, non-hashable/None/iterator/generator edge cases, caching decorators retaining `self` on instance methods, shell/quoting/loop mistakes, exception/type mismatches, and concurrency races.
+7. Respect repository memory and team rules.
+8. Finish promptly with `task_done`, citing `[[obs-xxxxxx]]` for factual claims."""
 
 _RELOCATE_PROMPT = """You are a precise code location assistant. Given the unified diff and a review finding whose snippet could not be anchored verbatim, output ONLY a fenced code block containing the exact verbatim code lines from the diff or file that the finding refers to."""
 
@@ -949,6 +954,19 @@ class VeriPRAgent:
                             "\n\n### Unseeded Large Files (call `inspect_diff_hunks` selectively)\n"
                             + "\n".join(f"- `{p}`" for p in unseeded_paths)
                         )
+                impact_section = ""
+                try:
+                    impact_text = extract_changed_symbol_impact(repo_dir, diff_files, max_chars=2600)
+                    if impact_text.strip():
+                        impact_rec = ledger.record(
+                            "dependency_impact",
+                            target_label,
+                            "AST changed-symbol callers, callees, and related tests",
+                            impact_text,
+                        )
+                        impact_section = f"\n\n### Dependency & Behavioral Impact Map [[{impact_rec.obs_id}]]\n{impact_text}"
+                except Exception:
+                    impact_section = ""
                 extra_focus = f"\n\n### Review Focus Override\n{prompt_override.strip()}" if prompt_override else ""
                 round_hint = (
                     f"You have {self.max_rounds} rounds. Review the pre-seeded `[[obs-xxxxxx]]` diff observations directly, "
@@ -967,6 +985,7 @@ class VeriPRAgent:
                             f"### Matched Team Rules\n" + "\n\n".join(rule_prompt_blocks) + "\n\n"
                             f"### Repository Memory (Recent Human Feedback)\n{memory_block}"
                             f"{diff_section}"
+                            f"{impact_section}"
                             f"{extra_focus}\n\n"
                             f"{round_hint}"
                         ),
@@ -1129,6 +1148,8 @@ class VeriPRAgent:
                             )
                         elif name == "inspect_python_symbols":
                             out = toolchain.inspect_python_symbols(str(args.get("path", "")))
+                        elif name == "trace_symbol_impact":
+                            out = toolchain.trace_symbol_impact(str(args.get("path", "")), str(args.get("symbol", "")))
                         elif name == "submit_finding":
                             f_path = str(args.get("path", "")).replace("\\", "/").lstrip("/")
                             f_title = str(args.get("title", "Issue")).strip() or "Issue"
@@ -1148,6 +1169,13 @@ class VeriPRAgent:
                                 fid = f"f-{len(candidates) + 1:03d}"
                                 raw_cites = args.get("citations") or []
                                 cites = _normalize_citation_ids(raw_cites)
+                                raw_tier = str(args.get("evidence_tier") or "plausible_risk").strip().lower()
+                                eff_tier = raw_tier if raw_tier in {"confirmed_bug", "plausible_risk", "speculative"} else "plausible_risk"
+                                try:
+                                    raw_conf = float(args.get("confidence", 0.65 if eff_tier == "confirmed_bug" else 0.45 if eff_tier == "plausible_risk" else 0.25))
+                                except (TypeError, ValueError):
+                                    raw_conf = 0.5
+                                eff_conf = max(0.0, min(1.0, raw_conf))
                                 try:
                                     finding = Finding(
                                         id=fid,
@@ -1160,6 +1188,10 @@ class VeriPRAgent:
                                         existing_code=f_existing,
                                         suggestion_code=str(args.get("suggestion_code", "")),
                                         citations=cites,
+                                        behavioral_contract=str(args.get("behavioral_contract") or "")[:600],
+                                        evidence_tier=eff_tier,  # type: ignore[arg-type]
+                                        confidence=round(eff_conf, 4),
+                                        regression_test_code=str(args.get("regression_test_code") or "")[:4000],
                                     )
                                     candidates.append(finding)
                                     out = f"Recorded candidate finding {fid} for verification."
@@ -1213,6 +1245,7 @@ class VeriPRAgent:
                     break
 
             # Stage 3: Anti-hallucination verification pipeline on every candidate
+            cal_profile = load_calibration_profile()
             diff_by_path = {df.display_path: df for df in diff_files}
             prepared_stage3: list[tuple[Finding, DiffFile | None, AnchorResult, bool, str]] = []
             for finding in candidates:
@@ -1308,6 +1341,19 @@ class VeriPRAgent:
                     finding.filter_reason = "; ".join(verdict.reasons)
                 else:
                     finding.status = "verified"
+
+                if finding.status == "verified" and finding.regression_test_code.strip():
+                    if os.getenv("VERIPR_ENABLE_REGRESSION_TESTS", "1") != "0":
+                        reg_res = verify_finding_regression_in_docker(repo_dir, finding)
+                        finding.regression_verification_status = reg_res["status"]
+                        finding.regression_verification_detail = str(reg_res.get("detail") or "")[:500]
+                        if reg_res["status"] == "reproduced_fail_to_pass":
+                            finding.evidence_tier = "reproduced_regression"
+                            finding.confidence = max(finding.confidence, 0.9)
+
+                finding.calibrated_confidence = calibrate_confidence(
+                    finding.confidence, finding.evidence_tier, cal_profile
+                )
 
                 checkpoints.append(
                     TrajectoryStepCheckpoint(

@@ -1,0 +1,72 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 5b09a2d1..6ee94a88 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -4,6 +4,7 @@ Version 3.0.4
+ Unreleased
+ 
+ -   Wheels are available for Python 3.15.
++-   Improve performance of ``striptags``. :issue:`521`
+ 
+ 
+ Version 3.0.3
+diff --git a/src/markupsafe/__init__.py b/src/markupsafe/__init__.py
+index 5ed8ef47..899b6544 100644
+--- a/src/markupsafe/__init__.py
++++ b/src/markupsafe/__init__.py
+@@ -204,27 +204,37 @@ def striptags(self, /) -> str:
+         'Main » About'
+         """
+         value = str(self)
+-
+-        # Look for comments then tags separately. Otherwise, a comment that
+-        # contains a tag would end early, leaving some of the comment behind.
+-
+-        # keep finding comment start marks
+-        while (start := value.find("<!--")) != -1:
+-            # find a comment end mark beyond the start, otherwise stop
+-            if (end := value.find("-->", start)) == -1:
+-                break
+-
+-            value = f"{value[:start]}{value[end + 3 :]}"
+-
+-        # remove tags using the same method
+-        while (start := value.find("<")) != -1:
+-            if (end := value.find(">", start)) == -1:
+-                break
+-
+-            value = f"{value[:start]}{value[end + 1 :]}"
++        parts = []
++        pos = 0
++
++        while (start := value.find("<", pos)) != -1:
++            if value.startswith("<!--", start):
++                # comment
++                if (end := value.find("-->", start + 4)) == -1:
++                    # unclosed
++                    break
++
++                end += 3
++            else:
++                # tag
++                if (end := value.find(">", start)) == -1:
++                    # unclosed
++                    break
++
++                end += 1
++
++            parts.append(value[pos:start])
++            pos = end
++
++        # found at least one tag, combine parts
++        if pos > 0:
++            # any trailing data after the last closed tag
++            parts.append(value[pos:])
++            value = "".join(parts)
+ 
+         # collapse spaces
+         value = " ".join(value.split())
++        # unescape the processed value using the current class
+         return self.__class__(value).unescape()
+ 
+     @classmethod

@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "fit_source": "locked_dev_split_archives_using_faithfulness_proxy",
+  "sample_count": 16,
+  "global_prior": 0.7778,
+  "raw_dev_metrics": {
+    "count": 16,
+    "positive_rate": 0.8125,
+    "brier_score": 0.1618,
+    "ece": 0.176,
+    "precision": 0.8462,
+    "recall": 0.8462,
+    "f1": 0.8462,
+    "fpr": 0.6667,
+    "bins": [
+      {
+        "range": "0.25-0.50",
+        "count": 3,
+        "avg_confidence": 0.4787,
+        "empirical_accuracy": 0.6667
+      },
+      {
+        "range": "0.50-0.75",
+        "count": 7,
+        "avg_confidence": 0.6124,
+        "empirical_accuracy": 0.8571
+      },
+      {
+        "range": "0.75-1.00",
+        "count": 6,
+        "avg_confidence": 0.9232,
+        "empirical_accuracy": 0.8333
+      }
+    ]
+  },
+  "isotonic_bins": [
+    {
+      "lo": 0.25,
+      "hi": 0.5,
+      "count": 3,
+      "positives": 2,
+      "calibrated_prob": 0.6
+    },
+    {
+      "lo": 0.5,
+      "hi": 1.0,
+      "count": 13,
+      "positives": 11,
+      "calibrated_prob": 0.8
+    }
+  ],
+  "tier_priors": {
+    "plausible_risk": {
+      "count": 16,
+      "positives": 13,
+      "calibrated_prob": 0.7778
+    }
+  },
+  "notes": "Fitted strictly on 16 dev-split emitted findings (13 TP, 3 FP) from 5 historical archive files (0ce001f, 10f52f9, 4236202, afb03fe, e5a1f55). Zero held_out cases touched. Archives used faithfulness as confidence proxy because LLM self-reported confidence was not recorded before v0.2.x."
+}

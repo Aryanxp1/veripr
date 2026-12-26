@@ -829,6 +829,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
             save_target = str(_DEFAULT_PUBLIC_PRS_REPORT)
         case_ids = [c.strip() for c in args.cases.split(",") if c.strip()] if getattr(args, "cases", None) else None
         report = run_public_pr_benchmark(
+            dataset_path=getattr(args, "dataset", None),
+            adjudications_path=getattr(args, "adjudications", None),
             model=getattr(args, "model", None),
             save_path=save_target,
             limit=getattr(args, "limit", None),
@@ -1165,6 +1167,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ev.add_argument("--json", action="store_true")
     p_ev.add_argument("--e2e", action="store_true", help="Run real end-to-end VeriPRAgent reviews on 6 labelled git PRs")
     p_ev.add_argument("--public-prs", action="store_true", help="Run head-to-head VeriPR vs plain single-prompt baseline across 20+ real public GitHub PRs")
+    p_ev.add_argument("--dataset", default=None, help="Optional custom PR dataset JSON path for --public-prs")
+    p_ev.add_argument("--adjudications", default=None, help="Optional custom adjudications JSON path for --public-prs")
     p_ev.add_argument("--limit", type=int, default=None, help="Optional cap on number of PRs for --public-prs")
     p_ev.add_argument("--runs", type=int, default=1, help="Number of repeated runs for --public-prs mean/std/variance/pass@k")
     p_ev.add_argument("--workers", type=int, default=1, help="Bounded case-level concurrency inside each repetition (1-8)")

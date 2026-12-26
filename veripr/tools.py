@@ -286,6 +286,28 @@ class RepoToolchain:
         )
         return f"[[{rec.obs_id}]] Rule={rule_name}\n{rule_text}"
 
+    def trace_symbol_impact(self, path: str, symbol: str) -> str:
+        from .dependency_context import trace_symbol_impact_detail
+
+        try:
+            self._safe_path(path)
+            info = trace_symbol_impact_detail(self.repo_dir, path, symbol.strip())
+            lines = [f"Symbol: {info['symbol']} ({info['definition'] or info['path']})"]
+            if info["callees"]:
+                lines.append("Callees: " + ", ".join(str(c) for c in info["callees"]))
+            if info["callers"]:
+                lines.append("Callers:\n" + "\n".join(f"  {c}" for c in info["callers"]))
+            if info["related_tests"]:
+                lines.append("Related tests: " + ", ".join(str(t) for t in info["related_tests"]))
+            body = "\n".join(lines)
+            rec = self.ledger.record(
+                "trace_symbol_impact", f"{path}:{symbol}", f"Traced impact for {symbol}", body[:3000]
+            )
+            return f"[[{rec.obs_id}]]\n{body}"
+        except Exception as exc:
+            rec = self.ledger.record("trace_symbol_impact", f"{path}:{symbol}", str(exc), ok=False, error_class="trace_error")
+            return f"[[{rec.obs_id}]] Error: {exc}"
+
 
 def openai_tool_definitions() -> list[dict[str, Any]]:
     return [
@@ -347,8 +369,23 @@ def openai_tool_definitions() -> list[dict[str, Any]]:
         {
             "type": "function",
             "function": {
+                "name": "trace_symbol_impact",
+                "description": "Trace callers, direct callees, and related pytest files for a changed Python symbol.",
+                "parameters": {
+                    "type": "object",
+                    "required": ["path", "symbol"],
+                    "properties": {
+                        "path": {"type": "string"},
+                        "symbol": {"type": "string"},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "submit_finding",
-                "description": "Submit a verified code review finding grounded in exact quoted existing_code and [[obs-xxxxxx]] citations.",
+                "description": "Submit a verified code review finding grounded in exact quoted existing_code and [[obs-xxxxxx]] citations, with behavioral contract, confidence, and optional minimal pytest regression test.",
                 "parameters": {
                     "type": "object",
                     "required": ["path", "title", "content", "existing_code", "citations"],
@@ -363,6 +400,22 @@ def openai_tool_definitions() -> list[dict[str, Any]]:
                         "severity": {"type": "string", "enum": ["critical", "high", "medium", "low"]},
                         "existing_code": {"type": "string", "description": "Exact verbatim snippet from the diff or file"},
                         "suggestion_code": {"type": "string", "description": "Optional replacement snippet matching indentation"},
+                        "behavioral_contract": {"type": "string", "description": "Affected behavioral contract or invariant broken by this change"},
+                        "evidence_tier": {
+                            "type": "string",
+                            "enum": ["confirmed_bug", "plausible_risk", "speculative"],
+                            "description": "Use confirmed_bug only when concrete execution path/contract violation is clear; otherwise plausible_risk or speculative",
+                        },
+                        "confidence": {
+                            "type": "number",
+                            "minimum": 0.0,
+                            "maximum": 1.0,
+                            "description": "Estimated probability (0..1) that this finding is a real defect",
+                        },
+                        "regression_test_code": {
+                            "type": "string",
+                            "description": "Optional self-contained pytest function reproducing the bug against the target module",
+                        },
                         "citations": {
                             "type": "array",
                             "items": {"type": "string"},

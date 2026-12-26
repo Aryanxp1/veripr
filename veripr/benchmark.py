@@ -1116,6 +1116,7 @@ def _mean_std(vals: list[float]) -> dict[str, float]:
 def run_public_pr_benchmark(
     dataset_path: str | Path | None = None,
     *,
+    adjudications_path: str | Path | None = None,
     model: str | None = None,
     backend: Any = None,
     save_path: str | Path | None = None,
@@ -1134,11 +1135,13 @@ def run_public_pr_benchmark(
     and token/cost accounting.
     """
     from .agent import OpenAIChatBackend, VeriPRAgent, estimate_llm_cost_usd
+    from .calibration import compute_calibration_metrics
     from .trajectory import VeriPRTrajectLayer
 
     init_telemetry("veripr-public-pr-benchmark")
     repo_root = Path(__file__).resolve().parent.parent
     ds_path = Path(dataset_path) if dataset_path else _DEFAULT_PUBLIC_PRS_DATASET
+    adj_path = Path(adjudications_path) if adjudications_path else _DEFAULT_ADJUDICATIONS_PATH
     all_cases: list[dict[str, Any]] = json.loads(ds_path.read_text(encoding="utf-8"))
     cases = [c for c in all_cases if not case_ids or c["id"] in case_ids]
     if limit is not None and limit > 0:
@@ -1148,7 +1151,7 @@ def run_public_pr_benchmark(
     eff_runs = max(1, int(runs or 1))
     eff_workers = max(1, min(8, int(workers or 1)))
     shared_backend = backend or OpenAIChatBackend(allow_fallback=False, max_retries=4, min_interval_s=0.35)
-    adjudications = _load_adjudications()
+    adjudications = _load_adjudications(adj_path)
 
     started = time.perf_counter()
     tmp_root = Path(tempfile.mkdtemp(prefix="veripr-pub-pr-bench-"))
@@ -1260,6 +1263,10 @@ def run_public_pr_benchmark(
         v_ok_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
         b_ok_by_case: dict[str, list[bool]] = {p["case"]["id"]: [] for p in prepared_cases}
         last_case_results: list[dict[str, object]] = []
+        raw_cal_pairs: list[tuple[float, int]] = []
+        cal_cal_pairs: list[tuple[float, int]] = []
+        tier_cal_pairs: dict[str, list[tuple[float, int]]] = {}
+        regression_verification_counts: dict[str, int] = {}
 
         def _score_subset(results_list: list[dict[str, object]], sys_key: str, hit_field: str, fp_field: str) -> dict[str, Any]:
             n = len(results_list)
@@ -1368,7 +1375,7 @@ def run_public_pr_benchmark(
             )
             orig_audit_payload = None
             orig_summary = orig_test_counts
-            if _DEFAULT_ORIGINAL_TESTS_REPORT.is_file():
+            if ds_path.resolve() == _DEFAULT_PUBLIC_PRS_DATASET.resolve() and _DEFAULT_ORIGINAL_TESTS_REPORT.is_file():
                 orig_audit_payload = json.loads(_DEFAULT_ORIGINAL_TESTS_REPORT.read_text(encoding="utf-8"))
                 orig_summary = (
                     orig_audit_payload.get("transition_counts")
@@ -1380,7 +1387,7 @@ def run_public_pr_benchmark(
                 "executed_at": datetime.now(timezone.utc).isoformat(),
                 "model": eff_model,
                 "dataset_path": str(ds_path),
-                "adjudications_path": str(_DEFAULT_ADJUDICATIONS_PATH),
+                "adjudications_path": str(adj_path),
                 "cases_evaluated": total_cases,
                 "adjudicated_count": sum(1 for p in prepared_cases if p["adj"].get("adjudication_status") == "adjudicated"),
                 "dev_cases": sum(1 for p in prepared_cases if p["split"] == "dev"),
@@ -1410,6 +1417,15 @@ def run_public_pr_benchmark(
                     "unverified": v_unver_total,
                 },
                 "per_case_summary": per_case_summary,
+                "regression_verification_counts": regression_verification_counts,
+                "calibration": {
+                    "raw": compute_calibration_metrics(raw_cal_pairs),
+                    "calibrated": compute_calibration_metrics(cal_cal_pairs),
+                    "by_evidence_tier": {
+                        tier: compute_calibration_metrics(pairs)
+                        for tier, pairs in sorted(tier_cal_pairs.items())
+                    },
+                },
                 "original_tests_summary": orig_summary,
                 "original_tests_source": "benchmarks/original_tests_results.json" if orig_audit_payload else "inline_run",
                 "cost_basis": "estimated_published_rates",
@@ -1610,6 +1626,10 @@ def run_public_pr_benchmark(
                                 "check_label": f.eval_verdict.check_label,
                                 "fallback_reason": f.eval_verdict.fallback_reason,
                                 "faithfulness": f.eval_verdict.faithfulness_score,
+                                "evidence_tier": f.evidence_tier,
+                                "confidence": f.confidence,
+                                "calibrated_confidence": f.calibrated_confidence,
+                                "regression_verification_status": f.regression_verification_status,
                                 "matched_known_bug": matched_auto,
                                 "matched_adjudicated_bug": matched_adj,
                             }
@@ -1744,6 +1764,16 @@ def run_public_pr_benchmark(
                     v_hits_by_case[cid].append(out["v_hit"])
                     v_adj_hits_by_case[cid].append(out["v_adj_hit"])
                     v_adj_fp_by_case[cid].append(out["v_adj_fp"])
+                    for em in out["row"]["veripr"]["emitted"]:
+                        lbl = 1 if em.get("matched_adjudicated_bug") else 0
+                        raw_p = float(em.get("confidence", em.get("faithfulness", 0.5)) or 0.5)
+                        cal_p = float(em.get("calibrated_confidence", raw_p) or raw_p)
+                        tier = str(em.get("evidence_tier") or "plausible_risk")
+                        raw_cal_pairs.append((raw_p, lbl))
+                        cal_cal_pairs.append((cal_p, lbl))
+                        tier_cal_pairs.setdefault(tier, []).append((cal_p, lbl))
+                        rs = str(em.get("regression_verification_status") or "not_run")
+                        regression_verification_counts[rs] = regression_verification_counts.get(rs, 0) + 1
                     if out["v_hit"]:
                         v_found += 1
                     else:

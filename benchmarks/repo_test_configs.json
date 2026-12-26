@@ -99,6 +99,46 @@
       "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
       "runnable_offline": true
     },
+    "pypa/packaging": {
+      "image": "veripr-bench-packaging:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "psf/requests": {
+      "image": "veripr-bench-requests:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5", "urllib3==2.3.0", "idna==3.10", "certifi==2025.1.31", "charset-normalizer==3.4.1"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "pallets/markupsafe": {
+      "image": "veripr-bench-markupsafe:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "pallets/jinja": {
+      "image": "veripr-bench-jinja:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5", "markupsafe==3.0.2"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
+    "pallets/itsdangerous": {
+      "image": "veripr-bench-itsdangerous:py312",
+      "base_image": "python:3.12-slim",
+      "pythonpath": ["src", "."],
+      "pip_packages": ["pytest==8.3.5"],
+      "test_cmd": ["pytest", "-q", "--no-header", "-o", "addopts=", "-p", "no:cacheprovider"],
+      "runnable_offline": true
+    },
     "DataDog/integrations-core": {
       "runnable_offline": false,
       "skip_reason": "Requires full Datadog Agent runtime + datadog_checks_base monorepo harness"

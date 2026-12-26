@@ -1,0 +1,1479 @@
+{
+  "benchmark_type": "real_public_prs_head_to_head",
+  "executed_at": "2026-12-26T17:07:18.997903+00:00",
+  "model": "gemini-3.5-flash-lite",
+  "dataset_path": "benchmarks\\fresh_eval_prs.json",
+  "adjudications_path": "benchmarks\\fresh_eval_adjudications.json",
+  "cases_evaluated": 10,
+  "adjudicated_count": 10,
+  "dev_cases": 0,
+  "held_out_cases": 0,
+  "runs_completed": 2,
+  "runs_requested": 2,
+  "checkout_full_count": 10,
+  "checkout_stub_count": 0,
+  "ground_truth_validated_count": 10,
+  "input_equivalence": {
+    "mode": "identical_initial_pr_context_bundle",
+    "initial_context_identical": true,
+    "diff_char_cap": 16000,
+    "file_context_window_lines": 60,
+    "file_context_char_cap": 12000,
+    "baseline_receives_changed_file_context": true,
+    "baseline_single_prompt": true,
+    "veripr_preseeds_identical_bundle": true,
+    "veripr_receives_repo_tools": true,
+    "veripr_max_rounds": 5,
+    "avg_initial_input_chars": 18208.3,
+    "avg_baseline_input_chars": 18208.3
+  },
+  "eval_labels_total": {
+    "turing": 6,
+    "local_fallback": 2,
+    "unverified": 0
+  },
+  "per_case_summary": [
+    {
+      "id": "pallets__click_pr2969_fix3653",
+      "repo": "pallets/click",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 0,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    },
+    {
+      "id": "pypa__packaging_pr1439_fix1492",
+      "repo": "pypa/packaging",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 0,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    },
+    {
+      "id": "pallets__click_pr1609_fix2333",
+      "repo": "pallets/click",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 0,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    },
+    {
+      "id": "pallets__werkzeug_pr2608_fix2694",
+      "repo": "pallets/werkzeug",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 1,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    },
+    {
+      "id": "pallets__flask_pr3794_fix4055",
+      "repo": "pallets/flask",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 0,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    },
+    {
+      "id": "urllib3__urllib3_pr5103_fix5255",
+      "repo": "urllib3/urllib3",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 0,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    },
+    {
+      "id": "psf__requests_pr6655_fix6716",
+      "repo": "psf/requests",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 2,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    },
+    {
+      "id": "psf__requests_pr6667_fix6767",
+      "repo": "psf/requests",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 1,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    },
+    {
+      "id": "pallets__markupsafe_pr413_fix522",
+      "repo": "pallets/markupsafe",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 1,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    },
+    {
+      "id": "urllib3__urllib3_pr1468_fix5304",
+      "repo": "urllib3/urllib3",
+      "split": "fresh_eval",
+      "runs": 2,
+      "veripr_successful_runs": 2,
+      "veripr_failed_runs": 0,
+      "veripr_adj_hits": 0,
+      "veripr_adj_false_alarms_total": 0,
+      "baseline_successful_runs": 2,
+      "baseline_failed_runs": 0,
+      "baseline_adj_hits": 0,
+      "baseline_adj_false_alarms_total": 0
+    }
+  ],
+  "regression_verification_counts": {
+    "unavailable": 4,
+    "not_run": 1
+  },
+  "calibration": {
+    "raw": {
+      "count": 5,
+      "positive_rate": 1.0,
+      "brier_score": 0.1675,
+      "ece": 0.232,
+      "precision": 1.0,
+      "recall": 0.8,
+      "f1": 0.8889,
+      "fpr": 0.0,
+      "bins": [
+        {
+          "range": "0.00-0.20",
+          "count": 1,
+          "avg_confidence": 0.1,
+          "empirical_accuracy": 1.0
+        },
+        {
+          "range": "0.80-1.00",
+          "count": 4,
+          "avg_confidence": 0.935,
+          "empirical_accuracy": 1.0
+        }
+      ]
+    },
+    "calibrated": {
+      "count": 5,
+      "positive_rate": 1.0,
+      "brier_score": 0.0433,
+      "ece": 0.208,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "fpr": 0.0,
+      "bins": [
+        {
+          "range": "0.60-0.80",
+          "count": 3,
+          "avg_confidence": 0.7867,
+          "empirical_accuracy": 1.0
+        },
+        {
+          "range": "0.80-1.00",
+          "count": 2,
+          "avg_confidence": 0.8,
+          "empirical_accuracy": 1.0
+        }
+      ]
+    },
+    "by_evidence_tier": {
+      "confirmed_bug": {
+        "count": 2,
+        "positive_rate": 1.0,
+        "brier_score": 0.04,
+        "ece": 0.2,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "fpr": 0.0,
+        "bins": [
+          {
+            "range": "0.80-1.00",
+            "count": 2,
+            "avg_confidence": 0.8,
+            "empirical_accuracy": 1.0
+          }
+        ]
+      },
+      "plausible_risk": {
+        "count": 3,
+        "positive_rate": 1.0,
+        "brier_score": 0.0456,
+        "ece": 0.2133,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "fpr": 0.0,
+        "bins": [
+          {
+            "range": "0.60-0.80",
+            "count": 3,
+            "avg_confidence": 0.7867,
+            "empirical_accuracy": 1.0
+          }
+        ]
+      }
+    }
+  },
+  "original_tests_summary": {
+    "not_run": 10
+  },
+  "original_tests_source": "inline_run",
+  "cost_basis": "estimated_published_rates",
+  "caveat": "Both VeriPR and the plain single-prompt baseline receive equivalent PR context (unified diff + surrounding bug_commit_sha file context) and are scored identically under BOTH manually adjudicated bug-commit ground truth (benchmarks/adjudications.json, locked 12 dev / 12 held_out split) and legacy auto-extracted fix-PR diff metadata (benchmarks/real_public_prs.json). Extra findings not matching the labelled bug count as false_alarms.",
+  "veripr": {
+    "attempted_cases": 10,
+    "successful_cases": 10,
+    "failed_cases": 0,
+    "coverage_pct": 100.0,
+    "bugs_found": 3,
+    "bugs_missed": 7,
+    "false_alarms": 0,
+    "recall_pct": 30.0,
+    "successful_only_recall_pct": 30.0,
+    "precision_pct": 100.0,
+    "hallucinations_quarantined": 3,
+    "turing_eval_count": 4,
+    "local_fallback_eval_count": 2,
+    "unverified_eval_count": 0,
+    "errors": 0,
+    "prompt_tokens": 320331,
+    "completion_tokens": 7512,
+    "total_tokens": 327843,
+    "estimated_cost_usd": 0.035038
+  },
+  "plain_baseline": {
+    "attempted_cases": 10,
+    "successful_cases": 10,
+    "failed_cases": 0,
+    "coverage_pct": 100.0,
+    "bugs_found": 0,
+    "bugs_missed": 10,
+    "false_alarms": 0,
+    "recall_pct": 0.0,
+    "successful_only_recall_pct": 0.0,
+    "precision_pct": 0.0,
+    "errors": 0,
+    "prompt_tokens": 66084,
+    "completion_tokens": 100,
+    "total_tokens": 66184,
+    "estimated_cost_usd": 0.006648
+  },
+  "adjudicated_aggregate": {
+    "veripr": {
+      "bugs_found": {
+        "mean": 2.5,
+        "std": 0.71,
+        "variance": 0.5
+      },
+      "false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "recall_pct": {
+        "mean": 25.0,
+        "std": 7.07,
+        "variance": 50.0
+      },
+      "successful_only_recall_pct": {
+        "mean": 25.0,
+        "std": 7.07,
+        "variance": 50.0
+      },
+      "coverage_pct": {
+        "mean": 100.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "attempted_cases_total": 20,
+      "successful_cases_total": 20,
+      "failed_cases_total": 0,
+      "precision_pct": {
+        "mean": 100.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "f1_pct": {
+        "mean": 39.74,
+        "std": 9.07,
+        "variance": 82.1762
+      },
+      "pass_at_k": 4,
+      "pass_at_k_pct": 40.0,
+      "consistent_bugs_found": 1,
+      "dev_mean_recall_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "held_out_mean_recall_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "dev_mean_found": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "held_out_mean_found": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "dev_mean_false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "held_out_mean_false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      }
+    },
+    "plain_baseline": {
+      "bugs_found": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "recall_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "successful_only_recall_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "coverage_pct": {
+        "mean": 100.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "attempted_cases_total": 20,
+      "successful_cases_total": 20,
+      "failed_cases_total": 0,
+      "precision_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "f1_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "pass_at_k": 0,
+      "pass_at_k_pct": 0.0,
+      "consistent_bugs_found": 0,
+      "dev_mean_recall_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "held_out_mean_recall_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "dev_mean_found": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "held_out_mean_found": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "dev_mean_false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "held_out_mean_false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      }
+    }
+  },
+  "aggregate": {
+    "veripr": {
+      "bugs_found": {
+        "mean": 2.5,
+        "std": 0.71,
+        "variance": 0.5
+      },
+      "false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "recall_pct": {
+        "mean": 25.0,
+        "std": 7.07,
+        "variance": 50.0
+      },
+      "precision_pct": {
+        "mean": 100.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "errors": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "pass_at_k": 4,
+      "pass_at_k_pct": 40.0,
+      "consistent_bugs_found": 1,
+      "total_prompt_tokens": 490553,
+      "total_completion_tokens": 9828,
+      "total_tokens": 500381,
+      "total_estimated_cost_usd": 0.052987
+    },
+    "plain_baseline": {
+      "bugs_found": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "false_alarms": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0
+      },
+      "recall_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "precision_pct": {
+        "mean": 0.0,
+        "std": 0.0,
+        "variance": 0.0
+      },
+      "pass_at_k": 0,
+      "pass_at_k_pct": 0.0,
+      "consistent_bugs_found": 0,
+      "total_prompt_tokens": 132168,
+      "total_completion_tokens": 198,
+      "total_tokens": 132366,
+      "total_estimated_cost_usd": 0.013296
+    }
+  },
+  "per_run_summaries": [
+    {
+      "run_index": 1,
+      "trace_ids": [
+        "00f2db641dbe46f392fca4655b348642",
+        "827dc907e7e340ce971f8f8d25c1e887",
+        "f936198fd717469fae285ba79c27646c",
+        "e0d34513b286461ba8d835d7138f8668",
+        "a2fb90c6e39b442ba755196131544be9",
+        "6b42b0e379e24cdea52a31d4013201bd",
+        "f762e7d7893d47339e367f1a0fc503f9",
+        "4056a1f48b9d48ca8191a4cf689314c5",
+        "bb377e3b59434d919ddd5ed4b3f34e84",
+        "13a6088a42994e948c47345f12ac0762"
+      ],
+      "veripr": {
+        "attempted_cases": 10,
+        "successful_cases": 10,
+        "failed_cases": 0,
+        "coverage_pct": 100.0,
+        "bugs_found": 2,
+        "bugs_missed": 8,
+        "false_alarms": 0,
+        "recall_pct": 20.0,
+        "successful_only_recall_pct": 20.0,
+        "precision_pct": 100.0,
+        "hallucinations_quarantined": 0,
+        "turing_eval_count": 2,
+        "local_fallback_eval_count": 0,
+        "unverified_eval_count": 0,
+        "errors": 0,
+        "prompt_tokens": 170222,
+        "completion_tokens": 2316,
+        "total_tokens": 172538,
+        "estimated_cost_usd": 0.017949
+      },
+      "plain_baseline": {
+        "attempted_cases": 10,
+        "successful_cases": 10,
+        "failed_cases": 0,
+        "coverage_pct": 100.0,
+        "bugs_found": 0,
+        "bugs_missed": 10,
+        "false_alarms": 0,
+        "recall_pct": 0.0,
+        "successful_only_recall_pct": 0.0,
+        "precision_pct": 0.0,
+        "errors": 0,
+        "prompt_tokens": 66084,
+        "completion_tokens": 98,
+        "total_tokens": 66182,
+        "estimated_cost_usd": 0.006648
+      },
+      "adjudicated": {
+        "veripr": {
+          "attempted_cases": 10,
+          "successful_cases": 10,
+          "failed_cases": 0,
+          "coverage_pct": 100.0,
+          "bugs_found": 2,
+          "bugs_missed": 8,
+          "false_alarms": 0,
+          "recall_pct": 20.0,
+          "successful_only_recall_pct": 20.0,
+          "precision_pct": 100.0,
+          "f1_pct": 33.33
+        },
+        "plain_baseline": {
+          "attempted_cases": 10,
+          "successful_cases": 10,
+          "failed_cases": 0,
+          "coverage_pct": 100.0,
+          "bugs_found": 0,
+          "bugs_missed": 10,
+          "false_alarms": 0,
+          "recall_pct": 0.0,
+          "successful_only_recall_pct": 0.0,
+          "precision_pct": 0.0,
+          "f1_pct": 0.0
+        }
+      },
+      "adjudicated_splits": {
+        "dev": {
+          "veripr": {
+            "cases": 0,
+            "attempted_cases": 0,
+            "successful_cases": 0,
+            "failed_cases": 0,
+            "coverage_pct": 0.0,
+            "bugs_found": 0,
+            "bugs_missed": 0,
+            "false_alarms": 0,
+            "recall_pct": 0.0,
+            "successful_only_recall_pct": 0.0,
+            "precision_pct": 0.0,
+            "f1_pct": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0
+          },
+          "plain_baseline": {
+            "cases": 0,
+            "attempted_cases": 0,
+            "successful_cases": 0,
+            "failed_cases": 0,
+            "coverage_pct": 0.0,
+            "bugs_found": 0,
+            "bugs_missed": 0,
+            "false_alarms": 0,
+            "recall_pct": 0.0,
+            "successful_only_recall_pct": 0.0,
+            "precision_pct": 0.0,
+            "f1_pct": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0
+          }
+        },
+        "held_out": {
+          "veripr": {
+            "cases": 0,
+            "attempted_cases": 0,
+            "successful_cases": 0,
+            "failed_cases": 0,
+            "coverage_pct": 0.0,
+            "bugs_found": 0,
+            "bugs_missed": 0,
+            "false_alarms": 0,
+            "recall_pct": 0.0,
+            "successful_only_recall_pct": 0.0,
+            "precision_pct": 0.0,
+            "f1_pct": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0
+          },
+          "plain_baseline": {
+            "cases": 0,
+            "attempted_cases": 0,
+            "successful_cases": 0,
+            "failed_cases": 0,
+            "coverage_pct": 0.0,
+            "bugs_found": 0,
+            "bugs_missed": 0,
+            "false_alarms": 0,
+            "recall_pct": 0.0,
+            "successful_only_recall_pct": 0.0,
+            "precision_pct": 0.0,
+            "f1_pct": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0
+          }
+        }
+      }
+    },
+    {
+      "run_index": 2,
+      "trace_ids": [
+        "ac2c5d8e9d234937aa2c1560e930d61d",
+        "d53e6750ab9f45e88fb87a75a0b1f807",
+        "2c1a0fae690e4360bd5346a82eab9b76",
+        "4f6f44cbe76e4b128bd2806457aa702a",
+        "547d1fa7a98540eaadc0c33cb49b7f2e",
+        "7a2f1188614045d7bad4e798867b8b1f",
+        "43eba27faff84d9889fa09e2634d5f94",
+        "a8266143606c46648f4e583f4b155c57",
+        "6b6e41d1dfa44554bd45be9cc3cf8009",
+        "38d700998b5f4268ac522c66ae5f1b85"
+      ],
+      "veripr": {
+        "attempted_cases": 10,
+        "successful_cases": 10,
+        "failed_cases": 0,
+        "coverage_pct": 100.0,
+        "bugs_found": 3,
+        "bugs_missed": 7,
+        "false_alarms": 0,
+        "recall_pct": 30.0,
+        "successful_only_recall_pct": 30.0,
+        "precision_pct": 100.0,
+        "hallucinations_quarantined": 3,
+        "turing_eval_count": 4,
+        "local_fallback_eval_count": 2,
+        "unverified_eval_count": 0,
+        "errors": 0,
+        "prompt_tokens": 320331,
+        "completion_tokens": 7512,
+        "total_tokens": 327843,
+        "estimated_cost_usd": 0.035038
+      },
+      "plain_baseline": {
+        "attempted_cases": 10,
+        "successful_cases": 10,
+        "failed_cases": 0,
+        "coverage_pct": 100.0,
+        "bugs_found": 0,
+        "bugs_missed": 10,
+        "false_alarms": 0,
+        "recall_pct": 0.0,
+        "successful_only_recall_pct": 0.0,
+        "precision_pct": 0.0,
+        "errors": 0,
+        "prompt_tokens": 66084,
+        "completion_tokens": 100,
+        "total_tokens": 66184,
+        "estimated_cost_usd": 0.006648
+      },
+      "adjudicated": {
+        "veripr": {
+          "attempted_cases": 10,
+          "successful_cases": 10,
+          "failed_cases": 0,
+          "coverage_pct": 100.0,
+          "bugs_found": 3,
+          "bugs_missed": 7,
+          "false_alarms": 0,
+          "recall_pct": 30.0,
+          "successful_only_recall_pct": 30.0,
+          "precision_pct": 100.0,
+          "f1_pct": 46.15
+        },
+        "plain_baseline": {
+          "attempted_cases": 10,
+          "successful_cases": 10,
+          "failed_cases": 0,
+          "coverage_pct": 100.0,
+          "bugs_found": 0,
+          "bugs_missed": 10,
+          "false_alarms": 0,
+          "recall_pct": 0.0,
+          "successful_only_recall_pct": 0.0,
+          "precision_pct": 0.0,
+          "f1_pct": 0.0
+        }
+      },
+      "adjudicated_splits": {
+        "dev": {
+          "veripr": {
+            "cases": 0,
+            "attempted_cases": 0,
+            "successful_cases": 0,
+            "failed_cases": 0,
+            "coverage_pct": 0.0,
+            "bugs_found": 0,
+            "bugs_missed": 0,
+            "false_alarms": 0,
+            "recall_pct": 0.0,
+            "successful_only_recall_pct": 0.0,
+            "precision_pct": 0.0,
+            "f1_pct": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0
+          },
+          "plain_baseline": {
+            "cases": 0,
+            "attempted_cases": 0,
+            "successful_cases": 0,
+            "failed_cases": 0,
+            "coverage_pct": 0.0,
+            "bugs_found": 0,
+            "bugs_missed": 0,
+            "false_alarms": 0,
+            "recall_pct": 0.0,
+            "successful_only_recall_pct": 0.0,
+            "precision_pct": 0.0,
+            "f1_pct": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0
+          }
+        },
+        "held_out": {
+          "veripr": {
+            "cases": 0,
+            "attempted_cases": 0,
+            "successful_cases": 0,
+            "failed_cases": 0,
+            "coverage_pct": 0.0,
+            "bugs_found": 0,
+            "bugs_missed": 0,
+            "false_alarms": 0,
+            "recall_pct": 0.0,
+            "successful_only_recall_pct": 0.0,
+            "precision_pct": 0.0,
+            "f1_pct": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0
+          },
+          "plain_baseline": {
+            "cases": 0,
+            "attempted_cases": 0,
+            "successful_cases": 0,
+            "failed_cases": 0,
+            "coverage_pct": 0.0,
+            "bugs_found": 0,
+            "bugs_missed": 0,
+            "false_alarms": 0,
+            "recall_pct": 0.0,
+            "successful_only_recall_pct": 0.0,
+            "precision_pct": 0.0,
+            "f1_pct": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0
+          }
+        }
+      }
+    }
+  ],
+  "duration_ms": 288911.32,
+  "trace_ids": [
+    "00f2db641dbe46f392fca4655b348642",
+    "827dc907e7e340ce971f8f8d25c1e887",
+    "f936198fd717469fae285ba79c27646c",
+    "e0d34513b286461ba8d835d7138f8668",
+    "a2fb90c6e39b442ba755196131544be9",
+    "6b42b0e379e24cdea52a31d4013201bd",
+    "f762e7d7893d47339e367f1a0fc503f9",
+    "4056a1f48b9d48ca8191a4cf689314c5",
+    "bb377e3b59434d919ddd5ed4b3f34e84",
+    "13a6088a42994e948c47345f12ac0762",
+    "ac2c5d8e9d234937aa2c1560e930d61d",
+    "d53e6750ab9f45e88fb87a75a0b1f807",
+    "2c1a0fae690e4360bd5346a82eab9b76",
+    "4f6f44cbe76e4b128bd2806457aa702a",
+    "547d1fa7a98540eaadc0c33cb49b7f2e",
+    "7a2f1188614045d7bad4e798867b8b1f",
+    "43eba27faff84d9889fa09e2634d5f94",
+    "a8266143606c46648f4e583f4b155c57",
+    "6b6e41d1dfa44554bd45be9cc3cf8009",
+    "38d700998b5f4268ac522c66ae5f1b85"
+  ],
+  "case_results": [
+    {
+      "id": "pallets__click_pr2969_fix3653",
+      "repo": "pallets/click",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/pallets/click/pull/2969",
+      "fix_pr_url": "https://github.com/pallets/click/pull/3653",
+      "bug_summary": "_readline_prompt passes prompt text directly to input()/getpass() on non-Windows without stripping ANSI codes when the output stream does not support color.",
+      "primary_target_path": "src/click/termui.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "2468b70997a6",
+      "input_sizes": {
+        "diff_chars": 6910,
+        "file_context_chars": 12032,
+        "total_chars": 19006
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "ac2c5d8e9d234937aa2c1560e930d61d",
+        "run_id": "run_92351de8dead",
+        "prompt_tokens": 27939,
+        "completion_tokens": 168,
+        "tokens": 28107,
+        "estimated_cost_usd": 0.002861,
+        "duration_ms": 35411.02,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 6456,
+        "completion_tokens": 10,
+        "tokens": 6466,
+        "estimated_cost_usd": 0.00065,
+        "duration_ms": 1122.01,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pypa__packaging_pr1439_fix1492",
+      "repo": "pypa/packaging",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/pypa/packaging/pull/1439",
+      "fix_pr_url": "https://github.com/pypa/packaging/pull/1492",
+      "bug_summary": "_parse_group returns an empty tuple whenever any item in the group fails to parse, silently dropping valid includes and hiding include validation errors.",
+      "primary_target_path": "src/packaging/dependency_groups.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "2d57ce2b15a8",
+      "input_sizes": {
+        "diff_chars": 7633,
+        "file_context_chars": 12032,
+        "total_chars": 19729
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "d53e6750ab9f45e88fb87a75a0b1f807",
+        "run_id": "run_89e3f21f6949",
+        "prompt_tokens": 8211,
+        "completion_tokens": 98,
+        "tokens": 8309,
+        "estimated_cost_usd": 0.00086,
+        "duration_ms": 1599.74,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 6058,
+        "completion_tokens": 10,
+        "tokens": 6068,
+        "estimated_cost_usd": 0.00061,
+        "duration_ms": 3738.91,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__click_pr1609_fix2333",
+      "repo": "pallets/click",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/pallets/click/pull/1609",
+      "fix_pr_url": "https://github.com/pallets/click/pull/2333",
+      "bug_summary": "_detect_program_name only treats __package__ is None as direct script execution, misdetecting Shiv and PEX zipapps where __package__ is empty string ''.",
+      "primary_target_path": "src/click/utils.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "6c1eabae3bc0",
+      "input_sizes": {
+        "diff_chars": 4657,
+        "file_context_chars": 12032,
+        "total_chars": 16753
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "2c1a0fae690e4360bd5346a82eab9b76",
+        "run_id": "run_bd74eefd87f6",
+        "prompt_tokens": 7904,
+        "completion_tokens": 103,
+        "tokens": 8007,
+        "estimated_cost_usd": 0.000832,
+        "duration_ms": 1327.13,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 5632,
+        "completion_tokens": 10,
+        "tokens": 5642,
+        "estimated_cost_usd": 0.000567,
+        "duration_ms": 26835.4,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__werkzeug_pr2608_fix2694",
+      "repo": "pallets/werkzeug",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/pallets/werkzeug/pull/2608",
+      "fix_pr_url": "https://github.com/pallets/werkzeug/pull/2694",
+      "bug_summary": "_parse_urlencoded_stream enforces self.max_form_parts on application/x-www-form-urlencoded payloads instead of restricting max_form_parts to multipart data.",
+      "primary_target_path": "src/werkzeug/formparser.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "d4ddff63fad1",
+      "input_sizes": {
+        "diff_chars": 16000,
+        "file_context_chars": 12036,
+        "total_chars": 28100
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "4f6f44cbe76e4b128bd2806457aa702a",
+        "run_id": "run_034c4d61fded",
+        "prompt_tokens": 62094,
+        "completion_tokens": 920,
+        "tokens": 63014,
+        "estimated_cost_usd": 0.006577,
+        "duration_ms": 13982.93,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "src/werkzeug/formparser.py",
+            "line": 299,
+            "title": "_parse_urlencoded_stream chunking and decoding risk on multi-byte characters and ampersands",
+            "content": "In `src/werkzeug/formparser.py`, `_parse_urlencoded_stream` reads the stream in 10,000-byte chunks and splits using `chunk.rpartition(b\"&\")`. Decoding raw byte chunks via `data.decode(self.charset)` on arbitrary boundaries risks `UnicodeDecodeError` when multi-byte characters (e.g. UTF-8) are split across chunks. Moreover, `rpartition(b\"&\")` assumes `&` only appears as a pair separator, but percent-encoded or raw values containing `&` or split multibyte characters can cause parsing errors or infinite loops if `chunk` is empty and `has_sep` is false.",
+            "existing_code": "    def _parse_urlencoded_stream(\n        self, stream: t.IO[bytes]\n    ) -> t.Iterator[t.Tuple[str, str]]:\n        \"\"\"Read the stream in chunks and yield parsed ``key=value`` tuples. Data is\n        accumulated until at least one full field is available. This avoids reading the\n        whole stream into memory at once if possible, and reduces the number of calls to\n        ``parse_qsl``.\n        \"\"\"\n        remaining_parts = self.max_form_parts\n        last_chunk = b\"\"\n\n        while True:\n            chunks = [last_chunk]\n\n            while True:\n                chunk = stream.read(10_000)\n ",
+            "check_label": "turing",
+            "fallback_reason": "",
+            "faithfulness": 0.9864,
+            "evidence_tier": "plausible_risk",
+            "confidence": 0.85,
+            "calibrated_confidence": 0.7911,
+            "regression_verification_status": "unavailable",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 9389,
+        "completion_tokens": 10,
+        "tokens": 9399,
+        "estimated_cost_usd": 0.000943,
+        "duration_ms": 1370.42,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__flask_pr3794_fix4055",
+      "repo": "pallets/flask",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/pallets/flask/pull/3794",
+      "fix_pr_url": "https://github.com/pallets/flask/pull/4055",
+      "bug_summary": "RequestContext.push calls self.match_request() before open_session(), so custom URL converters can no longer access flask.session during URL matching.",
+      "primary_target_path": "src/flask/ctx.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "fdf5d11b515a",
+      "input_sizes": {
+        "diff_chars": 2349,
+        "file_context_chars": 12032,
+        "total_chars": 14445
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "547d1fa7a98540eaadc0c33cb49b7f2e",
+        "run_id": "run_e64fa3e20a52",
+        "prompt_tokens": 16118,
+        "completion_tokens": 201,
+        "tokens": 16319,
+        "estimated_cost_usd": 0.001692,
+        "duration_ms": 2742.14,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 4890,
+        "completion_tokens": 10,
+        "tokens": 4900,
+        "estimated_cost_usd": 0.000493,
+        "duration_ms": 1131.76,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "urllib3__urllib3_pr5103_fix5255",
+      "repo": "urllib3/urllib3",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/urllib3/urllib3/pull/5103",
+      "fix_pr_url": "https://github.com/urllib3/urllib3/pull/5255",
+      "bug_summary": "WrappedSocket.load_cert_chain calls load_pem_private_key(key_file.read(), password) without catching TypeError when a password is passed for an unencrypted private key.",
+      "primary_target_path": "src/urllib3/contrib/pyopenssl.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "13fa1e033b37",
+      "input_sizes": {
+        "diff_chars": 16000,
+        "file_context_chars": 12032,
+        "total_chars": 28096
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 1,
+        "trace_id": "7a2f1188614045d7bad4e798867b8b1f",
+        "run_id": "run_4ae981e04558",
+        "prompt_tokens": 46596,
+        "completion_tokens": 1627,
+        "tokens": 48223,
+        "estimated_cost_usd": 0.00531,
+        "duration_ms": 60655.49,
+        "error": "",
+        "emitted": [],
+        "quarantined": [
+          {
+            "id": "f-001",
+            "title": "PyOpenSSL load_cert_chain handles cryptography private key loading and fallback correctly",
+            "status": "quarantined_eval",
+            "check_label": "local fallback",
+            "filter_reason": "backticked symbol(s) absent from observed context: UnsupportedAlgorithm; faithfulness 0.35 < threshold 0.45"
+          }
+        ]
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 14133,
+        "completion_tokens": 10,
+        "tokens": 14143,
+        "estimated_cost_usd": 0.001417,
+        "duration_ms": 1427.69,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "psf__requests_pr6655_fix6716",
+      "repo": "psf/requests",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/psf/requests/pull/6655",
+      "fix_pr_url": "https://github.com/psf/requests/pull/6716",
+      "bug_summary": "_urllib3_request_context constructs pool_kwargs directly without checking poolmanager.connection_pool_kw or providing an overridable pool-key builder, breaking custom HTTPAdapter subclasses.",
+      "primary_target_path": "src/requests/adapters.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "a58d7f2ffb4d",
+      "input_sizes": {
+        "diff_chars": 4165,
+        "file_context_chars": 12030,
+        "total_chars": 16259
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 1,
+        "trace_id": "43eba27faff84d9889fa09e2634d5f94",
+        "run_id": "run_0d999c3d78bc",
+        "prompt_tokens": 49970,
+        "completion_tokens": 1978,
+        "tokens": 51948,
+        "estimated_cost_usd": 0.005788,
+        "duration_ms": 62878.04,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "src/requests/adapters.py",
+            "line": 75,
+            "title": "_urllib3_request_context sets cert_reqs='CERT_REQUIRED' on HTTP requests instead of respecting HTTPS-only verification rules",
+            "content": "In `src/requests/adapters.py`, the new helper `_urllib3_request_context` determines `cert_reqs` based solely on `verify`:\n```python\n    cert_reqs = \"CERT_REQUIRED\"\n    if verify is False:\n        cert_reqs = \"CERT_NONE\"\n    if isinstance(verify, str):\n        pool_kwargs[\"ca_certs\"] = verify\n    pool_kwargs[\"cert_reqs\"] = cert_reqs\n```\nUnlike `cert_verify(self, conn, url, verify, cert)`, which checks `if url.lower().startswith(\"https\") and verify:`, `_urllib3_request_context` sets `cert_reqs = \"CERT_REQUIRED\"` for *all* URLs, including plain HTTP requests (`http://...`). For HTTP URLs, urllib3",
+            "existing_code": "def _urllib3_request_context(\n    request: \"PreparedRequest\", verify: \"bool | str | None\"\n) -> \"(typing.Dict[str, typing.Any], typing.Dict[str, typing.Any])\":\n    host_params = {}\n    pool_kwargs = {}\n    parsed_request_url = urlparse(request.url)\n    scheme = parsed_request_url.scheme.lower()\n    port = parsed_request_url.port\n    cert_reqs = \"CERT_REQUIRED\"\n    if verify is False:\n        cert_reqs = \"CERT_NONE\"\n    if isinstance(verify, str):\n        pool_kwargs[\"ca_certs\"] = verify\n    pool_kwargs[\"cert_reqs\"] = cert_reqs",
+            "check_label": "turing",
+            "fallback_reason": "",
+            "faithfulness": 1.0,
+            "evidence_tier": "confirmed_bug",
+            "confidence": 0.95,
+            "calibrated_confidence": 0.8,
+            "regression_verification_status": "unavailable",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ],
+        "quarantined": [
+          {
+            "id": "f-002",
+            "title": "Truncated test method test_different_connection_pool_for_tls_settings causing SyntaxError",
+            "status": "quarantined_fact_check",
+            "check_label": "turing",
+            "filter_reason": "The diff for tests/test_requests.py clearly shows the test is not truncated and contains the full body: `s.get(\"https://invalid.badssl.com\")` on the next line."
+          }
+        ]
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 5421,
+        "completion_tokens": 10,
+        "tokens": 5431,
+        "estimated_cost_usd": 0.000546,
+        "duration_ms": 2909.05,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "psf__requests_pr6667_fix6767",
+      "repo": "psf/requests",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "yes",
+      "bug_pr_url": "https://github.com/psf/requests/pull/6667",
+      "fix_pr_url": "https://github.com/psf/requests/pull/6767",
+      "bug_summary": "Eagerly creates module-level _preloaded_ssl_context at import time without guarding ImportError(ssl) and reuses it across all verify=True requests, breaking environments without ssl and preventing runtime CA/context overrides.",
+      "primary_target_path": "src/requests/adapters.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "9a40d1277807",
+      "input_sizes": {
+        "diff_chars": 3254,
+        "file_context_chars": 12030,
+        "total_chars": 15348
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 1,
+        "trace_id": "a8266143606c46648f4e583f4b155c57",
+        "run_id": "run_43123b1d8a15",
+        "prompt_tokens": 43183,
+        "completion_tokens": 1117,
+        "tokens": 44300,
+        "estimated_cost_usd": 0.004765,
+        "duration_ms": 15769.69,
+        "error": "",
+        "emitted": [],
+        "quarantined": [
+          {
+            "id": "f-001",
+            "title": "Review of SSL context preloading and cert_verify in adapters.py",
+            "status": "quarantined_ungrounded",
+            "check_label": "local fallback",
+            "filter_reason": "existing_code could not be anchored in target file or uniquely relocated"
+          }
+        ]
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 4988,
+        "completion_tokens": 10,
+        "tokens": 4998,
+        "estimated_cost_usd": 0.000503,
+        "duration_ms": 42619.23,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "pallets__markupsafe_pr413_fix522",
+      "repo": "pallets/markupsafe",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/pallets/markupsafe/pull/413",
+      "fix_pr_url": "https://github.com/pallets/markupsafe/pull/522",
+      "bug_summary": "striptags repeatedly slices and reallocates the entire string inside two while loops (O(n^2) time and memory) when stripping many comments or HTML tags.",
+      "primary_target_path": "src/markupsafe/__init__.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "a24df39e1bb0",
+      "input_sizes": {
+        "diff_chars": 2407,
+        "file_context_chars": 12034,
+        "total_chars": 14505
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": true,
+        "false_alarms": 0,
+        "found_adjudicated_bug": true,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "6b6e41d1dfa44554bd45be9cc3cf8009",
+        "run_id": "run_701299df728c",
+        "prompt_tokens": 34704,
+        "completion_tokens": 1124,
+        "tokens": 35828,
+        "estimated_cost_usd": 0.00392,
+        "duration_ms": 47978.45,
+        "error": "",
+        "emitted": [
+          {
+            "id": "f-001",
+            "path": "src/markupsafe/__init__.py",
+            "line": 182,
+            "title": "Markup.striptags() fails to handle angle brackets inside HTML attribute values and has O(N^2) search overhead",
+            "content": "In `src/markupsafe/__init__.py`, the refactored `striptags()` implementation replaces regular expressions with iterative string searches (`find`) and slicing (`value = f\"{value[:start]}{value[end + 1:]}\"`). However, this logic contains several correctness and robustness issues:\n1. **Comment stripping index offset bug**: When stripping comments, `end = value.find(\"-->\", start)` finds the end of the comment, and slices out `value[end + 3:]`. But `end + 3` skips past `-->`, which is correct. However, for tags, `end = value.find(\">\", start)` and slicing `value[end + 1:]` removes `>`.\n2. **Improper",
+            "existing_code": "        # remove tags using the same method\n        while True:\n            start = value.find(\"<\")\n\n            if start == -1:\n                break\n\n            end = value.find(\">\", start)\n\n            if end == -1:\n                break\n\n            value = f\"{value[:start]}{value[end + 1:]}\"",
+            "check_label": "turing",
+            "fallback_reason": "",
+            "faithfulness": 0.9941,
+            "evidence_tier": "plausible_risk",
+            "confidence": 0.95,
+            "calibrated_confidence": 0.7911,
+            "regression_verification_status": "unavailable",
+            "matched_known_bug": true,
+            "matched_adjudicated_bug": true
+          }
+        ],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 5591,
+        "completion_tokens": 10,
+        "tokens": 5601,
+        "estimated_cost_usd": 0.000563,
+        "duration_ms": 3025.84,
+        "error": "",
+        "emitted": []
+      }
+    },
+    {
+      "id": "urllib3__urllib3_pr1468_fix5304",
+      "repo": "urllib3/urllib3",
+      "split": "fresh_eval",
+      "adjudication_status": "adjudicated",
+      "detectable_from_pr_diff": "partial",
+      "bug_pr_url": "https://github.com/urllib3/urllib3/pull/1468",
+      "fix_pr_url": "https://github.com/urllib3/urllib3/pull/5304",
+      "bug_summary": "GzipDecoder.decompress always initializes bytearray() and copies via bytes(ret) even on empty or single-output decompression paths.",
+      "primary_target_path": "src/urllib3/response.py",
+      "checkout_mode": "full_commit",
+      "checkout_note": "0aeba3be0224",
+      "input_sizes": {
+        "diff_chars": 1461,
+        "file_context_chars": 8317,
+        "total_chars": 9842
+      },
+      "original_tests": {
+        "status": "not_run",
+        "tests": []
+      },
+      "ground_truth_validated": true,
+      "veripr": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "quarantined_count": 0,
+        "trace_id": "38d700998b5f4268ac522c66ae5f1b85",
+        "run_id": "run_7a42a09096d2",
+        "prompt_tokens": 23612,
+        "completion_tokens": 176,
+        "tokens": 23788,
+        "estimated_cost_usd": 0.002432,
+        "duration_ms": 10451.11,
+        "error": "",
+        "emitted": [],
+        "quarantined": []
+      },
+      "plain_baseline": {
+        "found_bug": false,
+        "false_alarms": 0,
+        "found_adjudicated_bug": false,
+        "adjudicated_false_alarms": 0,
+        "prompt_tokens": 3526,
+        "completion_tokens": 10,
+        "tokens": 3536,
+        "estimated_cost_usd": 0.000357,
+        "duration_ms": 3639.01,
+        "error": "",
+        "emitted": []
+      }
+    }
+  ]
+}

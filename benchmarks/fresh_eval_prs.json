@@ -1,0 +1,656 @@
+[
+  {
+    "id": "pallets__click_pr2969_fix3653",
+    "repo": "pallets/click",
+    "bug_pr_number": 2969,
+    "bug_pr_url": "https://github.com/pallets/click/pull/2969",
+    "bug_pr_title": "Fix readline backspace/line-wrapping on linux",
+    "bug_commit_sha": "2468b70997a6ec27ced4b4867954c90da3f92075",
+    "fix_pr_number": 3653,
+    "fix_pr_url": "https://github.com/pallets/click/pull/3653",
+    "fix_pr_title": "Strip ANSI from `confirm()` and `prompt()`",
+    "fix_commit_sha": "fe3ad76e5807e7a401ed7520f051071c6ae1fa6e",
+    "target_paths": [
+      "src/click/termui.py"
+    ],
+    "primary_target_path": "src/click/termui.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/pallets__click_pr2969_fix3653.diff",
+    "diff_bytes": 7091,
+    "bug_summary": "_readline_prompt passes prompt text directly to input()/getpass() on non-Windows without stripping ANSI codes when the output stream does not support color.",
+    "bug_keywords": [
+      "ansi",
+      "strip",
+      "_readline_prompt",
+      "color",
+      "isatty",
+      "echo",
+      "prompt"
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/pallets__click_pr2969_fix3653.fix.diff",
+    "fix_diff_bytes": 4162,
+    "fix_changed_files": [
+      "src/click/termui.py"
+    ],
+    "fix_changed_functions": [
+      "hidden_prompt_func"
+    ],
+    "fix_changed_line_ranges": {
+      "src/click/termui.py": [
+        [
+          11,
+          17
+        ],
+        [
+          84,
+          103
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_termui.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/click/termui.py"
+      ],
+      "fix_changed_functions": [
+        "hidden_prompt_func"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "_readline_prompt passes prompt text directly to input()/getpass() on non-Windows without stripping ANSI codes when the output stream does not support color."
+  },
+  {
+    "id": "pypa__packaging_pr1439_fix1492",
+    "repo": "pypa/packaging",
+    "bug_pr_number": 1439,
+    "bug_pr_url": "https://github.com/pypa/packaging/pull/1439",
+    "bug_pr_title": "refactor(dependency-groups): validate includes before resolving",
+    "bug_commit_sha": "2d57ce2b15a85be2c2b07ad5831ed4921429edcb",
+    "fix_pr_number": 1492,
+    "fix_pr_url": "https://github.com/pypa/packaging/pull/1492",
+    "fix_pr_title": "fix(dependency-groups): collect include errors from malformed groups",
+    "fix_commit_sha": "31b2d0131910196c9ef494a6ce2d0b12354efad6",
+    "target_paths": [
+      "src/packaging/dependency_groups.py"
+    ],
+    "primary_target_path": "src/packaging/dependency_groups.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/pypa__packaging_pr1439_fix1492.diff",
+    "diff_bytes": 7809,
+    "bug_summary": "_parse_group returns an empty tuple whenever any item in the group fails to parse, silently dropping valid includes and hiding include validation errors.",
+    "bug_keywords": [
+      "_parse_group",
+      "return ()",
+      "empty",
+      "include",
+      "errors",
+      "cache",
+      "validate"
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/pypa__packaging_pr1439_fix1492.fix.diff",
+    "fix_diff_bytes": 3215,
+    "fix_changed_files": [
+      "src/packaging/dependency_groups.py"
+    ],
+    "fix_changed_functions": [
+      "_parse_group"
+    ],
+    "fix_changed_line_ranges": {
+      "src/packaging/dependency_groups.py": [
+        [
+          1,
+          6
+        ],
+        [
+          270,
+          281
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_dependency_groups.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/packaging/dependency_groups.py"
+      ],
+      "fix_changed_functions": [
+        "_parse_group"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "_parse_group returns an empty tuple whenever any item in the group fails to parse, silently dropping valid includes and hiding include validation errors."
+  },
+  {
+    "id": "pallets__click_pr1609_fix2333",
+    "repo": "pallets/click",
+    "bug_pr_number": 1609,
+    "bug_pr_url": "https://github.com/pallets/click/pull/1609",
+    "bug_pr_title": "detect program name with python -m",
+    "bug_commit_sha": "6c1eabae3bc08fba81f8b18f8a9111a93f2b0107",
+    "fix_pr_number": 2333,
+    "fix_pr_url": "https://github.com/pallets/click/pull/2333",
+    "fix_pr_title": "Fix help output for Shiv and PEX",
+    "fix_commit_sha": "a825ebd79c124022da43694477e24534c46b4f59",
+    "target_paths": [
+      "src/click/utils.py"
+    ],
+    "primary_target_path": "src/click/utils.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/pallets__click_pr1609_fix2333.diff",
+    "diff_bytes": 4793,
+    "bug_summary": "_detect_program_name only treats __package__ is None as direct script execution, misdetecting Shiv and PEX zipapps where __package__ is empty string ''.",
+    "bug_keywords": [
+      "__package__",
+      "empty",
+      "\"\"",
+      "zipapp",
+      "shiv",
+      "pex",
+      "_detect_program_name"
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/pallets__click_pr1609_fix2333.fix.diff",
+    "fix_diff_bytes": 1681,
+    "fix_changed_files": [
+      "src/click/utils.py"
+    ],
+    "fix_changed_functions": [
+      "_detect_program_name"
+    ],
+    "fix_changed_line_ranges": {
+      "src/click/utils.py": [
+        [
+          523,
+          530
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_utils.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/click/utils.py"
+      ],
+      "fix_changed_functions": [
+        "_detect_program_name"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "_detect_program_name only treats __package__ is None as direct script execution, misdetecting Shiv and PEX zipapps where __package__ is empty string ''."
+  },
+  {
+    "id": "pallets__werkzeug_pr2608_fix2694",
+    "repo": "pallets/werkzeug",
+    "bug_pr_number": 2608,
+    "bug_pr_url": "https://github.com/pallets/werkzeug/pull/2608",
+    "bug_pr_title": "replace calls to `werkzeug.urls` with `urllib.parse`",
+    "bug_commit_sha": "d4ddff63fad160c1e5ab101c7eb5103bef9a101e",
+    "fix_pr_number": 2694,
+    "fix_pr_url": "https://github.com/pallets/werkzeug/pull/2694",
+    "fix_pr_title": "Do not apply max_form_parts to non-multipart data",
+    "fix_commit_sha": "307261001acc6dda30a9546be61591271b5e7b52",
+    "target_paths": [
+      "src/werkzeug/formparser.py"
+    ],
+    "primary_target_path": "src/werkzeug/formparser.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/pallets__werkzeug_pr2608_fix2694.diff",
+    "diff_bytes": 59937,
+    "bug_summary": "_parse_urlencoded_stream enforces self.max_form_parts on application/x-www-form-urlencoded payloads instead of restricting max_form_parts to multipart data.",
+    "bug_keywords": [
+      "max_form_parts",
+      "urlencoded",
+      "multipart",
+      "max_num_fields",
+      "remaining_parts"
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/pallets__werkzeug_pr2608_fix2694.fix.diff",
+    "fix_diff_bytes": 2995,
+    "fix_changed_files": [
+      "src/werkzeug/formparser.py"
+    ],
+    "fix_changed_functions": [
+      "_parse_urlencoded",
+      "parse_form_data"
+    ],
+    "fix_changed_line_ranges": {
+      "src/werkzeug/formparser.py": [
+        [
+          105,
+          112
+        ],
+        [
+          157,
+          164
+        ],
+        [
+          378,
+          383
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_formparser.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/werkzeug/formparser.py"
+      ],
+      "fix_changed_functions": [
+        "_parse_urlencoded",
+        "parse_form_data"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "_parse_urlencoded_stream enforces self.max_form_parts on application/x-www-form-urlencoded payloads instead of restricting max_form_parts to multipart data."
+  },
+  {
+    "id": "pallets__flask_pr3794_fix4055",
+    "repo": "pallets/flask",
+    "bug_pr_number": 3794,
+    "bug_pr_url": "https://github.com/pallets/flask/pull/3794",
+    "bug_pr_title": "Ensure session_interface.open_session is called after URL matching",
+    "bug_commit_sha": "fdf5d11b515aa2d0937ccc31ef7f20b94d3a8794",
+    "fix_pr_number": 4055,
+    "fix_pr_url": "https://github.com/pallets/flask/pull/4055",
+    "fix_pr_title": "converters have access to session",
+    "fix_commit_sha": "9039534eee6a87da98a1dee9e4338d1b73e861f8",
+    "target_paths": [
+      "src/flask/ctx.py"
+    ],
+    "primary_target_path": "src/flask/ctx.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/pallets__flask_pr3794_fix4055.diff",
+    "diff_bytes": 2415,
+    "bug_summary": "RequestContext.push calls self.match_request() before open_session(), so custom URL converters can no longer access flask.session during URL matching.",
+    "bug_keywords": [
+      "match_request",
+      "open_session",
+      "session",
+      "converter",
+      "order",
+      "before"
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/pallets__flask_pr3794_fix4055.fix.diff",
+    "fix_diff_bytes": 3966,
+    "fix_changed_files": [
+      "src/flask/ctx.py"
+    ],
+    "fix_changed_functions": [
+      "pop",
+      "push"
+    ],
+    "fix_changed_line_ranges": {
+      "src/flask/ctx.py": [
+        [
+          395,
+          400
+        ],
+        [
+          406,
+          416
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "tests/test_converters.py",
+      "tests/test_session_interface.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/flask/ctx.py"
+      ],
+      "fix_changed_functions": [
+        "pop",
+        "push"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "RequestContext.push calls self.match_request() before open_session(), so custom URL converters can no longer access flask.session during URL matching."
+  },
+  {
+    "id": "urllib3__urllib3_pr5103_fix5255",
+    "repo": "urllib3/urllib3",
+    "bug_pr_number": 5103,
+    "bug_pr_url": "https://github.com/urllib3/urllib3/pull/5103",
+    "bug_pr_title": "Replace deprecated pyOpenSSL `X509.get_subject` and `Context.set_passwd_cb` methods",
+    "bug_commit_sha": "13fa1e033b37405b228599ee590af485dc3e38aa",
+    "fix_pr_number": 5255,
+    "fix_pr_url": "https://github.com/urllib3/urllib3/pull/5255",
+    "fix_pr_title": "Fix loading unencrypted client keys with a password in pyOpenSSL",
+    "fix_commit_sha": "0716e31534345dc1599ea95d903c79f276239bd8",
+    "target_paths": [
+      "src/urllib3/contrib/pyopenssl.py"
+    ],
+    "primary_target_path": "src/urllib3/contrib/pyopenssl.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/urllib3__urllib3_pr5103_fix5255.diff",
+    "diff_bytes": 39926,
+    "bug_summary": "WrappedSocket.load_cert_chain calls load_pem_private_key(key_file.read(), password) without catching TypeError when a password is passed for an unencrypted private key.",
+    "bug_keywords": [
+      "load_pem_private_key",
+      "typeerror",
+      "unencrypted",
+      "password",
+      "load_cert_chain"
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/urllib3__urllib3_pr5103_fix5255.fix.diff",
+    "fix_diff_bytes": 3167,
+    "fix_changed_files": [
+      "src/urllib3/contrib/pyopenssl.py"
+    ],
+    "fix_changed_functions": [
+      "load_cert_chain"
+    ],
+    "fix_changed_line_ranges": {
+      "src/urllib3/contrib/pyopenssl.py": [
+        [
+          512,
+          526
+        ]
+      ]
+    },
+    "fix_test_files": [
+      "test/with_dummyserver/test_socketlevel.py"
+    ],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/urllib3/contrib/pyopenssl.py"
+      ],
+      "fix_changed_functions": [
+        "load_cert_chain"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "WrappedSocket.load_cert_chain calls load_pem_private_key(key_file.read(), password) without catching TypeError when a password is passed for an unencrypted private key."
+  },
+  {
+    "id": "psf__requests_pr6655_fix6716",
+    "repo": "psf/requests",
+    "bug_pr_number": 6655,
+    "bug_pr_url": "https://github.com/psf/requests/pull/6655",
+    "bug_pr_title": "Use TLS settings in selecting connection pool",
+    "bug_commit_sha": "a58d7f2ffb4d00b46dca2d70a3932a0b37e22fac",
+    "fix_pr_number": 6716,
+    "fix_pr_url": "https://github.com/psf/requests/pull/6716",
+    "fix_pr_title": "Allow for overriding of specific pool key params",
+    "fix_commit_sha": "145b5399486b56e00250204f033441f3fdf2f3c9",
+    "target_paths": [
+      "src/requests/adapters.py"
+    ],
+    "primary_target_path": "src/requests/adapters.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/psf__requests_pr6655_fix6716.diff",
+    "diff_bytes": 4292,
+    "bug_summary": "_urllib3_request_context constructs pool_kwargs directly without checking poolmanager.connection_pool_kw or providing an overridable pool-key builder, breaking custom HTTPAdapter subclasses.",
+    "bug_keywords": [
+      "ssl_context",
+      "poolmanager",
+      "connection_pool_kw",
+      "override",
+      "subclass",
+      "pool_key",
+      "build_connection_pool_key_attributes"
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/psf__requests_pr6655_fix6716.fix.diff",
+    "fix_diff_bytes": 6362,
+    "fix_changed_files": [
+      "src/requests/adapters.py"
+    ],
+    "fix_changed_functions": [
+      "_urllib3_request_context",
+      "build_connection_pool_key_attributes",
+      "build_response",
+      "get_connection_with_tls_context"
+    ],
+    "fix_changed_line_ranges": {
+      "src/requests/adapters.py": [
+        [
+          83,
+          102
+        ],
+        [
+          379,
+          461
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/requests/adapters.py"
+      ],
+      "fix_changed_functions": [
+        "_urllib3_request_context",
+        "build_connection_pool_key_attributes",
+        "build_response",
+        "get_connection_with_tls_context"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "_urllib3_request_context constructs pool_kwargs directly without checking poolmanager.connection_pool_kw or providing an overridable pool-key builder, breaking custom HTTPAdapter subclasses."
+  },
+  {
+    "id": "psf__requests_pr6667_fix6767",
+    "repo": "psf/requests",
+    "bug_pr_number": 6667,
+    "bug_pr_url": "https://github.com/psf/requests/pull/6667",
+    "bug_pr_title": "Avoid reloading root certificates to improve concurrent performance",
+    "bug_commit_sha": "9a40d1277807f0a4f26c9a37eea8ec90faa8aadc",
+    "fix_pr_number": 6767,
+    "fix_pr_url": "https://github.com/psf/requests/pull/6767",
+    "fix_pr_title": "Revert caching a default SSLContext",
+    "fix_commit_sha": "90fee0876aea97c639b3bf698d83a12876d2f160",
+    "target_paths": [
+      "src/requests/adapters.py"
+    ],
+    "primary_target_path": "src/requests/adapters.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/psf__requests_pr6667_fix6767.diff",
+    "diff_bytes": 3337,
+    "bug_summary": "Eagerly creates module-level _preloaded_ssl_context at import time without guarding ImportError(ssl) and reuses it across all verify=True requests, breaking environments without ssl and preventing runtime CA/context overrides.",
+    "bug_keywords": [
+      "_preloaded_ssl_context",
+      "import",
+      "ssl",
+      "cache",
+      "global",
+      "reload",
+      "cert"
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/psf__requests_pr6667_fix6767.fix.diff",
+    "fix_diff_bytes": 3811,
+    "fix_changed_files": [
+      "src/requests/adapters.py"
+    ],
+    "fix_changed_functions": [
+      "SOCKSProxyManager",
+      "_urllib3_request_context",
+      "cert_verify"
+    ],
+    "fix_changed_line_ranges": {
+      "src/requests/adapters.py": [
+        [
+          27,
+          32
+        ],
+        [
+          73,
+          78
+        ],
+        [
+          85,
+          93
+        ],
+        [
+          290,
+          316
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/requests/adapters.py"
+      ],
+      "fix_changed_functions": [
+        "SOCKSProxyManager",
+        "_urllib3_request_context",
+        "cert_verify"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "Eagerly creates module-level _preloaded_ssl_context at import time without guarding ImportError(ssl) and reuses it across all verify=True requests, breaking environments without ssl and preventing runtime CA/context overrides."
+  },
+  {
+    "id": "pallets__markupsafe_pr413_fix522",
+    "repo": "pallets/markupsafe",
+    "bug_pr_number": 413,
+    "bug_pr_url": "https://github.com/pallets/markupsafe/pull/413",
+    "bug_pr_title": "improve striptags performance",
+    "bug_commit_sha": "a24df39e1bb01c1ca69363a97520719d2d307793",
+    "fix_pr_number": 522,
+    "fix_pr_url": "https://github.com/pallets/markupsafe/pull/522",
+    "fix_pr_title": "fix performance regression in striptags",
+    "fix_commit_sha": "ff06d77e1ee8cfe62d9e289ccc5bf1f49e4a0873",
+    "target_paths": [
+      "src/markupsafe/__init__.py"
+    ],
+    "primary_target_path": "src/markupsafe/__init__.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/pallets__markupsafe_pr413_fix522.diff",
+    "diff_bytes": 2500,
+    "bug_summary": "striptags repeatedly slices and reallocates the entire string inside two while loops (O(n^2) time and memory) when stripping many comments or HTML tags.",
+    "bug_keywords": [
+      "striptags",
+      "quadratic",
+      "o(n",
+      "slice",
+      "performance",
+      "loop",
+      "find",
+      "join",
+      "parts"
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/pallets__markupsafe_pr413_fix522.fix.diff",
+    "fix_diff_bytes": 2315,
+    "fix_changed_files": [
+      "src/markupsafe/__init__.py"
+    ],
+    "fix_changed_functions": [
+      "striptags"
+    ],
+    "fix_changed_line_ranges": {
+      "src/markupsafe/__init__.py": [
+        [
+          204,
+          240
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/markupsafe/__init__.py"
+      ],
+      "fix_changed_functions": [
+        "striptags"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "striptags repeatedly slices and reallocates the entire string inside two while loops (O(n^2) time and memory) when stripping many comments or HTML tags."
+  },
+  {
+    "id": "urllib3__urllib3_pr1468_fix5304",
+    "repo": "urllib3/urllib3",
+    "bug_pr_number": 1468,
+    "bug_pr_url": "https://github.com/urllib3/urllib3/pull/1468",
+    "bug_pr_title": "Use bytearray to accumulate bytes from gzip",
+    "bug_commit_sha": "0aeba3be0224a930f6ffef254ed12b41303a86d7",
+    "fix_pr_number": 5304,
+    "fix_pr_url": "https://github.com/urllib3/urllib3/pull/5304",
+    "fix_pr_title": "Avoid unnecessary copy in single-output gzip decompression",
+    "fix_commit_sha": "5ebe9bf9f691646dcabdb259ffabfc6108ded5e8",
+    "target_paths": [
+      "src/urllib3/response.py"
+    ],
+    "primary_target_path": "src/urllib3/response.py",
+    "diff_file": "benchmarks/fresh_eval_diffs/urllib3__urllib3_pr1468_fix5304.diff",
+    "diff_bytes": 1504,
+    "bug_summary": "GzipDecoder.decompress always initializes bytearray() and copies via bytes(ret) even on empty or single-output decompression paths.",
+    "bug_keywords": [
+      "bytearray",
+      "copy",
+      "bytes(ret)",
+      "decompress",
+      "single",
+      "allocation",
+      "b\"\""
+    ],
+    "fix_diff_file": "benchmarks/fresh_eval_fix_diffs/urllib3__urllib3_pr1468_fix5304.fix.diff",
+    "fix_diff_bytes": 2961,
+    "fix_changed_files": [
+      "src/urllib3/response.py"
+    ],
+    "fix_changed_functions": [
+      "__init__",
+      "decompress"
+    ],
+    "fix_changed_line_ranges": {
+      "src/urllib3/response.py": [
+        [
+          151,
+          158
+        ],
+        [
+          166,
+          186
+        ],
+        [
+          188,
+          194
+        ],
+        [
+          198,
+          211
+        ]
+      ]
+    },
+    "fix_test_files": [],
+    "ground_truth_validated": true,
+    "validation_method": "manual_bug_and_fix_diff_inspection",
+    "fix_fixture_files_excluded": [],
+    "auto_extracted_fix_metadata": {
+      "fix_changed_files": [
+        "src/urllib3/response.py"
+      ],
+      "fix_changed_functions": [
+        "__init__",
+        "decompress"
+      ]
+    },
+    "adjudication_status": "adjudicated",
+    "adjudicated_bug_label": "GzipDecoder.decompress always initializes bytearray() and copies via bytes(ret) even on empty or single-output decompression paths."
+  }
+]
