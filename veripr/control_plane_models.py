@@ -39,7 +39,7 @@ class DeviceCapabilities(BaseModel):
     future_agi: bool = False
     secret_store: str = ""
     platform: str = ""
-    app_version: str = "0.3.0"
+    app_version: str = "0.3.1"
 
 
 class PairingStartRequest(BaseModel):

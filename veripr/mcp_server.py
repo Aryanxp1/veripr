@@ -16,7 +16,7 @@ from .trajectory import VeriPRTrajectLayer, validate_readonly_sql
 
 _SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 _SERVER_NAME = "veripr-mcp"
-_SERVER_VERSION = "0.3.0"
+_SERVER_VERSION = "0.3.1"
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
