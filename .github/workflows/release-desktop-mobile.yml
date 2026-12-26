@@ -143,39 +143,42 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: veripr-windows-installer
-          path: release-assets/windows
+          path: ${{ runner.temp }}/release-assets/windows
       - uses: actions/download-artifact@v4
         with:
           name: veripr-mobile-android-bundle
-          path: release-assets/mobile
+          path: ${{ runner.temp }}/release-assets/mobile
       - uses: actions/download-artifact@v4
         with:
           name: veripr-mobile-android-apk
-          path: release-assets/mobile-apk
+          path: ${{ runner.temp }}/release-assets/mobile-apk
       - uses: actions/download-artifact@v4
         with:
           name: veripr-vscode-extension
-          path: release-assets/vscode
+          path: ${{ runner.temp }}/release-assets/vscode
       - name: Normalize archives, generate SLSA provenance, and verify SHA256 checksums
         run: |
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
-          mkdir -p release-upload
-          find release-assets/windows -type f -name "*.exe" -exec cp {} release-upload/ \;
-          find release-assets/mobile-apk -type f -name "*.apk" -exec cp {} release-upload/ \;
-          find release-assets/vscode -type f -name "*.vsix" -exec cp {} release-upload/ \;
-          (cd release-assets/mobile && zip -rq ../../release-upload/veripr-mobile-android-bundle.zip .)
-          python scripts/generate_release_provenance.py release-upload --normalize-zips --require-clean --out release-upload/veripr-build-provenance.json
-          for f in release-upload/*.apk release-upload/*.vsix release-upload/*.zip; do
+          STAGE_DIR="${{ runner.temp }}/release-upload"
+          ASSETS_DIR="${{ runner.temp }}/release-assets"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          find "$ASSETS_DIR/windows" -type f -name "*.exe" -exec cp {} "$STAGE_DIR/" \;
+          find "$ASSETS_DIR/mobile-apk" -type f -name "*.apk" -exec cp {} "$STAGE_DIR/" \;
+          find "$ASSETS_DIR/vscode" -type f -name "*.vsix" -exec cp {} "$STAGE_DIR/" \;
+          (cd "$ASSETS_DIR/mobile" && zip -rq "$STAGE_DIR/veripr-mobile-android-bundle.zip" .)
+          python scripts/generate_release_provenance.py "$STAGE_DIR" --normalize-zips --require-clean --out "$STAGE_DIR/veripr-build-provenance.json"
+          for f in "$STAGE_DIR"/*.apk "$STAGE_DIR"/*.vsix "$STAGE_DIR"/*.zip; do
             unzip -tq "$f"
           done
-          (cd release-upload && LC_ALL=C find . -maxdepth 1 -type f ! -name "SHA256SUMS.txt" -printf "%f\n" | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
-          python scripts/generate_release_provenance.py release-upload --out release-upload/veripr-build-provenance.json --verify-checksums release-upload/SHA256SUMS.txt
-          cat release-upload/SHA256SUMS.txt
-          ls -lh release-upload
+          (cd "$STAGE_DIR" && LC_ALL=C find . -maxdepth 1 -type f ! -name "SHA256SUMS.txt" -printf "%f\n" | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          python scripts/generate_release_provenance.py "$STAGE_DIR" --out "$STAGE_DIR/veripr-build-provenance.json" --verify-checksums "$STAGE_DIR/SHA256SUMS.txt"
+          cat "$STAGE_DIR/SHA256SUMS.txt"
+          ls -lh "$STAGE_DIR"
       - uses: actions/upload-artifact@v4
         with:
           name: veripr-release-bundle
-          path: release-upload/*
+          path: ${{ runner.temp }}/release-upload/*
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')

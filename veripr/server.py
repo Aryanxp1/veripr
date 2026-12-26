@@ -285,7 +285,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     app = FastAPI(
         title="VeriPR Studio",
-        version="0.2.0",
+        version="0.3.0",
         docs_url=None if public_deploy else "/api/docs",
         redoc_url=None if public_deploy else "/api/redoc",
         lifespan=_lifespan,
