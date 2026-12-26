@@ -7,6 +7,7 @@ import TrajectoryExplorer from '../components/TrajectoryExplorer';
 import SetupWizardModal from '../components/SetupWizardModal';
 import { apiFetch, apiJson, isTauriDesktop, pickLocalRepoFolder } from '../lib/api';
 import { loginWithToken, logoutSession } from '../lib/auth';
+import { createPasskeyCredential, isWebAuthnAvailable, signWithPasskey, type WebAuthnAssertionProof } from '../lib/webauthn';
 import searchIcon from '../assets/icons/icon-search.svg';
 import '../styles/studio.css';
 
@@ -376,16 +377,21 @@ export default function StudioPage() {
   const [approvalTokens, setApprovalTokens] = useState<Record<string, string>>({});
   const [approvalChallenge, setApprovalChallenge] = useState<null | {
     challenge_id: string;
-    confirm_code: string;
+    nonce: string;
+    challenge_digest: string;
+    canonical_message: string;
     patch_hash: string;
+    channel_id: string;
+    rp_id: string;
     expires_at: string;
     run_id: string;
     finding_id: string;
     path: string;
     title: string;
     patch_diff: string;
-    typedCode: string;
+    allowed_credentials: Array<{ credential_id: string; kind: 'webauthn' | 'device_key'; algorithm: string; label: string; require_biometric: boolean }>;
     reason: string;
+    signingBusy: boolean;
   }>(null);
 
   useEffect(() => {
@@ -760,7 +766,17 @@ export default function StudioPage() {
     findingId: string,
     decision: 'approved' | 'rejected',
     reason: string,
-    confirmation?: { challenge_id: string; confirm_code: string; patch_hash: string },
+    confirmation?: {
+      challenge_id: string;
+      patch_hash: string;
+      approval_proof: WebAuthnAssertionProof | {
+        proof_type: 'device_key';
+        credential_id: string;
+        signature_b64: string;
+        user_presence_confirmed: true;
+        confirmation_method: 'os_dialog';
+      };
+    },
   ) {
     if (!run || mutationBusyRef.current) return;
     const activeRunId = run.run_id;
@@ -801,6 +817,34 @@ export default function StudioPage() {
     }
   }
 
+  async function registerPasskeyCredential() {
+    try {
+      const opts = await apiJson<{
+        challenge_id: string;
+        challenge: string;
+        rp: { id: string; name: string };
+        user: { id: string; name: string; displayName: string };
+        pubKeyCredParams: Array<{ type: 'public-key'; alg: number }>;
+        timeout?: number;
+      }>('/api/auth/approval-credentials/webauthn/register/options', {
+        method: 'POST',
+        body: JSON.stringify({ label: 'Browser Passkey' }),
+      });
+      const reg = await createPasskeyCredential(opts);
+      await apiJson('/api/auth/approval-credentials/webauthn/register/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          challenge_id: opts.challenge_id,
+          label: 'Browser Passkey',
+          ...reg,
+        }),
+      });
+      notify('WebAuthn passkey enrolled for step-up patch approvals.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to enroll WebAuthn passkey.');
+    }
+  }
+
   async function requestApprovalModal(findingId: string) {
     if (!run || mutationBusyRef.current) return;
     const activeRunId = run.run_id;
@@ -808,19 +852,24 @@ export default function StudioPage() {
     try {
       const chal = await apiJson<{
         challenge_id: string;
-        confirm_code: string;
+        nonce: string;
+        challenge_digest: string;
+        canonical_message: string;
         patch_hash: string;
+        channel_id: string;
+        rp_id: string;
         expires_at: string;
         run_id: string;
         finding_id: string;
         path: string;
         title: string;
         patch_diff: string;
+        allowed_credentials: Array<{ credential_id: string; kind: 'webauthn' | 'device_key'; algorithm: string; label: string; require_biometric: boolean }>;
       }>(
         `/api/runs/${encodeURIComponent(activeRunId)}/findings/${encodeURIComponent(findingId)}/approval-challenge`,
         { method: 'POST', body: '{}' },
       );
-      setApprovalChallenge({ ...chal, typedCode: '', reason: 'Confirmed in Studio UI' });
+      setApprovalChallenge({ ...chal, reason: 'Confirmed via step-up verification', signingBusy: false });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to start approval challenge';
       if (/interactive ui session/i.test(msg)) {
@@ -828,6 +877,69 @@ export default function StudioPage() {
       } else {
         setErrorMsg(msg);
       }
+    }
+  }
+
+  async function confirmStepUpApproval() {
+    if (!approvalChallenge) return;
+    const ch = approvalChallenge;
+    setApprovalChallenge({ ...ch, signingBusy: true });
+    setErrorMsg('');
+    try {
+      const hasWebAuthn = ch.allowed_credentials.some((c) => c.kind === 'webauthn');
+      const hasDeviceKey = ch.allowed_credentials.some((c) => c.kind === 'device_key');
+      if (isTauriDesktop() && hasDeviceKey) {
+        const invokeFn = (
+          window as unknown as {
+            __TAURI__?: { core?: { invoke?: <T>(cmd: string, args: Record<string, unknown>) => Promise<T> } };
+          }
+        ).__TAURI__?.core?.invoke;
+        if (!invokeFn) {
+          throw new Error('Desktop Tauri IPC bridge unavailable for step-up signing.');
+        }
+        const dkCred = ch.allowed_credentials.find((c) => c.kind === 'device_key')!;
+        const sig = await invokeFn<{ signature_b64: string; confirmed: boolean }>('confirm_and_sign_approval', {
+          canonicalMessage: ch.canonical_message,
+          path: ch.path,
+          title: ch.title,
+          patchHash: ch.patch_hash,
+        });
+        if (!sig.confirmed) {
+          setApprovalChallenge(null);
+          return;
+        }
+        setApprovalChallenge(null);
+        await submitHitlDecision(ch.finding_id, 'approved', ch.reason.trim() || 'Confirmed on Desktop', {
+          challenge_id: ch.challenge_id,
+          patch_hash: ch.patch_hash,
+          approval_proof: {
+            proof_type: 'device_key',
+            credential_id: dkCred.credential_id,
+            signature_b64: sig.signature_b64,
+            user_presence_confirmed: true,
+            confirmation_method: 'os_dialog',
+          },
+        });
+        return;
+      }
+      if (!hasWebAuthn || !isWebAuthnAvailable()) {
+        throw new Error('No supported WebAuthn passkey authenticator is available to sign this approval.');
+      }
+      const waCreds = ch.allowed_credentials.filter((c) => c.kind === 'webauthn').map((c) => c.credential_id);
+      const proof = await signWithPasskey({
+        challengeDigest: ch.challenge_digest,
+        rpId: ch.rp_id,
+        allowedCredentialIds: waCreds,
+      });
+      setApprovalChallenge(null);
+      await submitHitlDecision(ch.finding_id, 'approved', ch.reason.trim() || 'Confirmed via WebAuthn passkey', {
+        challenge_id: ch.challenge_id,
+        patch_hash: ch.patch_hash,
+        approval_proof: proof,
+      });
+    } catch (err) {
+      setApprovalChallenge({ ...ch, signingBusy: false });
+      setErrorMsg(err instanceof Error ? err.message : 'Step-up verification failed.');
     }
   }
 
@@ -2892,18 +3004,12 @@ export default function StudioPage() {
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
-              const ch = approvalChallenge;
-              setApprovalChallenge(null);
-              void submitHitlDecision(ch.finding_id, 'approved', ch.reason.trim() || 'Confirmed in Studio UI', {
-                challenge_id: ch.challenge_id,
-                confirm_code: ch.typedCode.trim().toUpperCase(),
-                patch_hash: ch.patch_hash,
-              });
+              void confirmStepUpApproval();
             }}
           >
             <div className="vp-modal-head">
               <div>
-                <h2 id="vp-approve-title">Confirm human approval</h2>
+                <h2 id="vp-approve-title">Step-up cryptographic approval</h2>
                 <p>
                   Single-use authorization bound to <code>{approvalChallenge.path}</code> (patch SHA-256{' '}
                   <code>{approvalChallenge.patch_hash.slice(0, 12)}</code>).
@@ -2915,17 +3021,9 @@ export default function StudioPage() {
                 {approvalChallenge.patch_diff}
               </pre>
             )}
-            <label className="vp-field-label" htmlFor="vp-confirm-code">
-              Type confirmation code <code>{approvalChallenge.confirm_code}</code>
-            </label>
-            <input
-              id="vp-confirm-code"
-              className="vp-input"
-              value={approvalChallenge.typedCode}
-              onChange={(e) => setApprovalChallenge({ ...approvalChallenge, typedCode: e.target.value })}
-              placeholder={approvalChallenge.confirm_code}
-              autoFocus
-            />
+            <p style={{ fontSize: 12, color: '#9ca3af', margin: '8px 0' }}>
+              Verify your presence using your enrolled WebAuthn passkey (<code>UV=1</code>) or protected Desktop key. No approval code is echoed by the server.
+            </p>
             <label className="vp-field-label" htmlFor="vp-approve-reason" style={{ marginTop: 10 }}>Reason (optional)</label>
             <input
               id="vp-approve-reason"
@@ -2933,15 +3031,20 @@ export default function StudioPage() {
               value={approvalChallenge.reason}
               onChange={(e) => setApprovalChallenge({ ...approvalChallenge, reason: e.target.value })}
             />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
-              <button type="button" className="ocr-btn" onClick={() => setApprovalChallenge(null)}>Cancel</button>
-              <button
-                type="submit"
-                className="vp-btn-emerald"
-                disabled={approvalChallenge.typedCode.trim().toUpperCase() !== approvalChallenge.confirm_code}
-              >
-                Confirm Approval
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 14 }}>
+              <button type="button" className="ocr-btn" onClick={() => void registerPasskeyCredential()}>
+                Enroll Passkey
               </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className="ocr-btn" onClick={() => setApprovalChallenge(null)}>Cancel</button>
+                <button
+                  type="submit"
+                  className="vp-btn-emerald"
+                  disabled={approvalChallenge.signingBusy}
+                >
+                  {approvalChallenge.signingBusy ? 'Waiting for Authenticator…' : 'Sign & Approve'}
+                </button>
+              </div>
             </div>
           </form>
         </div>

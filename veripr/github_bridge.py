@@ -366,6 +366,7 @@ def apply_approved_patch(
     require_trusted_approval_source: bool = True,
     approval_token: str = "",
     approval_auth_id: str = "",
+    channel_id: str = "",
     memory: object | None = None,
     owner_id: str = "local",
     run_id: str = "",
@@ -411,6 +412,7 @@ def apply_approved_patch(
                 run_id=run_id,
                 finding_id=finding.id,
                 patch_hash=current_patch_hash,
+                channel_id=channel_id,
             )
         elif approval_auth_id:
             _, auth_err = memory.validate_patch_authorization_by_id(  # type: ignore[attr-defined]
@@ -419,6 +421,7 @@ def apply_approved_patch(
                 run_id=run_id,
                 finding_id=finding.id,
                 patch_hash=current_patch_hash,
+                channel_id=channel_id,
             )
         else:
             auth_err = "Missing single-use approval_token; confirm approval in an authenticated VeriPR UI session first."
@@ -493,6 +496,7 @@ def apply_approved_patch(
                 run_id=run_id,
                 finding_id=finding.id,
                 patch_hash=current_patch_hash,
+                channel_id=channel_id,
             )
         else:
             _, consume_err = memory.consume_patch_authorization_by_id(  # type: ignore[attr-defined]
@@ -501,6 +505,7 @@ def apply_approved_patch(
                 run_id=run_id,
                 finding_id=finding.id,
                 patch_hash=current_patch_hash,
+                channel_id=channel_id,
             )
         if consume_err:
             return False, f"Refusing patch apply: {consume_err}"

@@ -134,6 +134,27 @@ class PatchOverrideAudit(BaseModel):
     sandbox_status_at_override: str = ""
 
 
+EvidenceTier = Literal["reproduced_regression", "confirmed_bug", "plausible_risk", "speculative"]
+RegressionVerificationStatus = Literal[
+    "reproduced_fail_to_pass",
+    "failed_on_buggy_only",
+    "passed_on_buggy",
+    "unsupported",
+    "unavailable",
+    "not_run",
+]
+
+
+class ApprovalProofPayload(BaseModel):
+    proof_type: Literal["webauthn", "device_key"]
+    credential_id: str = Field(..., min_length=1, max_length=256)
+    signature_b64: str = Field(..., min_length=1, max_length=4096)
+    authenticator_data_b64: str = Field(default="", max_length=4096)
+    client_data_json_b64: str = Field(default="", max_length=4096)
+    user_presence_confirmed: bool = False
+    confirmation_method: Literal["biometric", "os_dialog", "hardware_key", ""] = ""
+
+
 class Finding(BaseModel):
     id: str
     path: str
@@ -166,6 +187,15 @@ class Finding(BaseModel):
     human_decision_at: str = ""
     human_decision_reason: str = ""
     approved_patch_hash: str = ""
+    approval_credential_id: str = ""
+    approval_proof_type: str = ""
+    evidence_tier: EvidenceTier = "plausible_risk"
+    confidence: float = 0.5
+    calibrated_confidence: float | None = None
+    behavioral_contract: str = ""
+    regression_test_code: str = ""
+    regression_verification_status: RegressionVerificationStatus = "not_run"
+    regression_verification_detail: str = ""
     agent_recommended_decision: Literal["none", "approved", "rejected"] = "none"
     agent_recommendation_reason: str = ""
     filter_reason: str = ""

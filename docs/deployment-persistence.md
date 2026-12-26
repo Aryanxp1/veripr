@@ -13,6 +13,10 @@ At runtime, authenticated `/api/health` exposes:
 - `storage_mode`: `"ephemeral_tmp"` | `"persistent_disk"` | `"local_disk"`
 - `storage_durable`: `true` only when not stored under `/tmp` (or temp dir on public deploys)
 
+## Persistent SQLite Rate Limiting
+
+Sensitive buckets (`auth`, `approval`, `expensive`, `mutation`) are enforced by `SQLiteRateLimiter` in the `rate_limit_events` table of `VERIPR_DB_PATH` (`BEGIN IMMEDIATE` sliding window with periodic expired-row pruning and a hard cap of `50,000` rows). Counts survive server restarts and protect login, local UI unlock, pairing, approval challenges, decisions, and patch application against brute-force abuse on single-instance deployments. Approval challenges also lock out permanently after `3` invalid cryptographic proofs.
+
 ## Single-Instance Constraint
 
 [`scripts/render_start.sh`](../scripts/render_start.sh) enforces `--workers 1` and [`render.persistent.yaml`](../render.persistent.yaml) pins `numInstances: 1`. Do **not** run multiple `uvicorn` workers or replicas against SQLite + the in-memory `DeviceConnectionHub`:

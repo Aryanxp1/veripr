@@ -1,14 +1,22 @@
 from __future__ import annotations
 
-import json
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from tests._step_up_helpers import (
+    FakeWebAuthnAuthenticator,
+    enroll_webauthn_on_client,
+    generate_p256_keypair_pem,
+    make_device_key_proof,
+)
 from veripr.anchor import build_unified_patch
 from veripr.cli import main as cli_main
+from veripr.control_plane import ControlPlaneStore
+from veripr.control_plane_models import DeviceCapabilities, SyncedFindingSummary, SyncedRunPayload
 from veripr.diff_parser import load_git_diff
 from veripr.github_bridge import apply_approved_patch
 from veripr.mcp_server import McpServer
@@ -20,316 +28,351 @@ from veripr.models import (
     ReviewMetrics,
     ReviewRun,
     SandboxVerificationResult,
+    compute_finding_patch_hash,
     compute_patch_hash,
 )
 from veripr.server import create_app
 
 
-def _seed_verified_repo(tmp_path: Path, *, docker_verified: bool = True, owner_id: str = "local") -> tuple[Path, Path, VeriPRMemoryStore, ReviewRun, Finding]:
-    repo = tmp_path / f"repo_{owner_id}"
+def _seed_verified_run(tmp_path: Path, *, owner_id: str = "local") -> tuple[Path, Path, VeriPRMemoryStore, ReviewRun]:
+    repo = tmp_path / "repo"
     repo.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(repo), check=True)
     subprocess.run(["git", "config", "user.name", "Tester"], cwd=str(repo), check=True)
-    src = repo / "calc.py"
-    src.write_text("def div(a, b):\n    return a / b\n", encoding="utf-8")
+    mod = repo / "calc.py"
+    mod.write_text("def div(a, b):\n    return a / b\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
-    src.write_text("def div(a, b):\n    return a / 0\n", encoding="utf-8")
+    mod.write_text("def div(a, b):\n    return a / 0\n", encoding="utf-8")
 
     diffs, _ = load_git_diff(repo, mode="workspace")
     patch = build_unified_patch(diffs[0], 2, 2, "    return 0 if b == 0 else a / b")
-    sb = (
-        SandboxVerificationResult(
-            ran=True,
-            ok=True,
-            verification_status="verified",
-            sandbox_mode="docker",
-            checks_run=["py_compile"],
-        )
-        if docker_verified
-        else SandboxVerificationResult(
-            ran=False,
-            ok=False,
-            verification_status="unverified",
-            sandbox_mode="unverified",
-        )
-    )
-    finding = Finding(
-        id="f-sec-1",
-        path="calc.py",
-        title="Zero division",
-        content="Divides by zero.",
-        existing_code="    return a / 0",
-        suggestion_code="    return 0 if b == 0 else a / b",
-        patch_diff=patch,
-        patch_valid=True,
-        anchor=AnchorResult(anchored=True, anchor_side="new_hunk", resolved_path="calc.py", start_line=2, end_line=2),
-        eval_verdict=EvalVerdict(faithfulness_score=0.95, groundedness_score=0.95, citation_valid=True, passed=True),
-        status="verified",
-        human_decision="pending",
-        sandbox_verification=sb,
-    )
+    db_path = tmp_path / "sec.db"
+    store = VeriPRMemoryStore(db_path)
     run = ReviewRun(
-        run_id=f"run_sec_{owner_id}",
+        run_id="run_sec_1",
         owner_id=owner_id,
         repo_path=str(repo),
         target_label="workspace",
-        created_at="2026-12-26T00:00:00Z",
-        model="test",
-        findings=[finding],
+        created_at=datetime.now(timezone.utc).isoformat(),
+        model="stub",
+        diff_files=diffs,
+        findings=[
+            Finding(
+                id="f-1",
+                path="calc.py",
+                title="Zero division",
+                content="Divides by zero.",
+                existing_code="    return a / 0",
+                suggestion_code="    return 0 if b == 0 else a / b",
+                patch_diff=patch,
+                patch_valid=True,
+                citations=["obs-000001"],
+                anchor=AnchorResult(anchored=True, anchor_side="new_hunk", resolved_path="calc.py", start_line=2, end_line=2),
+                eval_verdict=EvalVerdict(faithfulness_score=0.95, groundedness_score=0.95, citation_valid=True, passed=True),
+                status="verified",
+                human_decision="pending",
+                sandbox_verification=SandboxVerificationResult(
+                    ran=True,
+                    ok=True,
+                    verification_status="verified",
+                    sandbox_mode="docker",
+                    command="docker: pytest",
+                ),
+            )
+        ],
         metrics=ReviewMetrics(files_changed=1, total_candidates=1, verified_count=1),
     )
-    db_path = tmp_path / "approval_sec.db"
-    store = VeriPRMemoryStore(db_path)
     store.save_run(run)
-    return db_path, repo, store, run, finding
+    return repo, db_path, store, run
 
 
-def _unlock_local_ui(client: TestClient, app) -> None:
-    resp = client.post("/api/auth/ui-session", json={"unlock_code": app.state.local_ui_unlock_code})
-    assert resp.status_code == 200
-
-
-def test_direct_api_spoofed_headers_and_secret_non_disclosure(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.delenv("VERIPR_API_KEYS", raising=False)
-    monkeypatch.delenv("VERIPR_ACCESS_TOKEN", raising=False)
-    monkeypatch.delenv("VERIPR_PUBLIC_DEPLOY", raising=False)
-    monkeypatch.setenv("VERIPR_DISABLE_RATE_LIMIT", "1")
-    db_path, repo, store, run, finding = _seed_verified_repo(tmp_path)
-    app = create_app(db_path=db_path)
-    unlock = app.state.local_ui_unlock_code
-    assert unlock and len(unlock) >= 20
-
-    with TestClient(app) as client:
-        # Unlock code MUST never leak via /api/health, /api/auth/me, or /studio HTML
-        assert unlock not in client.get("/api/health").text
-        assert unlock not in client.get("/api/auth/me").text
-        assert unlock not in client.get("/studio").text
-
-        # Unauthenticated localhost API + spoofed client headers MUST be rejected (403)
-        for hdrs in (
-            {},
-            {"X-VeriPR-Client": "vscode"},
-            {"X-VeriPR-Client": "studio"},
-            {"X-VeriPR-Client": "studio_ui"},
-        ):
-            r_ch = client.post(f"/api/runs/{run.run_id}/findings/{finding.id}/approval-challenge", headers=hdrs)
-            assert r_ch.status_code == 403, hdrs
-            r_dec = client.post(
-                f"/api/runs/{run.run_id}/findings/{finding.id}/decision",
-                headers=hdrs,
-                json={"decision": "approved", "reason": "spoof"},
-            )
-            assert r_dec.status_code == 403, hdrs
-
-        # Wrong unlock code rejected (401)
-        assert client.post("/api/auth/ui-session", json={"unlock_code": "wrong-code"}).status_code == 401
-
-        # Reject/dismiss still works without interactive approval unlock
-        r_rej = client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/decision",
-            json={"decision": "rejected", "reason": "not relevant"},
-        )
-        assert r_rej.status_code == 200
-        assert store.get_run(run.run_id).findings[0].human_decision == "rejected"  # type: ignore[union-attr]
-
-        # Reset to pending, unlock interactive UI session, then complete real challenge -> apply -> replay rejected
-        r_obj = store.get_run(run.run_id)
-        assert r_obj is not None
-        r_obj.findings[0].human_decision = "pending"
-        store.save_run(r_obj)
-
-        _unlock_local_ui(client, app)
-
-        # Missing challenge fields rejected (400)
-        assert client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/decision",
-            json={"decision": "approved", "reason": "skip challenge"},
-        ).status_code == 400
-
-        # Valid challenge -> confirm -> single-use token
-        chal = client.post(f"/api/runs/{run.run_id}/findings/{finding.id}/approval-challenge").json()
-        # Wrong confirm code rejected (409)
-        assert client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/decision",
-            json={
-                "decision": "approved",
-                "challenge_id": chal["challenge_id"],
-                "confirm_code": "BADCOD",
-                "patch_hash": chal["patch_hash"],
-            },
-        ).status_code == 409
-
-        dec = client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/decision",
-            json={
-                "decision": "approved",
-                "reason": "Confirmed by human",
-                "challenge_id": chal["challenge_id"],
-                "confirm_code": chal["confirm_code"],
-                "patch_hash": chal["patch_hash"],
-            },
-        )
-        assert dec.status_code == 200
-        body = dec.json()
-        token = body["approval_token"]
-        assert token.startswith("vpra_")
-        assert body["findings"][0]["human_decision_source"] == "studio_ui"
-        assert body["findings"][0]["approved_patch_hash"] == compute_patch_hash(finding)
-
-        # Replaying the consumed challenge is rejected (409)
-        assert client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/decision",
-            json={
-                "decision": "approved",
-                "challenge_id": chal["challenge_id"],
-                "confirm_code": chal["confirm_code"],
-                "patch_hash": chal["patch_hash"],
-            },
-        ).status_code == 409
-
-        # Applying without token or with forged token fails closed (409)
-        assert client.post(f"/api/runs/{run.run_id}/findings/{finding.id}/apply", json={}).status_code == 409
-        assert client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/apply",
-            json={"approval_token": "vpra_fake.secret"},
-        ).status_code == 409
-
-        # Legitimate apply succeeds once
-        ok_apply = client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/apply",
-            json={"approval_token": token},
-        )
-        assert ok_apply.status_code == 200
-        assert "return 0 if b == 0 else a / b" in (repo / "calc.py").read_text(encoding="utf-8")
-
-        # Replaying the consumed approval_token is rejected (409)
-        replay_apply = client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/apply",
-            json={"approval_token": token},
-        )
-        assert replay_apply.status_code == 409
-
-
-def test_bearer_api_key_cannot_approve_and_patch_tamper_expiry_cross_binding_rejected(tmp_path: Path, monkeypatch) -> None:
+def test_api_key_session_cannot_self_approve_and_spoofed_headers_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VERIPR_API_KEYS", "alice:tok_alice,bob:tok_bob")
     monkeypatch.setenv("VERIPR_DISABLE_RATE_LIMIT", "1")
-    db_path, repo, store, run, finding = _seed_verified_repo(tmp_path, owner_id="alice")
+    _, db_path, _, run = _seed_verified_run(tmp_path, owner_id="alice")
     app = create_app(db_path=db_path)
+    client = TestClient(app)
 
-    with TestClient(app) as client:
-        # Local UI unlock is disabled when multi-user API keys are configured
-        assert client.post("/api/auth/ui-session", json={"unlock_code": "anything"}).status_code == 403
+    # Spoofed client header & raw Bearer API key blocked
+    assert client.post(
+        f"/api/runs/{run.run_id}/findings/f-1/approval-challenge",
+        headers={"Authorization": "Bearer tok_alice", "X-VeriPR-Client": "vscode"},
+    ).status_code == 403
 
-        # Raw Bearer / header API key MUST NOT approve or mint challenges (403)
-        assert client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/approval-challenge",
-            headers={"Authorization": "Bearer tok_alice", "X-VeriPR-Client": "vscode"},
-        ).status_code == 403
-        assert client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/decision",
-            headers={"X-VeriPR-Token": "tok_alice"},
-            json={"decision": "approved"},
-        ).status_code == 403
+    # API-key login creates session_kind="api_key" (NOT interactive!)
+    login = client.post("/api/auth/login", json={"token": "tok_alice"})
+    assert login.status_code == 200
+    assert login.json()["session_kind"] == "api_key"
 
-        # Sign in via /api/auth/login (cookie session)
-        assert client.post("/api/auth/login", json={"token": "tok_alice"}).status_code == 200
-        chal = client.post(f"/api/runs/{run.run_id}/findings/{finding.id}/approval-challenge").json()
-        dec = client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/decision",
+    # Without enrolled WebAuthn passkey, API-key session MUST fail closed (403)
+    ch_fail = client.post(f"/api/runs/{run.run_id}/findings/f-1/approval-challenge")
+    assert ch_fail.status_code == 403
+    assert "webauthn" in ch_fail.json()["detail"].lower()
+
+    # API-key session cannot enroll a fake device_key either
+    _, pub_pem = generate_p256_keypair_pem()
+    assert client.post(
+        "/api/auth/approval-credentials/device-key",
+        json={"public_key_pem": pub_pem, "label": "Sneaky"},
+    ).status_code == 403
+
+    # API-key session cannot self-enroll a WebAuthn passkey without out-of-band enrollment_secret!
+    assert client.post(
+        "/api/auth/approval-credentials/webauthn/register/options",
+        json={"label": "Sneaky Passkey"},
+    ).status_code == 403
+    assert client.post(
+        "/api/cloud/approval-credentials/webauthn/register/options",
+        json={"label": "Sneaky Cloud Passkey"},
+    ).status_code == 403
+    # Reusing the API key itself as enrollment_secret must ALSO fail (403)
+    assert client.post(
+        "/api/auth/approval-credentials/webauthn/register/options",
+        json={"label": "Reuse API Key", "enrollment_secret": "tok_alice"},
+    ).status_code == 403
+
+    # Local unlock secret is NEVER leaked in /api/health or /api/auth/me
+    assert "unlock" not in str(client.get("/api/health").json()).lower()
+    assert "unlock" not in str(client.get("/api/auth/me").json()).lower()
+
+
+def test_webauthn_step_up_blocks_uv0_bad_origin_rollback_replay_and_cross_channel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VERIPR_API_KEYS", "alice:tok_alice,bob:tok_bob")
+    monkeypatch.setenv("VERIPR_DISABLE_RATE_LIMIT", "1")
+    repo, db_path, store, run = _seed_verified_run(tmp_path, owner_id="alice")
+    app = create_app(db_path=db_path)
+    alice = TestClient(app)
+    assert alice.post("/api/auth/login", json={"token": "tok_alice"}).status_code == 200
+
+    auth = FakeWebAuthnAuthenticator()
+    # Must fail without out-of-band enrollment_secret
+    assert alice.post("/api/auth/approval-credentials/webauthn/register/options", json={"label": "NoSecret"}).status_code == 403
+    enroll_webauthn_on_client(alice, auth, enrollment_secret=app.state.approval_enroll_secret)
+
+    # Challenge NEVER returns any confirmation secret/code
+    ch_resp = alice.post(f"/api/runs/{run.run_id}/findings/f-1/approval-challenge")
+    assert ch_resp.status_code == 200
+    ch = ch_resp.json()
+    assert "confirm_code" not in ch
+    assert ch["require_webauthn_only"] is True
+
+    # UV=0 assertion rejected (UP alone is NOT enough!)
+    bad_uv = auth.assertion_proof(ch["canonical_message"], uv=False, up=True)
+    r_uv = alice.post(
+        f"/api/runs/{run.run_id}/findings/f-1/decision",
+        json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": bad_uv},
+    )
+    assert r_uv.status_code == 409
+    assert "uv" in r_uv.json()["detail"].lower()
+
+    # Wrong origin rejected
+    bad_orig = auth.assertion_proof(ch["canonical_message"], origin="https://evil.example")
+    assert alice.post(
+        f"/api/runs/{run.run_id}/findings/f-1/decision",
+        json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": bad_orig},
+    ).status_code == 409
+
+    # Valid UV=1 assertion succeeds (3rd attempt before lockout — wait, 2 failures so far, max=3!)
+    good_proof = auth.assertion_proof(ch["canonical_message"], uv=True, up=True)
+    ok_dec = alice.post(
+        f"/api/runs/{run.run_id}/findings/f-1/decision",
+        json={"decision": "approved", "reason": "Passkey verified", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": good_proof},
+    )
+    assert ok_dec.status_code == 200, ok_dec.text
+    approval_token = ok_dec.json()["approval_token"]
+
+    # Sign-count rollback rejected on a fresh challenge
+    ch2 = alice.post(f"/api/runs/{run.run_id}/findings/f-1/approval-challenge").json()
+    rollback_proof = auth.assertion_proof(ch2["canonical_message"], sign_count=1)
+    r_rb = alice.post(
+        f"/api/runs/{run.run_id}/findings/f-1/decision",
+        json={"decision": "approved", "challenge_id": ch2["challenge_id"], "patch_hash": ch2["patch_hash"], "approval_proof": rollback_proof},
+    )
+    assert r_rb.status_code == 409
+    assert "sign_count" in r_rb.json()["detail"].lower()
+
+    # Cross-session (different channel_id) cannot consume alice's approval_token!
+    alice_other = TestClient(app)
+    assert alice_other.post("/api/auth/login", json={"token": "tok_alice"}).status_code == 200
+    r_cross_sess = alice_other.post(
+        f"/api/runs/{run.run_id}/findings/f-1/apply",
+        json={"approval_token": approval_token},
+    )
+    assert r_cross_sess.status_code == 409
+    assert "different session or device" in r_cross_sess.json()["detail"].lower()
+
+    # Patch tampering after approval rejected even on same session
+    saved = store.get_run(run.run_id, owner_id="alice")
+    assert saved is not None
+    orig_patch = saved.findings[0].patch_diff
+    saved.findings[0].patch_diff = orig_patch + "\n# tampered\n"
+    store.save_run(saved)
+    r_tamper = alice.post(f"/api/runs/{run.run_id}/findings/f-1/apply", json={"approval_token": approval_token})
+    assert r_tamper.status_code == 409
+    assert "hash mismatch" in r_tamper.json()["detail"].lower()
+
+    # Restore patch, apply succeeds once on original session, replay fails
+    saved.findings[0].patch_diff = orig_patch
+    store.save_run(saved)
+    r_apply = alice.post(f"/api/runs/{run.run_id}/findings/f-1/apply", json={"approval_token": approval_token})
+    assert r_apply.status_code == 200, r_apply.text
+    r_replay = alice.post(f"/api/runs/{run.run_id}/findings/f-1/apply", json={"approval_token": approval_token})
+    assert r_replay.status_code == 409
+    assert "current=applied" in r_replay.json()["detail"].lower()
+    # Direct authorization replay check also rejects the consumed token
+    _, replay_err = store.consume_patch_authorization(
+        approval_token,
+        owner_id="alice",
+        run_id=run.run_id,
+        finding_id="f-1",
+        patch_hash=compute_patch_hash(saved.findings[0]),
+    )
+    assert "already been used" in replay_err.lower()
+
+
+def test_paired_device_runs_decide_alone_cannot_approve_and_biometric_key_enforced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VERIPR_API_KEYS", "alice:tok_alice")
+    monkeypatch.setenv("VERIPR_DISABLE_RATE_LIMIT", "1")
+    _, db_path, _, _ = _seed_verified_run(tmp_path, owner_id="alice")
+    with TestClient(create_app(db_path=db_path)) as client:
+        cp: ControlPlaneStore = client.app.state.control_plane  # type: ignore[attr-defined]
+        patch_diff = "--- a/calc.py\n+++ b/calc.py\n@@ -1,1 +1,1 @@\n-x=1\n+x=2\n"
+        cp.save_synced_run(
+            "alice",
+            "dev-work",
+            SyncedRunPayload(
+                run_id="run_cp_1",
+                owner_id="alice",
+                device_id="dev-work",
+                repo_name="repo",
+                target_label="ws",
+                created_at=datetime.now(timezone.utc).isoformat(),
+                model="stub",
+                verified_count=1,
+                findings=[
+                    SyncedFindingSummary(
+                        id="f-1",
+                        path="calc.py",
+                        title="Bug",
+                        content="desc",
+                        status="verified",
+                        patch_diff=patch_diff,
+                        patch_valid=True,
+                        sandbox_mode="docker",
+                        sandbox_ran=True,
+                        sandbox_ok=True,
+                        sandbox_status="verified",
+                    )
+                ],
+            ),
+        )
+
+        # Device A: paired WITH runs:decide + runs:apply, WITHOUT approval key -> MUST fail closed
+        p1 = client.post(
+            "/api/cloud/pairing/start",
+            headers={"Authorization": "Bearer tok_alice"},
+            json={"device_name": "UnkeyedPhone", "platform": "android", "requested_scopes": ["runs:read", "runs:decide", "runs:apply", "jobs:create"]},
+        ).json()
+        d1 = client.post("/api/cloud/pairing/complete", json={"pairing_code": p1["pairing_code"], "capabilities": {}, "allowed_repos": []}).json()
+        hdr1 = {"Authorization": f"Bearer {d1['device_token']}"}
+        r_no_key = client.post("/api/cloud/runs/run_cp_1/findings/f-1/approval-challenge", headers=hdr1)
+        assert r_no_key.status_code == 403
+        assert "runs:decide scope alone cannot prove human presence" in r_no_key.json()["detail"].lower()
+
+        # Device A cannot self-register a WebAuthn passkey or device_key using its device token
+        assert client.post("/api/cloud/approval-credentials/webauthn/register/options", headers=hdr1, json={"label": "x"}).status_code == 403
+
+        # Device B: paired WITH biometric-required P-256 device key
+        priv_pem, pub_pem = generate_p256_keypair_pem()
+        p2 = client.post(
+            "/api/cloud/pairing/start",
+            headers={"Authorization": "Bearer tok_alice"},
+            json={"device_name": "BiometricPhone", "platform": "android", "requested_scopes": ["runs:read", "runs:decide", "runs:apply", "jobs:create"]},
+        ).json()
+        d2 = client.post(
+            "/api/cloud/pairing/complete",
             json={
-                "decision": "approved",
-                "challenge_id": chal["challenge_id"],
-                "confirm_code": chal["confirm_code"],
-                "patch_hash": chal["patch_hash"],
+                "pairing_code": p2["pairing_code"],
+                "capabilities": {},
+                "allowed_repos": [],
+                "approval_public_key_pem": pub_pem,
+                "approval_require_biometric": True,
+                "approval_key_label": "Android Biometric Key",
             },
         ).json()
-        token = dec["approval_token"]
+        hdr2 = {"Authorization": f"Bearer {d2['device_token']}"}
+        ch = client.post("/api/cloud/runs/run_cp_1/findings/f-1/approval-challenge", headers=hdr2).json()
+        cred_id = ch["allowed_credentials"][0]["credential_id"]
 
-        # Cross-owner / cross-run / cross-finding validation MUST fail
-        _, err_owner = store.validate_patch_authorization(
-            token, owner_id="bob", run_id=run.run_id, finding_id=finding.id, patch_hash=chal["patch_hash"]
+        # Non-biometric confirmation_method rejected
+        bad_bio = make_device_key_proof(priv_pem, cred_id, ch["canonical_message"], confirmation_method="os_dialog")
+        assert client.post(
+            "/api/cloud/runs/run_cp_1/findings/f-1/decision",
+            headers=hdr2,
+            json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": bad_bio},
+        ).status_code == 409
+
+        # user_presence_confirmed=False rejected
+        bad_up = make_device_key_proof(priv_pem, cred_id, ch["canonical_message"], user_presence_confirmed=False, confirmation_method="biometric")
+        assert client.post(
+            "/api/cloud/runs/run_cp_1/findings/f-1/decision",
+            headers=hdr2,
+            json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": bad_up},
+        ).status_code == 409
+
+        # 3rd bad attempt locks out the challenge permanently (even a valid signature fails after lockout!)
+        wrong_priv, _ = generate_p256_keypair_pem()
+        bad_sig = make_device_key_proof(wrong_priv, cred_id, ch["canonical_message"], confirmation_method="biometric")
+        r_lock = client.post(
+            "/api/cloud/runs/run_cp_1/findings/f-1/decision",
+            headers=hdr2,
+            json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": bad_sig},
         )
-        assert err_owner
-        _, err_run = store.validate_patch_authorization(
-            token, owner_id="alice", run_id="run_other", finding_id=finding.id, patch_hash=chal["patch_hash"]
+        assert r_lock.status_code == 409
+        assert "locked out" in r_lock.json()["detail"].lower()
+
+        good_after_lock = make_device_key_proof(priv_pem, cred_id, ch["canonical_message"], confirmation_method="biometric")
+        assert client.post(
+            "/api/cloud/runs/run_cp_1/findings/f-1/decision",
+            headers=hdr2,
+            json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": good_after_lock},
+        ).status_code == 409
+
+        # Fresh challenge + valid biometric signature succeeds
+        ch2 = client.post("/api/cloud/runs/run_cp_1/findings/f-1/approval-challenge", headers=hdr2).json()
+        good_bio = make_device_key_proof(priv_pem, cred_id, ch2["canonical_message"], confirmation_method="biometric")
+        r_ok = client.post(
+            "/api/cloud/runs/run_cp_1/findings/f-1/decision",
+            headers=hdr2,
+            json={"decision": "approved", "challenge_id": ch2["challenge_id"], "patch_hash": ch2["patch_hash"], "approval_proof": good_bio},
         )
-        assert err_run
-        _, err_finding = store.validate_patch_authorization(
-            token, owner_id="alice", run_id=run.run_id, finding_id="f-other", patch_hash=chal["patch_hash"]
-        )
-        assert err_finding
-
-        # 1-byte patch modification invalidates approval
-        tampered_run = store.get_run(run.run_id, owner_id="alice")
-        assert tampered_run is not None
-        tampered_run.findings[0].patch_diff += " "
-        store.save_run(tampered_run)
-        tamper_res = client.post(
-            f"/api/runs/{run.run_id}/findings/{finding.id}/apply",
-            json={"approval_token": token},
-        )
-        assert tamper_res.status_code == 409
-        assert "hash mismatch" in tamper_res.json()["detail"].lower()
-
-        # Expired authorization token rejected
-        fresh_approved = store.get_run(run.run_id, owner_id="alice")
-        assert fresh_approved is not None
-        approved_f = fresh_approved.findings[0]
-        approved_f.patch_diff = finding.patch_diff
-        expired_iso = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
-        with store._session() as conn:
-            conn.execute("UPDATE patch_authorizations SET expires_at = ?", (expired_iso,))
-        ok_exp, msg_exp = apply_approved_patch(
-            repo,
-            approved_f,
-            approval_token=token,
-            memory=store,
-            owner_id="alice",
-            run_id=run.run_id,
-            require_authorization=True,
-        )
-        assert ok_exp is False
-        assert "expired" in msg_exp.lower()
+        assert r_ok.status_code == 200, r_ok.text
+        assert r_ok.json()["approval_proof_type"] == "device_key"
 
 
-def test_cli_and_mcp_cannot_manufacture_approval(tmp_path: Path, capsys) -> None:
-    db_path, repo, store, run, finding = _seed_verified_repo(tmp_path)
+def test_cli_and_mcp_cannot_manufacture_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, db_path, store, run = _seed_verified_run(tmp_path)
+    monkeypatch.setenv("VERIPR_DB_PATH", str(db_path))
 
-    # CLI decide --decision approved refused unconditionally
-    rc_dec = cli_main(["--db", str(db_path), "decide", run.run_id, finding.id, "--decision", "approved"])
-    assert rc_dec == 2
-    assert "refusing scripted cli approval" in capsys.readouterr().err.lower()
-    assert store.get_run(run.run_id).findings[0].human_decision == "pending"  # type: ignore[union-attr]
+    assert cli_main(["decide", run.run_id, "f-1", "--decision", "approved"]) == 2
+    assert cli_main(["apply-patch", run.run_id, "f-1", "--approve"]) == 2
+    reloaded = store.get_run(run.run_id)
+    assert reloaded is not None and reloaded.findings[0].human_decision == "pending"
 
-    # CLI apply-patch --approve refused unconditionally
-    rc_app = cli_main(["--db", str(db_path), "apply-patch", run.run_id, finding.id, "--approve"])
-    assert rc_app == 2
-    assert "disabled" in capsys.readouterr().err.lower()
-
-    # CLI apply-patch without token refused
-    rc_no_tok = cli_main(["--db", str(db_path), "apply-patch", run.run_id, finding.id])
-    assert rc_no_tok == 1
-    assert "approval" in capsys.readouterr().err.lower()
-
-    # MCP decide approval refused AND apply without token refused
     mcp = McpServer(db_path=db_path)
-    m_dec = mcp.handle_message({
+    res_dec = mcp.handle_message({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": "veripr_decide_finding", "arguments": {"run_id": run.run_id, "finding_id": finding.id, "decision": "approved"}},
+        "params": {"name": "veripr_decide_finding", "arguments": {"run_id": run.run_id, "finding_id": "f-1", "decision": "approved"}},
     })
-    assert m_dec is not None and m_dec["result"]["isError"] is True
-    payload = json.loads(m_dec["result"]["content"][0]["text"])
-    assert "cli_hint" not in payload
-    assert payload["requires_human_approval"] is True
-
-    m_app = mcp.handle_message({
+    assert res_dec is not None and res_dec["result"]["isError"] is True
+    res_app = mcp.handle_message({
         "jsonrpc": "2.0",
         "id": 2,
         "method": "tools/call",
-        "params": {"name": "veripr_apply_patch", "arguments": {"run_id": run.run_id, "finding_id": finding.id}},
+        "params": {"name": "veripr_apply_patch", "arguments": {"run_id": run.run_id, "finding_id": "f-1"}},
     })
-    assert m_app is not None and m_app["result"]["isError"] is True
+    assert res_app is not None and res_app["result"]["isError"] is True

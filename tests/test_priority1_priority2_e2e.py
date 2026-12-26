@@ -90,7 +90,17 @@ class _StubReviewBackend:
         )
 
 
-def _pair_device(client: TestClient, user_token: str, name: str, platform: str, scopes: list[str], allowed_repos: list[str] | None = None) -> tuple[str, str]:
+def _pair_device(
+    client: TestClient,
+    user_token: str,
+    name: str,
+    platform: str,
+    scopes: list[str],
+    allowed_repos: list[str] | None = None,
+    *,
+    approval_public_key_pem: str = "",
+    approval_require_biometric: bool = False,
+) -> tuple[str, str]:
     start = client.post(
         "/api/cloud/pairing/start",
         headers={"Authorization": f"Bearer {user_token}"},
@@ -103,6 +113,8 @@ def _pair_device(client: TestClient, user_token: str, name: str, platform: str, 
             "pairing_code": start.json()["pairing_code"],
             "capabilities": {"git": platform == "windows", "docker": False},
             "allowed_repos": allowed_repos or [],
+            "approval_public_key_pem": approval_public_key_pem,
+            "approval_require_biometric": approval_require_biometric,
         },
     )
     assert done.status_code == 200
@@ -283,12 +295,23 @@ def test_durable_reconnect_recovery_retry_bounds_and_event_dedupe(tmp_path: Path
     with TestClient(create_app(db_path=db)) as client:
         worker_id, worker_tok = _pair_device(client, "tok_alice", "Desktop", "windows", ["worker:execute", "jobs:read"])
 
-        # Create job while desktop is offline -> stays durably queued
-        j = client.post(
+        # Offline desktop job creation over HTTP is now rejected fail-closed (409)
+        r_off = client.post(
             "/api/cloud/jobs",
             headers={"Authorization": "Bearer tok_alice"},
             json={"job_type": "review_local", "execution_target": "local_desktop", "target_device_id": worker_id, "repo_path": str(tmp_path)},
-        ).json()
+        )
+        assert r_off.status_code == 409
+
+        # Seed a previously persisted queued job directly in SQLite to test reconnect recovery & dedupe
+        cp_seed = ControlPlaneStore(db)
+        j = cp_seed.create_job(
+            owner_id="alice",
+            job_type="review_local",
+            execution_target="local_desktop",
+            target_device_id=worker_id,
+            payload={"repo_path": str(tmp_path)},
+        ).model_dump()
         assert j["status"] == "queued"
 
         # Attempt 1: desktop connects, gets queued job automatically, sends duplicate event_id, then disconnects mid-job
@@ -359,6 +382,9 @@ def test_end_to_end_phone_to_desktop_review_approval_and_mcp_gate(tmp_path: Path
     save_allowed_repos([str(repo_dir)], cfg_file)
     db = tmp_path / "e2e_full.db"
     memory = VeriPRMemoryStore(db)
+    from tests._step_up_helpers import generate_p256_keypair_pem, make_device_key_proof
+
+    phone_priv, phone_pub = generate_p256_keypair_pem()
     with TestClient(create_app(db_path=db)) as client:
         worker_id, worker_tok = _pair_device(client, "tok_alice", "Alice PC", "windows", ["worker:execute"], [str(repo_dir)])
         _, phone_tok = _pair_device(
@@ -367,6 +393,8 @@ def test_end_to_end_phone_to_desktop_review_approval_and_mcp_gate(tmp_path: Path
             "Alice Android",
             "android",
             ["devices:read", "jobs:read", "jobs:create", "runs:read", "runs:decide", "notifications:read"],
+            approval_public_key_pem=phone_pub,
+            approval_require_biometric=True,
         )
         phone_hdr = {"Authorization": f"Bearer {phone_tok}"}
 
@@ -431,13 +459,14 @@ def test_end_to_end_phone_to_desktop_review_approval_and_mcp_gate(tmp_path: Path
             })
             assert mcp_app is not None and mcp_app["result"]["isError"] is True
 
-            # Phone approves via trusted Cloud UI challenge/confirm -> desktop applies decision with cloud_ui provenance
+            # Phone approves via biometric-signed device key -> desktop applies decision with cloud_ui provenance
             c_chal = client.post(
                 f"/api/cloud/runs/{run_id}/findings/{finding_id}/approval-challenge",
                 headers=phone_hdr,
             )
             assert c_chal.status_code == 200
             ch = c_chal.json()
+            cred_id = ch["allowed_credentials"][0]["credential_id"]
             dec_resp = client.post(
                 f"/api/cloud/runs/{run_id}/findings/{finding_id}/decision",
                 headers=phone_hdr,
@@ -445,8 +474,8 @@ def test_end_to_end_phone_to_desktop_review_approval_and_mcp_gate(tmp_path: Path
                     "decision": "approved",
                     "reason": "Reviewed on Android",
                     "challenge_id": ch["challenge_id"],
-                    "confirm_code": ch["confirm_code"],
                     "patch_hash": ch["patch_hash"],
+                    "approval_proof": make_device_key_proof(phone_priv, cred_id, ch["canonical_message"], confirmation_method="biometric"),
                 },
             )
             assert dec_resp.status_code == 200

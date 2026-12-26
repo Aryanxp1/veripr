@@ -71,6 +71,10 @@ export interface PairingCompleteRequest {
   pairing_code: string;
   capabilities: DeviceCapabilities;
   allowed_repos: string[];
+  approval_public_key_pem?: string;
+  approval_key_algorithm?: string;
+  approval_require_biometric?: boolean;
+  approval_key_label?: string;
 }
 
 export interface DeviceRecord {
@@ -93,6 +97,16 @@ export interface PairingCompleteResponse {
   cloud_url: string;
 }
 
+export interface ApprovalProofPayload {
+  proof_type: 'webauthn' | 'device_key';
+  credential_id: string;
+  signature_b64: string;
+  authenticator_data_b64?: string;
+  client_data_json_b64?: string;
+  user_presence_confirmed?: boolean;
+  confirmation_method?: 'biometric' | 'os_dialog' | 'hardware_key' | '';
+}
+
 export interface JobCreateRequest {
   job_type: JobType;
   execution_target: ExecutionTarget;
@@ -106,6 +120,7 @@ export interface JobCreateRequest {
   decision?: 'approved' | 'rejected' | null;
   reason?: string;
   approval_token?: string;
+  idempotency_key?: string;
 }
 
 export interface JobEvent {
@@ -169,6 +184,16 @@ export interface SyncedFindingSummary {
   sandbox_mode: string;
   sandbox_summary: string;
   filter_reason: string;
+  evidence_tier?: 'reproduced_regression' | 'confirmed_bug' | 'plausible_risk' | 'speculative';
+  confidence?: number;
+  calibrated_confidence?: number | null;
+  regression_verification_status?:
+    | 'reproduced_fail_to_pass'
+    | 'failed_on_buggy_only'
+    | 'passed_on_buggy'
+    | 'unsupported'
+    | 'unavailable'
+    | 'not_run';
 }
 
 export interface SyncedRunPayload {

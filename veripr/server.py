@@ -52,7 +52,8 @@ from .evaluation import evaluate_finding
 from .github_bridge import apply_approved_patch, fetch_github_pr_diff, post_github_pr_comment, resolve_target_input
 from .paths import resolve_veripr_home
 from .memory import VeriPRMemoryStore
-from .models import ApprovalSource, Finding, ReviewRun, compute_finding_patch_hash, compute_patch_hash
+from .approval_auth import verify_webauthn_registration
+from .models import ApprovalProofPayload, ApprovalSource, Finding, ReviewRun, compute_finding_patch_hash, compute_patch_hash
 from .observatory_proxy import forward_trajectdb_request, is_allowed_host, is_desktop_ui_origin, is_same_origin_request
 from .remote_worker import RemoteJobWorker, execute_remote_pr_job, validate_remote_pr_ref
 from .reporting import build_compare_payload, render_export_html, render_export_sarif
@@ -63,7 +64,9 @@ from .security import (
     AuthPrincipal,
     InMemoryRateLimiter,
     SESSION_COOKIE_NAME,
+    SQLiteRateLimiter,
     auth_is_required,
+    channel_id_for_principal,
     classify_rate_limit_bucket,
     configured_user_tokens,
     create_session_token,
@@ -133,8 +136,33 @@ class DecisionRequest(BaseModel):
     decision: Literal["approved", "rejected"]
     reason: str = ""
     challenge_id: str = Field(default="", max_length=128)
-    confirm_code: str = Field(default="", max_length=64)
     patch_hash: str = Field(default="", max_length=128)
+    approval_proof: ApprovalProofPayload | None = None
+
+
+class WebAuthnRegOptionsRequest(BaseModel):
+    label: str = Field(default="Passkey", max_length=120)
+    enrollment_secret: str = Field(default="", max_length=512)
+
+
+class WebAuthnRegVerifyRequest(BaseModel):
+    challenge_id: str = Field(..., min_length=1, max_length=128)
+    client_data_json_b64: str = Field(..., min_length=1, max_length=8192)
+    attestation_object_b64: str = Field(default="", max_length=16384)
+    authenticator_data_b64: str = Field(default="", max_length=4096)
+    credential_id_b64: str = Field(default="", max_length=512)
+    public_key_pem: str = Field(default="", max_length=4096)
+    label: str = Field(default="Passkey", max_length=120)
+    enrollment_secret: str = Field(default="", max_length=512)
+
+
+class DeviceKeyEnrollRequest(BaseModel):
+    credential_id: str = Field(default="", max_length=256)
+    public_key_pem: str = Field(..., min_length=32, max_length=4096)
+    algorithm: str = Field(default="", max_length=32)
+    label: str = Field(default="Protected Device Key", max_length=120)
+    require_biometric: bool = False
+    unlock_code: str = Field(default="", max_length=512)
 
 
 class PostPRRequest(BaseModel):
@@ -256,6 +284,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
+        control_plane.recover_interrupted_approval_reservations()
         control_plane.recover_expired_remote_jobs(
             reason="Server startup recovered interrupted remote job."
         )
@@ -277,6 +306,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     secret_store = EncryptedSecretStore()
     device_bridge = LocalDeviceBridge(memory, secret_store)
     limiter = InMemoryRateLimiter()
+    persistent_limiter = SQLiteRateLimiter(memory.db_path)
     tdb_cache_lock = threading.Lock()
     tdb_status_cache: dict[str, Any] = {"url": "", "ts": 0.0, "data": None}
 
@@ -298,45 +328,108 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app.state.secret_store = secret_store
     app.state.device_bridge = device_bridge
     app.state.remote_worker = remote_worker
+    app.state.persistent_limiter = persistent_limiter
     local_ui_unlock_code = (
         ""
         if (public_deploy or configured_user_tokens())
         else ((os.getenv("VERIPR_UI_APPROVAL_SECRET") or "").strip() or secrets.token_urlsafe(24))
     )
     app.state.local_ui_unlock_code = local_ui_unlock_code
+    configured_enroll_secret = (os.getenv("VERIPR_APPROVAL_ENROLL_SECRET") or "").strip()
+    approval_enroll_secret = configured_enroll_secret or secrets.token_urlsafe(24)
+    app.state.approval_enroll_secret = approval_enroll_secret
 
-    def _require_trusted_ui_approval_channel(request: Request) -> tuple[AuthPrincipal, ApprovalSource]:
+    def _require_webauthn_enrollment_authority(request: Request, supplied_secret: str) -> AuthPrincipal:
+        import hmac as _hmac
+
         principal: AuthPrincipal | None = getattr(request.state, "principal", None)
         if principal is None:
             raise HTTPException(status_code=401, detail="Authentication required.")
-        if principal.auth_method == "session":
-            return principal, "studio_ui"
         if principal.auth_method == "desktop":
-            return principal, "desktop_ui"
+            return principal
+        if principal.auth_method == "session" and principal.session_kind == "interactive" and not configured_user_tokens() and not is_public_deployment():
+            return principal
+        if principal.auth_method == "session":
+            expected = str(getattr(app.state, "approval_enroll_secret", "") or "")
+            user_tokens = set(configured_user_tokens().values())
+            cand = (supplied_secret or "").strip()
+            if expected and cand and cand not in user_tokens and _hmac.compare_digest(cand, expected):
+                return principal
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "API-key sessions cannot self-enroll WebAuthn passkeys. Provide the separate out-of-band "
+                    "enrollment_secret (VERIPR_APPROVAL_ENROLL_SECRET) to bind a hardware/OS passkey."
+                ),
+            )
+        raise HTTPException(
+            status_code=403,
+            detail="WebAuthn passkey enrollment requires an interactive UI session, desktop sidecar, or session with out-of-band enrollment_secret.",
+        )
+
+    def _allowed_webauthn_rp_and_origins(request: Request) -> tuple[str, set[str]]:
+        raw_host = (request.headers.get("host") or "127.0.0.1").split(":", 1)[0].strip().lower()
+        rp_id = raw_host or "127.0.0.1"
+        origins: set[str] = set()
+        req_origin = (request.headers.get("origin") or "").strip().lower().rstrip("/")
+        if req_origin and is_same_origin_request(request):
+            origins.add(req_origin)
+        full_host = (request.headers.get("host") or rp_id).strip().lower()
+        origins.add(f"{request.url.scheme}://{full_host}".rstrip("/"))
+        if rp_id in {"127.0.0.1", "localhost", "testserver"}:
+            origins.update({
+                f"http://{full_host}",
+                f"https://{full_host}",
+                "http://127.0.0.1:8787",
+                "http://localhost:8787",
+                "http://localhost:3030",
+                "http://127.0.0.1:3030",
+                "http://testserver",
+                "https://testserver",
+            })
+        return rp_id, origins
+
+    def _require_trusted_ui_approval_channel(request: Request) -> tuple[AuthPrincipal, ApprovalSource, str, bool]:
+        """Returns (principal, ui_source, channel_id, require_webauthn_only)."""
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        channel_id = channel_id_for_principal(principal)
+        if principal.auth_method == "desktop":
+            return principal, "desktop_ui", channel_id, False
+        if principal.auth_method == "session":
+            if principal.session_kind == "interactive" and not configured_user_tokens() and not is_public_deployment():
+                return principal, "studio_ui", channel_id, False
+            # API-key-derived session can NEVER independently approve; requires WebAuthn UV=1 passkey assertion.
+            return principal, "studio_ui", channel_id, True
         raise HTTPException(
             status_code=403,
             detail=(
-                "Human patch approval requires an authenticated interactive UI session "
-                "(cookie session via /api/auth/login or /api/auth/ui-session, or desktop sidecar). "
-                "Direct API keys, unauthenticated localhost calls, and spoofed client headers are rejected."
+                "Human patch approval requires an authenticated interactive UI session or a WebAuthn passkey "
+                "(UV=1). Direct API keys, unauthenticated localhost calls, and spoofed client headers are rejected."
             ),
         )
 
-    def _require_trusted_cloud_approval_channel(request: Request) -> AuthPrincipal:
+    def _require_trusted_cloud_approval_channel(request: Request) -> tuple[AuthPrincipal, str, bool]:
+        """Returns (principal, channel_id, require_webauthn_only)."""
         principal: AuthPrincipal | None = getattr(request.state, "principal", None)
         if principal is None:
             raise HTTPException(status_code=401, detail="Authentication required.")
+        channel_id = channel_id_for_principal(principal)
         if principal.auth_method == "device":
             if "runs:decide" not in principal.scopes:
                 raise HTTPException(status_code=403, detail="Device token missing required scope: runs:decide")
-            return principal
-        if principal.auth_method in {"session", "desktop"}:
-            return principal
+            return principal, channel_id, False
+        if principal.auth_method == "desktop":
+            return principal, channel_id, False
+        if principal.auth_method == "session":
+            require_wa = (principal.session_kind != "interactive") or bool(configured_user_tokens()) or is_public_deployment()
+            return principal, channel_id, require_wa
         raise HTTPException(
             status_code=403,
             detail=(
-                "Cloud approval requires an authenticated interactive UI session or paired mobile device "
-                "with runs:decide scope; raw Bearer/header API keys cannot manufacture human approval."
+                "Cloud approval requires a WebAuthn passkey or a paired device with an enrolled hardware/biometric "
+                "approval key; raw API keys and device scopes alone cannot manufacture human approval."
             ),
         )
 
@@ -393,7 +486,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             is_public_route = (method, path) in _PUBLIC_API_ALLOWLIST or method == "OPTIONS"
             if not is_public_route and principal is None:
                 auth_lim, auth_win = rate_limit_config("auth")
-                allowed, _, retry_after = limiter.check(_rate_limit_key(request, None), "auth", auth_lim, auth_win)
+                allowed, _, retry_after = persistent_limiter.check(_rate_limit_key(request, None), "auth", auth_lim, auth_win)
                 if not allowed:
                     return JSONResponse(
                         {"detail": f"Rate limit exceeded for unauthenticated requests. Retry after {retry_after}s."},
@@ -417,7 +510,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             bucket = classify_rate_limit_bucket(method, path)
             if bucket is not None:
                 lim, win = rate_limit_config(bucket)
-                allowed, remaining, retry_after = limiter.check(_rate_limit_key(request, principal), bucket, lim, win)
+                active_limiter = persistent_limiter if bucket in {"auth", "approval", "expensive", "mutation"} else limiter
+                allowed, remaining, retry_after = active_limiter.check(_rate_limit_key(request, principal), bucket, lim, win)
                 if not allowed:
                     return JSONResponse(
                         {"detail": f"Rate limit exceeded for '{bucket}' endpoint. Retry after {retry_after}s."},
@@ -493,9 +587,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         principal = verify_token(req.token, auth_method="bearer")
         if principal is None:
             return JSONResponse({"detail": "Invalid access token."}, status_code=401)
-        tok = create_session_token(principal.user_id)
+        # Ordinary API-key login ALWAYS creates session_kind="api_key" — never qualifies as interactive approval.
+        tok = create_session_token(principal.user_id, session_kind="api_key")
         resp = JSONResponse(
-            {"ok": True, "user_id": principal.user_id, "is_admin": principal.is_admin, "auth_method": "session"}
+            {
+                "ok": True,
+                "user_id": principal.user_id,
+                "is_admin": principal.is_admin,
+                "auth_method": "session",
+                "session_kind": "api_key",
+            }
         )
         resp.set_cookie(
             key=SESSION_COOKIE_NAME,
@@ -512,13 +613,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         expected = str(getattr(app.state, "local_ui_unlock_code", "") or "")
         if not expected or is_public_deployment() or configured_user_tokens():
             return JSONResponse(
-                {"detail": "Local UI unlock is disabled on public or multi-user deployments; use /api/auth/login."},
+                {"detail": "Local UI unlock is disabled on public or multi-user deployments; use /api/auth/login + WebAuthn passkey."},
                 status_code=403,
             )
         if not _hmac.compare_digest(req.unlock_code.strip(), expected):
             return JSONResponse({"detail": "Invalid local UI unlock code."}, status_code=401)
-        tok = create_session_token("local")
-        resp = JSONResponse({"ok": True, "user_id": "local", "is_admin": True, "auth_method": "session"})
+        tok = create_session_token("local", session_kind="interactive")
+        resp = JSONResponse(
+            {"ok": True, "user_id": "local", "is_admin": True, "auth_method": "session", "session_kind": "interactive"}
+        )
         resp.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=tok,
@@ -526,6 +629,97 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             **_session_cookie_flags(request),
         )
         return resp
+
+    @app.get("/api/auth/approval-credentials")
+    def list_approval_credentials_api(request: Request) -> dict[str, object]:
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        creds = memory.list_approval_credentials(principal.user_id)
+        return {"count": len(creds), "credentials": creds}
+
+    @app.delete("/api/auth/approval-credentials/{credential_id}")
+    def revoke_approval_credential_api(credential_id: str, request: Request) -> dict[str, object]:
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        if principal.auth_method == "device":
+            raise HTTPException(status_code=403, detail="Paired devices cannot revoke approval credentials.")
+        ok = memory.revoke_approval_credential(credential_id, principal.user_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Approval credential not found.")
+        return {"ok": True, "credential_id": credential_id}
+
+    @app.post("/api/auth/approval-credentials/webauthn/register/options")
+    def webauthn_reg_options(req: WebAuthnRegOptionsRequest, request: Request) -> dict[str, object]:
+        principal = _require_webauthn_enrollment_authority(request, req.enrollment_secret)
+        rp_id, _ = _allowed_webauthn_rp_and_origins(request)
+        return memory.create_webauthn_registration_challenge(owner_id=principal.user_id, rp_id=rp_id, label=req.label)
+
+    @app.post("/api/auth/approval-credentials/webauthn/register/verify")
+    def webauthn_reg_verify(req: WebAuthnRegVerifyRequest, request: Request) -> dict[str, object]:
+        principal = _require_webauthn_enrollment_authority(request, req.enrollment_secret)
+        chal, err = memory.consume_webauthn_registration_challenge(req.challenge_id, principal.user_id)
+        if err or chal is None:
+            raise HTTPException(status_code=409, detail=err or "Invalid registration challenge.")
+        _, allowed_origins = _allowed_webauthn_rp_and_origins(request)
+        try:
+            verified = verify_webauthn_registration(
+                client_data_json_b64=req.client_data_json_b64,
+                expected_challenge_b64url=chal["challenge"],
+                expected_rp_id=chal["rp_id"],
+                allowed_origins=allowed_origins,
+                attestation_object_b64=req.attestation_object_b64,
+                authenticator_data_b64=req.authenticator_data_b64,
+                credential_id_b64=req.credential_id_b64,
+                public_key_pem=req.public_key_pem,
+            )
+            cred = memory.register_approval_credential(
+                credential_id=verified["credential_id"],
+                owner_id=principal.user_id,
+                kind="webauthn",
+                public_key_pem=verified["public_key_pem"],
+                algorithm=verified["algorithm"],
+                label=req.label or chal["label"] or "Passkey",
+                rp_id=verified["rp_id"],
+                sign_count=verified["sign_count"],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "credential": cred}
+
+    @app.post("/api/auth/approval-credentials/device-key")
+    def enroll_desktop_device_key(req: DeviceKeyEnrollRequest, request: Request) -> dict[str, object]:
+        import hmac as _hmac
+
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        if principal.auth_method == "desktop":
+            pass
+        elif principal.auth_method == "session" and principal.session_kind == "interactive" and not configured_user_tokens() and not is_public_deployment():
+            expected = str(getattr(app.state, "local_ui_unlock_code", "") or "")
+            if not expected or not _hmac.compare_digest(req.unlock_code.strip(), expected):
+                raise HTTPException(status_code=403, detail="Enrolling a local device approval key requires the out-of-band local_ui_unlock_code.")
+        else:
+            raise HTTPException(
+                status_code=403,
+                detail="Device approval keys cannot be enrolled via API-key sessions, raw bearer tokens, or paired device tokens. Use WebAuthn passkeys or pair via single-use pairing code.",
+            )
+        try:
+            cred = memory.register_approval_credential(
+                credential_id=req.credential_id or f"dkey-{secrets.token_hex(6)}",
+                owner_id=principal.user_id,
+                kind="device_key",
+                public_key_pem=req.public_key_pem,
+                algorithm=req.algorithm,
+                label=req.label,
+                device_id=channel_id_for_principal(principal),
+                require_biometric=req.require_biometric,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "credential": cred}
 
     @app.post("/api/auth/logout")
     def auth_logout(request: Request) -> JSONResponse:
@@ -544,13 +738,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/api/auth/me")
     def auth_me(request: Request) -> dict[str, object]:
         principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        creds = memory.list_approval_credentials(principal.user_id) if principal is not None else []
         return {
             "authenticated": principal is not None,
             "user_id": principal.user_id if principal is not None else None,
             "auth_method": principal.auth_method if principal is not None else None,
+            "session_kind": principal.session_kind if principal is not None else "none",
             "is_admin": bool(principal.is_admin) if principal is not None else False,
             "auth_required": auth_is_required(),
             "public_deploy": is_public_deployment(),
+            "has_webauthn_credential": any(c["kind"] == "webauthn" for c in creds),
+            "approval_credential_count": len(creds),
         }
 
     @app.get("/api/health")
@@ -1190,7 +1388,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/approval-challenge")
     def create_finding_approval_challenge(run_id: str, finding_id: str, request: Request) -> dict[str, object]:
-        principal, ui_source = _require_trusted_ui_approval_channel(request)
+        principal, ui_source, channel_id, require_webauthn_only = _require_trusted_ui_approval_channel(request)
         owner_id = principal.user_id
         run = memory.get_run(run_id, owner_id=owner_id)
         if run is None:
@@ -1200,6 +1398,25 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Finding not found")
         if finding.status != "verified":
             raise HTTPException(status_code=409, detail=f"Cannot approve finding with status={finding.status}.")
+        if require_webauthn_only:
+            creds = memory.list_approval_credentials(owner_id, kind="webauthn")
+            if not creds:
+                raise HTTPException(
+                    status_code=403,
+                    detail="API-key sessions cannot independently approve patches. Enroll a WebAuthn passkey (UV=1) first.",
+                )
+        else:
+            creds = [
+                c
+                for c in memory.list_approval_credentials(owner_id)
+                if c["kind"] == "webauthn" or not c.get("device_id") or c.get("device_id") == channel_id
+            ]
+            if not creds:
+                raise HTTPException(
+                    status_code=403,
+                    detail="No trusted step-up approval credential enrolled; register a WebAuthn passkey or protected device approval key first.",
+                )
+        rp_id, _ = _allowed_webauthn_rp_and_origins(request)
         patch_hash = compute_patch_hash(finding)
         challenge = memory.create_approval_challenge(
             owner_id=owner_id,
@@ -1207,6 +1424,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             finding_id=finding_id,
             patch_hash=patch_hash,
             ui_source=ui_source,
+            channel_id=channel_id,
+            allowed_credentials=creds,
+            rp_id=rp_id,
         )
         return {
             **challenge,
@@ -1215,6 +1435,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "path": finding.anchor.resolved_path or finding.path,
             "title": finding.title,
             "patch_diff": finding.patch_diff,
+            "require_webauthn_only": require_webauthn_only,
         }
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/decision")
@@ -1235,6 +1456,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             finding.human_decision_at = datetime.now(timezone.utc).isoformat()
             finding.human_decision_reason = req.reason
             finding.approved_patch_hash = ""
+            finding.approval_credential_id = ""
+            finding.approval_proof_type = ""
             memory.record_feedback(
                 repo_path=run.repo_path,
                 path=finding.path,
@@ -1249,25 +1472,30 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             VeriPRTrajectLayer(timeout=1.5).record_feedback_event(run, finding, "rejected", req.reason)
             return run.model_dump()
 
-        principal, ui_source = _require_trusted_ui_approval_channel(request)
+        principal, ui_source, channel_id, require_webauthn_only = _require_trusted_ui_approval_channel(request)
         if finding.status != "verified":
             raise HTTPException(status_code=409, detail=f"Cannot approve finding with status={finding.status}.")
-        if not req.challenge_id.strip() or not req.confirm_code.strip() or not req.patch_hash.strip():
+        if not req.challenge_id.strip() or not req.patch_hash.strip() or req.approval_proof is None:
             raise HTTPException(
                 status_code=400,
-                detail="Approval requires challenge_id, confirm_code, and exact patch_hash from /approval-challenge.",
+                detail="Approval requires challenge_id, exact patch_hash, and a cryptographic approval_proof (WebAuthn or protected device key).",
             )
         current_hash = compute_patch_hash(finding)
         if req.patch_hash.strip() != current_hash:
             raise HTTPException(status_code=409, detail="Patch hash mismatch; patch changed after challenge creation.")
+        _, allowed_origins = _allowed_webauthn_rp_and_origins(request)
         auth_obj, auth_err = memory.confirm_approval_challenge(
             req.challenge_id,
-            req.confirm_code,
             owner_id=principal.user_id,
             run_id=run_id,
             finding_id=finding_id,
             patch_hash=current_hash,
+            channel_id=channel_id,
             actor=principal.user_id,
+            proof=req.approval_proof.model_dump(),
+            allowed_origins=allowed_origins,
+            require_webauthn_only=require_webauthn_only,
+            device_id=channel_id if principal.auth_method == "desktop" else "",
         )
         if auth_err or auth_obj is None:
             raise HTTPException(status_code=409, detail=auth_err or "Approval challenge rejected.")
@@ -1277,6 +1505,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         finding.human_decision_at = datetime.now(timezone.utc).isoformat()
         finding.human_decision_reason = req.reason
         finding.approved_patch_hash = current_hash
+        finding.approval_credential_id = auth_obj["credential_id"]
+        finding.approval_proof_type = auth_obj["proof_type"]
         memory.record_feedback(
             repo_path=run.repo_path,
             path=finding.path,
@@ -1293,6 +1523,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         payload["approval_token"] = auth_obj["approval_token"]
         payload["approval_expires_at"] = auth_obj["expires_at"]
         payload["approved_patch_hash"] = current_hash
+        payload["approval_proof_type"] = auth_obj["proof_type"]
+        payload["approval_credential_id"] = auth_obj["credential_id"]
         return payload
 
     @app.post("/api/runs/{run_id}/findings/{finding_id}/apply")
@@ -1307,6 +1539,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 status_code=403,
                 detail="Applying patches to host repositories is disabled on public deployments.",
             )
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
         owner_id = _principal_owner_id(request)
         run = memory.get_run(run_id, owner_id=owner_id)
         if run is None:
@@ -1330,6 +1563,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             override_actor=owner_id,
             require_trusted_approval_source=True,
             approval_token=approval_token,
+            channel_id=channel_id_for_principal(principal),
             memory=memory,
             owner_id=owner_id,
             run_id=run_id,
@@ -1450,6 +1684,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 capabilities=req.capabilities,
                 allowed_repos=req.allowed_repos,
                 cloud_url=cloud_url,
+                approval_public_key_pem=req.approval_public_key_pem,
+                approval_key_algorithm=req.approval_key_algorithm,
+                approval_require_biometric=req.approval_require_biometric,
+                approval_key_label=req.approval_key_label,
             )
             return resp.model_dump()
         except ValueError as exc:
@@ -1481,6 +1719,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/cloud/jobs")
     async def cloud_create_job(req: JobCreateRequest, request: Request) -> dict[str, object]:
+        import hashlib as _hashlib
+        import uuid as _uuid
+
         principal = _require_scope(request, "jobs:create")
         owner_id = principal.user_id
 
@@ -1488,6 +1729,30 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=403, detail="Device token missing required scope: runs:apply")
         if req.job_type == "decision" and principal.auth_method == "device" and "runs:decide" not in principal.scopes:
             raise HTTPException(status_code=403, detail="Device token missing required scope: runs:decide")
+
+        idem_key = (req.idempotency_key or request.headers.get("idempotency-key") or "").strip()[:128]
+        fp_src = json.dumps(
+            {
+                "job_type": req.job_type,
+                "execution_target": req.execution_target,
+                "target_device_id": req.target_device_id or "",
+                "repo_path": req.repo_path or "",
+                "pr_ref": req.pr_ref or "",
+                "mode": req.mode,
+                "run_id": req.run_id or "",
+                "finding_id": req.finding_id or "",
+                "decision": req.decision or "",
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        req_fp = _hashlib.sha256(fp_src).hexdigest()
+        if idem_key:
+            existing_job, idem_err = control_plane.find_idempotent_job(owner_id, idem_key, req_fp)
+            if idem_err:
+                raise HTTPException(status_code=409, detail=idem_err)
+            if existing_job is not None:
+                return existing_job.model_dump()
 
         payload: dict[str, Any] = {
             "repo_path": req.repo_path,
@@ -1508,13 +1773,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             payload["pr_ref"] = norm_pr
-            job = control_plane.create_job(
+            job, create_err = control_plane.create_job_with_reservation(
+                job_id=f"job-{_uuid.uuid4().hex[:12]}",
                 owner_id=owner_id,
                 job_type="review_remote_pr",
                 execution_target="remote_worker",
                 target_device_id=None,
                 payload=payload,
+                idempotency_key=idem_key,
+                request_fingerprint=req_fp,
             )
+            if create_err or job is None:
+                raise HTTPException(status_code=409, detail=create_err or "Failed to create remote job.")
 
             if os.getenv("VERIPR_SYNC_REMOTE_WORKER") == "1":
                 remote_worker.run_once()
@@ -1523,20 +1793,21 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             fresh = control_plane.get_job(job.job_id, owner_id) or job
             return fresh.model_dump()
 
-        if req.target_device_id:
-            dev = control_plane.get_device(req.target_device_id, owner_id)
-            if dev is None or dev.revoked_at is not None:
-                raise HTTPException(status_code=404, detail="Target desktop device not found or revoked.")
-        else:
-            online_devs = control_plane.list_devices(owner_id, online_ids=device_hub.online_device_ids(owner_id))
-            desktop_match = next(
-                (d for d in online_devs if d.online and d.revoked_at is None and "worker:execute" in d.scopes),
-                None,
-            )
-            req_target = desktop_match.device_id if desktop_match else None
-            if req_target is None:
-                raise HTTPException(status_code=409, detail="No online desktop device available for local execution.")
-            req = req.model_copy(update={"target_device_id": req_target})
+        # Unified validation for BOTH explicit and automatic target-device selection
+        online_ids = device_hub.online_device_ids(owner_id)
+        target_dev, dev_status, dev_err = control_plane.resolve_target_device(
+            owner_id,
+            target_device_id=req.target_device_id,
+            online_ids=online_ids,
+            require_scope="worker:execute",
+        )
+        if target_dev is None:
+            raise HTTPException(status_code=dev_status, detail=dev_err)
+
+        job_id = f"job-{_uuid.uuid4().hex[:12]}"
+        reserved_auth_id = ""
+        apply_run_id = ""
+        apply_finding_id = ""
 
         if req.job_type == "apply_patch":
             if not req.run_id or not req.finding_id:
@@ -1544,60 +1815,107 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             synced_run = control_plane.get_synced_run(req.run_id, owner_id)
             if synced_run is None:
                 raise HTTPException(status_code=404, detail="Synced run not found for apply_patch.")
+            if synced_run.device_id and synced_run.device_id != "remote-worker" and synced_run.device_id != target_dev.device_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Target desktop device does not match the device owning this synced run.",
+                )
             target_f = next((f for f in synced_run.findings if f.id == req.finding_id), None)
             if target_f is None:
                 raise HTTPException(status_code=404, detail="Finding not found in synced run.")
+            if target_f.status != "verified":
+                raise HTTPException(status_code=409, detail=f"Cannot apply finding with status={target_f.status}.")
+            if target_f.human_decision == "applied":
+                raise HTTPException(status_code=409, detail="Patch has already been applied for this finding.")
+            if control_plane.has_active_or_completed_apply_job(owner_id, req.run_id, req.finding_id) is not None:
+                raise HTTPException(status_code=409, detail="An apply_patch job for this run/finding is already active or completed.")
+
             patch_hash = compute_finding_patch_hash(target_f.path, target_f.patch_diff)
-            auth_obj, auth_err = control_plane.consume_patch_authorization(
+            # Step 1: Reserve (do NOT consume yet!) bound to owner, run, finding, exact patch_hash, and channel_id.
+            auth_obj, auth_err = control_plane.reserve_patch_authorization(
                 req.approval_token,
                 owner_id=owner_id,
                 run_id=req.run_id,
                 finding_id=req.finding_id,
                 patch_hash=patch_hash,
+                channel_id=channel_id_for_principal(principal),
+                job_id=job_id,
             )
             if auth_err or auth_obj is None:
                 raise HTTPException(status_code=409, detail=auth_err or "Approval authorization rejected.")
+            reserved_auth_id = auth_obj["auth_id"]
+            apply_run_id = req.run_id
+            apply_finding_id = req.finding_id
             payload["approved_patch_hash"] = patch_hash
-            payload["approval_auth_id"] = auth_obj["auth_id"]
+            payload["approval_auth_id"] = reserved_auth_id
 
-        job = control_plane.create_job(
+        # Step 2: Durably insert job (automatically releases reservation if insert fails / conflicts).
+        job, create_err = control_plane.create_job_with_reservation(
+            job_id=job_id,
             owner_id=owner_id,
             job_type=req.job_type,
             execution_target="local_desktop",
-            target_device_id=req.target_device_id,
+            target_device_id=target_dev.device_id,
             payload=payload,
+            idempotency_key=idem_key,
+            request_fingerprint=req_fp,
+            apply_run_id=apply_run_id,
+            apply_finding_id=apply_finding_id,
+            approval_auth_id=reserved_auth_id,
         )
-        if device_hub.is_device_online(owner_id, str(req.target_device_id)):
-            dispatched_job, d_tok = control_plane.mark_job_dispatched(job.job_id, owner_id, str(req.target_device_id))
-            if dispatched_job is not None:
-                sent = await device_hub.dispatch_frame(
-                    owner_id,
-                    str(req.target_device_id),
-                    {
-                        "type": "job_dispatch",
-                        "job_id": dispatched_job.job_id,
-                        "job_type": dispatched_job.job_type,
-                        "attempt": dispatched_job.attempt_count,
-                        "dispatch_token": d_tok,
-                        "payload": payload,
-                    },
+        if create_err or job is None:
+            if reserved_auth_id:
+                control_plane.release_patch_authorization(reserved_auth_id, job_id)
+            raise HTTPException(status_code=409, detail=create_err or "Failed to create job.")
+        if job.job_id != job_id:
+            # Returned existing idempotent job; reservation was already released inside create_job_with_reservation.
+            return job.model_dump()
+
+        # Step 3: Dispatch to online target device; commit reservation ONLY after dispatch succeeds.
+        dispatched_job, d_tok = control_plane.mark_job_dispatched(job.job_id, owner_id, target_dev.device_id)
+        if dispatched_job is None:
+            if reserved_auth_id:
+                control_plane.abort_undispatched_job_and_release(
+                    job.job_id, owner_id, reserved_auth_id, "Failed to mark job dispatched."
                 )
-                if sent:
-                    job = dispatched_job
-                    await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
-                else:
-                    requeued = control_plane.requeue_interrupted_jobs_for_device(
-                        owner_id, str(req.target_device_id), reason="Desktop socket closed during dispatch."
-                    )
-                    job = next((r for r in requeued if r.job_id == job.job_id), job)
-        else:
-            job = control_plane.append_job_event(
+            raise HTTPException(status_code=409, detail="Failed to transition job to dispatched state.")
+        sent = await device_hub.dispatch_frame(
+            owner_id,
+            target_dev.device_id,
+            {
+                "type": "job_dispatch",
+                "job_id": dispatched_job.job_id,
+                "job_type": dispatched_job.job_type,
+                "attempt": dispatched_job.attempt_count,
+                "dispatch_token": d_tok,
+                "payload": payload,
+            },
+        )
+        if sent:
+            if reserved_auth_id:
+                control_plane.commit_patch_authorization(reserved_auth_id, job.job_id)
+            job = dispatched_job
+            await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+            return job.model_dump()
+
+        # Dispatch failed: release reservation cleanly & mark job failed (never lose authorization or strand job).
+        if reserved_auth_id:
+            aborted = control_plane.abort_undispatched_job_and_release(
                 job.job_id,
                 owner_id,
-                kind="queued",
-                message="Desktop offline; job remains queued until reconnection.",
-            ) or job
-            await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": job.model_dump()})
+                reserved_auth_id,
+                "Target desktop socket closed during dispatch; approval reservation released for retry.",
+            )
+            if aborted is not None:
+                await device_hub.broadcast_to_owner(owner_id, {"type": "job_update", "job": aborted.model_dump()})
+            raise HTTPException(
+                status_code=503,
+                detail="Target desktop disconnected during dispatch; your approval authorization was released and can be retried.",
+            )
+        requeued = control_plane.requeue_interrupted_jobs_for_device(
+            owner_id, target_dev.device_id, reason="Desktop socket closed during dispatch."
+        )
+        job = next((r for r in requeued if r.job_id == job.job_id), job)
         return job.model_dump()
 
     @app.get("/api/cloud/jobs")
@@ -1641,9 +1959,54 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Synced run not found")
         return run.model_dump()
 
+    @app.get("/api/cloud/approval-credentials")
+    def cloud_list_approval_credentials(request: Request) -> dict[str, object]:
+        principal = _require_scope(request, "runs:read")
+        dev_filter = principal.device_id if principal.auth_method == "device" else None
+        creds = control_plane.list_approval_credentials(principal.user_id, device_id=dev_filter)
+        return {"count": len(creds), "credentials": creds}
+
+    @app.post("/api/cloud/approval-credentials/webauthn/register/options")
+    def cloud_webauthn_reg_options(req: WebAuthnRegOptionsRequest, request: Request) -> dict[str, object]:
+        principal = _require_webauthn_enrollment_authority(request, req.enrollment_secret)
+        rp_id, _ = _allowed_webauthn_rp_and_origins(request)
+        return control_plane.create_webauthn_registration_challenge(owner_id=principal.user_id, rp_id=rp_id, label=req.label)
+
+    @app.post("/api/cloud/approval-credentials/webauthn/register/verify")
+    def cloud_webauthn_reg_verify(req: WebAuthnRegVerifyRequest, request: Request) -> dict[str, object]:
+        principal = _require_webauthn_enrollment_authority(request, req.enrollment_secret)
+        chal, err = control_plane.consume_webauthn_registration_challenge(req.challenge_id, principal.user_id)
+        if err or chal is None:
+            raise HTTPException(status_code=409, detail=err or "Invalid registration challenge.")
+        _, allowed_origins = _allowed_webauthn_rp_and_origins(request)
+        try:
+            verified = verify_webauthn_registration(
+                client_data_json_b64=req.client_data_json_b64,
+                expected_challenge_b64url=chal["challenge"],
+                expected_rp_id=chal["rp_id"],
+                allowed_origins=allowed_origins,
+                attestation_object_b64=req.attestation_object_b64,
+                authenticator_data_b64=req.authenticator_data_b64,
+                credential_id_b64=req.credential_id_b64,
+                public_key_pem=req.public_key_pem,
+            )
+            cred = control_plane.register_approval_credential(
+                credential_id=verified["credential_id"],
+                owner_id=principal.user_id,
+                kind="webauthn",
+                public_key_pem=verified["public_key_pem"],
+                algorithm=verified["algorithm"],
+                label=req.label or chal["label"] or "Cloud Passkey",
+                rp_id=verified["rp_id"],
+                sign_count=verified["sign_count"],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "credential": cred}
+
     @app.post("/api/cloud/runs/{run_id}/findings/{finding_id}/approval-challenge")
     def cloud_create_approval_challenge(run_id: str, finding_id: str, request: Request) -> dict[str, object]:
-        principal = _require_trusted_cloud_approval_channel(request)
+        principal, channel_id, require_webauthn_only = _require_trusted_cloud_approval_channel(request)
         run = control_plane.get_synced_run(run_id, principal.user_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Synced run not found")
@@ -1652,12 +2015,39 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Finding not found")
         if finding.status != "verified":
             raise HTTPException(status_code=409, detail=f"Cannot approve finding with status={finding.status}.")
+        if require_webauthn_only:
+            creds = control_plane.list_approval_credentials(principal.user_id, kind="webauthn")
+            if not creds:
+                raise HTTPException(
+                    status_code=403,
+                    detail="API-key sessions cannot independently approve patches. Enroll a WebAuthn passkey (UV=1) first.",
+                )
+        elif principal.auth_method == "device":
+            creds = control_plane.list_approval_credentials(
+                principal.user_id, kind="device_key", device_id=principal.device_id or ""
+            )
+            if not creds:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Paired device runs:decide scope alone cannot prove human presence. Pair this device with a hardware/biometric approval key first.",
+                )
+        else:
+            creds = control_plane.list_approval_credentials(principal.user_id)
+            if not creds:
+                raise HTTPException(
+                    status_code=403,
+                    detail="No trusted step-up approval credential enrolled; register a WebAuthn passkey first.",
+                )
+        rp_id, _ = _allowed_webauthn_rp_and_origins(request)
         patch_hash = compute_finding_patch_hash(finding.path, finding.patch_diff)
         challenge = control_plane.create_approval_challenge(
             owner_id=principal.user_id,
             run_id=run_id,
             finding_id=finding_id,
             patch_hash=patch_hash,
+            channel_id=channel_id,
+            allowed_credentials=creds,
+            rp_id=rp_id,
         )
         return {
             **challenge,
@@ -1666,6 +2056,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "path": finding.path,
             "title": finding.title,
             "patch_diff": finding.patch_diff,
+            "require_webauthn_only": require_webauthn_only,
         }
 
     @app.post("/api/cloud/runs/{run_id}/findings/{finding_id}/decision")
@@ -1683,36 +2074,45 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         dispatch_extra: dict[str, str] = {}
         auth_response: dict[str, str] = {}
         if req.decision == "approved":
-            principal = _require_trusted_cloud_approval_channel(request)
+            principal, channel_id, require_webauthn_only = _require_trusted_cloud_approval_channel(request)
             if finding.status != "verified":
                 raise HTTPException(status_code=409, detail=f"Cannot approve finding with status={finding.status}.")
-            if not req.challenge_id.strip() or not req.confirm_code.strip() or not req.patch_hash.strip():
+            if not req.challenge_id.strip() or not req.patch_hash.strip() or req.approval_proof is None:
                 raise HTTPException(
                     status_code=400,
-                    detail="Cloud approval requires challenge_id, confirm_code, and exact patch_hash from /approval-challenge.",
+                    detail="Cloud approval requires challenge_id, exact patch_hash, and a cryptographic approval_proof.",
                 )
             patch_hash = compute_finding_patch_hash(finding.path, finding.patch_diff)
             if req.patch_hash.strip() != patch_hash:
                 raise HTTPException(status_code=409, detail="Patch hash mismatch; patch changed after challenge creation.")
+            _, allowed_origins = _allowed_webauthn_rp_and_origins(request)
             auth_obj, auth_err = control_plane.confirm_approval_challenge(
                 req.challenge_id,
-                req.confirm_code,
                 owner_id=principal.user_id,
                 run_id=run_id,
                 finding_id=finding_id,
                 patch_hash=patch_hash,
+                channel_id=channel_id,
                 actor=principal.user_id,
+                proof=req.approval_proof.model_dump(),
+                allowed_origins=allowed_origins,
+                require_webauthn_only=require_webauthn_only,
+                device_id=(principal.device_id or "") if principal.auth_method == "device" else "",
             )
             if auth_err or auth_obj is None:
                 raise HTTPException(status_code=409, detail=auth_err or "Cloud approval challenge rejected.")
             dispatch_extra = {
                 "approved_patch_hash": patch_hash,
                 "approval_auth_id": auth_obj["auth_id"],
+                "approval_proof_type": auth_obj["proof_type"],
+                "approval_credential_id": auth_obj["credential_id"],
             }
             auth_response = {
                 "approval_token": auth_obj["approval_token"],
                 "approval_expires_at": auth_obj["expires_at"],
                 "approved_patch_hash": patch_hash,
+                "approval_proof_type": auth_obj["proof_type"],
+                "approval_credential_id": auth_obj["credential_id"],
             }
 
         updated = control_plane.update_synced_finding_decision(run_id, finding_id, principal.user_id, req.decision)

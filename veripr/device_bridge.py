@@ -181,6 +181,8 @@ def handle_dispatched_frame(
                         "Local finding patch_diff does not match the patch approved in the Cloud UI.",
                     )
                 finding.approved_patch_hash = local_hash
+                finding.approval_credential_id = str(payload.get("approval_credential_id") or "")
+                finding.approval_proof_type = str(payload.get("approval_proof_type") or "")
                 memory.issue_trusted_patch_authorization(
                     owner_id=run.owner_id or owner_id,
                     run_id=run.run_id,

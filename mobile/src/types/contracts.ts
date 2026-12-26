@@ -1,4 +1,5 @@
 export type {
+  ApprovalProofPayload,
   CheckLabel,
   DeviceCapabilities,
   DeviceRecord,

@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from .models import CheckLabel, FindingStatus, HumanDecision, VerificationState
+from .models import CheckLabel, EvidenceTier, FindingStatus, HumanDecision, RegressionVerificationStatus, VerificationState
 
 DeviceScope = Literal[
     "devices:read",
@@ -72,6 +72,10 @@ class PairingCompleteRequest(BaseModel):
     pairing_code: str = Field(..., min_length=4, max_length=32)
     capabilities: DeviceCapabilities = Field(default_factory=DeviceCapabilities)
     allowed_repos: list[str] = Field(default_factory=list)
+    approval_public_key_pem: str = Field(default="", max_length=4096)
+    approval_key_algorithm: str = Field(default="", max_length=32)
+    approval_require_biometric: bool = False
+    approval_key_label: str = Field(default="", max_length=120)
 
 
 class DeviceRecord(BaseModel):
@@ -107,6 +111,7 @@ class JobCreateRequest(BaseModel):
     decision: Literal["approved", "rejected"] | None = None
     reason: str = Field(default="", max_length=1000)
     approval_token: str = Field(default="", max_length=256)
+    idempotency_key: str = Field(default="", max_length=128)
 
 
 class JobEvent(BaseModel):
@@ -170,6 +175,10 @@ class SyncedFindingSummary(BaseModel):
     sandbox_mode: str = "unverified"
     sandbox_summary: str = ""
     filter_reason: str = ""
+    evidence_tier: EvidenceTier = "plausible_risk"
+    confidence: float = 0.5
+    calibrated_confidence: float | None = None
+    regression_verification_status: RegressionVerificationStatus = "not_run"
 
 
 class SyncedRunPayload(BaseModel):

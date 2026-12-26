@@ -83,9 +83,13 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
     early_gh = client.post("/api/runs/run_hitl_1/post-github", json={"pr_ref": "org/repo#1"})
     assert early_gh.status_code == 409
 
-    # Unlock interactive UI session -> challenge -> confirm -> verify in Docker-only sandbox
+    # Unlock interactive UI session -> enroll WebAuthn passkey -> challenge -> sign (UV=1) -> verify in Docker-only sandbox
+    from tests._step_up_helpers import FakeWebAuthnAuthenticator, enroll_webauthn_on_client
+
     unlock_res = client.post("/api/auth/ui-session", json={"unlock_code": app.state.local_ui_unlock_code})
     assert unlock_res.status_code == 200
+    wa = FakeWebAuthnAuthenticator()
+    enroll_webauthn_on_client(client, wa)
     chal_res = client.post("/api/runs/run_hitl_1/findings/f-001/approval-challenge")
     assert chal_res.status_code == 200
     chal = chal_res.json()
@@ -95,8 +99,8 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
             "decision": "approved",
             "reason": "Confirmed bug",
             "challenge_id": chal["challenge_id"],
-            "confirm_code": chal["confirm_code"],
             "patch_hash": chal["patch_hash"],
+            "approval_proof": wa.assertion_proof(chal["canonical_message"]),
         },
     )
     assert approved.status_code == 200

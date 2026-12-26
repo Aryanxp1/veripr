@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { canApplyPatch, VeriPRCloudClient } from '../api/client';
+import { signApprovalWithBiometric } from '../security/approvalKey';
 import type { SyncedFindingSummary, SyncedRunPayload } from '../types/contracts';
 
 export default function RunDetailScreen({
@@ -59,27 +60,37 @@ export default function RunDetailScreen({
         return;
       }
       const chal = await client.requestApprovalChallenge(runId, f.id);
+      const devCred = chal.allowed_credentials.find((c) => c.kind === 'device_key');
+      if (!devCred) {
+        throw new Error('No biometric device approval key is registered for this phone. Re-pair with biometrics enabled.');
+      }
       await new Promise<void>((resolve) => {
         Alert.alert(
-          'Confirm patch approval',
-          `File: ${chal.path}\nPatch SHA-256: ${chal.patch_hash.slice(0, 12)}\nCode: ${chal.confirm_code}\n\nIssue a single-use approval token?`,
+          'Biometric Patch Approval',
+          `File: ${chal.path}\nPatch SHA-256: ${chal.patch_hash.slice(0, 12)}\n\nAuthenticate with biometrics to sign this single-use approval?`,
           [
             { text: 'Cancel', style: 'cancel', onPress: () => resolve() },
             {
-              text: 'Confirm Approval',
+              text: 'Authenticate & Sign',
               onPress: () => {
-                client
-                  .decideFinding(runId, f.id, 'approved', 'Confirmed on mobile', {
-                    challenge_id: chal.challenge_id,
-                    confirm_code: chal.confirm_code,
-                    patch_hash: chal.patch_hash,
-                  })
+                signApprovalWithBiometric(
+                  chal.canonical_message,
+                  devCred.credential_id,
+                  `Approve patch for ${chal.path} (${chal.patch_hash.slice(0, 10)})`,
+                )
+                  .then((proof) =>
+                    client.decideFinding(runId, f.id, 'approved', 'Biometrically signed on mobile', {
+                      challenge_id: chal.challenge_id,
+                      patch_hash: chal.patch_hash,
+                      approval_proof: proof,
+                    }),
+                  )
                   .then((updated) => {
                     if (updated.approval_token) {
                       setApprovalTokens((prev) => ({ ...prev, [f.id]: updated.approval_token! }));
                     }
                     setRun(updated);
-                    setMsg(`Approved ${f.id} (single-use patch authorization issued).`);
+                    setMsg(`Approved ${f.id} (biometrically signed, single-use authorization issued).`);
                   })
                   .catch((e) => setErr(e instanceof Error ? e.message : 'Approval failed'))
                   .finally(() => resolve());

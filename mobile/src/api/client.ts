@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import type {
+  ApprovalProofPayload,
   DeviceRecord,
   ExecutionTarget,
   JobRecord,
@@ -85,6 +86,7 @@ export class VeriPRCloudClient {
     cloudUrl: string,
     pairingCode: string,
     fetchImpl: typeof fetch = fetch,
+    approvalKey?: { publicKeyPem: string; algorithm: string; requireBiometric: boolean; label?: string },
   ): Promise<PairingCompleteResponse> {
     const base = normalizeCloudUrl(cloudUrl);
     const res = await fetchImpl(`${base}/api/cloud/pairing/complete`, {
@@ -102,6 +104,10 @@ export class VeriPRCloudClient {
           app_version: '0.2.0',
         },
         allowed_repos: [],
+        approval_public_key_pem: approvalKey?.publicKeyPem || '',
+        approval_key_algorithm: approvalKey?.algorithm || '',
+        approval_require_biometric: Boolean(approvalKey?.requireBiometric),
+        approval_key_label: approvalKey?.label || '',
       }),
     });
     const data = (await res.json()) as PairingCompleteResponse & { detail?: string };
@@ -153,7 +159,17 @@ export class VeriPRCloudClient {
   requestApprovalChallenge(
     runId: string,
     findingId: string,
-  ): Promise<{ challenge_id: string; confirm_code: string; patch_hash: string; expires_at: string; path: string; title: string }> {
+  ): Promise<{
+    challenge_id: string;
+    nonce: string;
+    challenge_digest: string;
+    canonical_message: string;
+    patch_hash: string;
+    expires_at: string;
+    path: string;
+    title: string;
+    allowed_credentials: Array<{ credential_id: string; kind: 'webauthn' | 'device_key'; algorithm: string; require_biometric: boolean }>;
+  }> {
     return this.request(
       `/api/cloud/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/approval-challenge`,
       { method: 'POST', body: '{}' },
@@ -165,7 +181,7 @@ export class VeriPRCloudClient {
     findingId: string,
     decision: 'approved' | 'rejected',
     reason = '',
-    confirmation?: { challenge_id: string; confirm_code: string; patch_hash: string },
+    confirmation?: { challenge_id: string; patch_hash: string; approval_proof: ApprovalProofPayload },
   ): Promise<SyncedRunPayload & { approval_token?: string; approved_patch_hash?: string }> {
     return this.request<SyncedRunPayload & { approval_token?: string; approved_patch_hash?: string }>(
       `/api/cloud/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/decision`,

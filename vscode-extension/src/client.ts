@@ -82,14 +82,35 @@ export interface ApplyPatchResponse {
 
 export interface ApprovalChallengeResponse {
   challenge_id: string;
-  confirm_code: string;
+  nonce: string;
+  challenge_digest: string;
+  canonical_message: string;
   patch_hash: string;
+  channel_id: string;
+  rp_id: string;
   expires_at: string;
   run_id: string;
   finding_id: string;
   path: string;
   title: string;
   patch_diff: string;
+  allowed_credentials: Array<{
+    credential_id: string;
+    kind: 'webauthn' | 'device_key';
+    algorithm: string;
+    label: string;
+    require_biometric: boolean;
+  }>;
+}
+
+export interface ApprovalProofPayload {
+  proof_type: 'webauthn' | 'device_key';
+  credential_id: string;
+  signature_b64: string;
+  authenticator_data_b64?: string;
+  client_data_json_b64?: string;
+  user_presence_confirmed?: boolean;
+  confirmation_method?: 'biometric' | 'os_dialog' | 'hardware_key' | '';
 }
 
 export interface DecideApprovalResponse extends ReviewRun {
@@ -206,7 +227,7 @@ export class VeriPRClient {
     findingId: string,
     decision: 'approved' | 'rejected',
     reason = '',
-    confirmation?: { challenge_id: string; confirm_code: string; patch_hash: string },
+    confirmation?: { challenge_id: string; patch_hash: string; approval_proof: ApprovalProofPayload },
   ): Promise<DecideApprovalResponse> {
     return this.requestJson<DecideApprovalResponse>(
       `/api/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}/decision`,

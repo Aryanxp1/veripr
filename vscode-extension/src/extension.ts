@@ -132,38 +132,20 @@ export function activate(context: vscode.ExtensionContext): void {
   const approvalTokens = new Map<string, string>();
 
   const approveAction = (arg: unknown) =>
-    withFinding(arg, async (run, f, client) => {
-      try {
-        await client.ensureSessionCookie();
-      } catch {
-        const unlock = await vscode.window.showInputBox({
-          prompt: 'Enter the local UI approval unlock code printed by `veripr serve`',
-          password: true,
-        });
-        if (!unlock) {
-          return;
-        }
-        await client.ensureSessionCookie(unlock);
-      }
-      const chal = await client.requestApprovalChallenge(run.run_id, f.id);
+    withFinding(arg, async (run, f) => {
+      const studioBase = vscode.workspace
+        .getConfiguration('veripr')
+        .get<string>('serverUrl', 'http://127.0.0.1:8787')
+        .replace(/\/+$/, '');
       const choice = await vscode.window.showWarningMessage(
-        `Confirm approval for ${chal.path} (patch ${chal.patch_hash.slice(0, 12)}, code ${chal.confirm_code})?`,
+        `Independent step-up human approval (WebAuthn passkey or desktop OS confirmation) is required for "${f.title}". VS Code cannot approve patches using an API key.`,
         { modal: true },
-        'Confirm Approval',
+        'Open VeriPR Studio to Approve',
       );
-      if (choice !== 'Confirm Approval') {
-        return;
+      if (choice === 'Open VeriPR Studio to Approve') {
+        const target = `${studioBase}/studio/runs/${encodeURIComponent(run.run_id)}`;
+        await vscode.env.openExternal(vscode.Uri.parse(target));
       }
-      const updated = await client.decide(run.run_id, f.id, 'approved', 'Confirmed in VS Code', {
-        challenge_id: chal.challenge_id,
-        confirm_code: chal.confirm_code,
-        patch_hash: chal.patch_hash,
-      });
-      if (updated.approval_token) {
-        approvalTokens.set(`${run.run_id}:${f.id}`, updated.approval_token);
-      }
-      syncUi(updated);
-      vscode.window.showInformationMessage(`Approved finding "${f.title}" (single-use patch authorization issued).`);
     });
 
   const rejectAction = (arg: unknown) =>

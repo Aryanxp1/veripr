@@ -1,6 +1,16 @@
 jest.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+jest.mock('expo-local-authentication', () => ({
+  hasHardwareAsync: jest.fn(async () => false),
+  isEnrolledAsync: jest.fn(async () => false),
+  authenticateAsync: jest.fn(async () => ({ success: false })),
+}));
+jest.mock('expo-secure-store', () => ({
+  setItemAsync: jest.fn(async () => undefined),
+  getItemAsync: jest.fn(async () => null),
+}));
 
 import { canApplyPatch, parsePairingInput, VeriPRCloudClient } from '../src/api/client';
+import { ed25519PublicKeyToPem, requireBiometricHardware } from '../src/security/approvalKey';
 import type { SyncedFindingSummary } from '../src/types/contracts';
 
 function makeFinding(overrides: Partial<SyncedFindingSummary> = {}): SyncedFindingSummary {
@@ -107,5 +117,14 @@ describe('VeriPR mobile client & fail-closed guards', () => {
         headers: { Authorization: 'Bearer vprd_dev1.secret' },
       },
     ]);
+  });
+
+  test('ed25519PublicKeyToPem encodes valid SPKI PEM and biometric guard fails closed', async () => {
+    const rawKey = new Uint8Array(32).fill(7);
+    const pem = ed25519PublicKeyToPem(rawKey);
+    expect(pem).toContain('-----BEGIN PUBLIC KEY-----');
+    expect(pem).toContain('-----END PUBLIC KEY-----');
+    expect(() => ed25519PublicKeyToPem(new Uint8Array(16))).toThrow(/32 bytes/i);
+    await expect(requireBiometricHardware()).rejects.toThrow(/biometric/i);
   });
 });

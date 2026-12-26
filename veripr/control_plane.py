@@ -34,6 +34,14 @@ from .control_plane_models import (
     SyncedObservationSummary,
     SyncedRunPayload,
 )
+from .approval_auth import (
+    approval_challenge_digest_b64url,
+    b64url_encode,
+    canonical_approval_message,
+    load_public_key_pem,
+    verify_device_key_proof,
+    verify_webauthn_assertion,
+)
 from .models import ReviewRun
 
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -96,6 +104,10 @@ def build_minimal_synced_run(run: ReviewRun, *, device_id: str) -> SyncedRunPayl
             sandbox_mode=f.sandbox_verification.sandbox_mode if f.sandbox_verification else "unverified",
             sandbox_summary=(f.sandbox_verification.summary[:400] if f.sandbox_verification else ""),
             filter_reason=f.filter_reason[:400],
+            evidence_tier=f.evidence_tier,
+            confidence=f.confidence,
+            calibrated_confidence=f.calibrated_confidence,
+            regression_verification_status=f.regression_verification_status,
         )
         for f in run.findings
     ]
@@ -284,13 +296,42 @@ class ControlPlaneStore:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_cp_notifs_owner ON cp_notifications(owner_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS cp_approval_credentials (
+                    credential_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    public_key_pem TEXT NOT NULL,
+                    algorithm TEXT NOT NULL,
+                    rp_id TEXT NOT NULL DEFAULT '',
+                    sign_count INTEGER NOT NULL DEFAULT 0,
+                    device_id TEXT NOT NULL DEFAULT '',
+                    require_biometric INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    revoked_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_cp_approval_creds_owner ON cp_approval_credentials(owner_id);
+                CREATE TABLE IF NOT EXISTS cp_approval_registration_challenges (
+                    challenge_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    rp_id TEXT NOT NULL,
+                    challenge_b64url TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT,
+                    created_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS cp_approval_challenges (
                     challenge_id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL,
                     run_id TEXT NOT NULL,
                     finding_id TEXT NOT NULL,
                     patch_hash TEXT NOT NULL,
-                    code_hash TEXT NOT NULL,
+                    code_hash TEXT NOT NULL DEFAULT '',
+                    nonce TEXT NOT NULL DEFAULT '',
+                    channel_id TEXT NOT NULL DEFAULT '',
+                    failed_attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 3,
                     expires_at TEXT NOT NULL,
                     consumed_at TEXT,
                     created_at TEXT NOT NULL
@@ -303,6 +344,13 @@ class ControlPlaneStore:
                     finding_id TEXT NOT NULL,
                     patch_hash TEXT NOT NULL,
                     actor TEXT NOT NULL,
+                    channel_id TEXT NOT NULL DEFAULT '',
+                    credential_id TEXT NOT NULL DEFAULT '',
+                    proof_type TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'available',
+                    reserved_by_job_id TEXT NOT NULL DEFAULT '',
+                    reserved_at TEXT,
+                    reservation_expires_at TEXT,
                     expires_at TEXT NOT NULL,
                     consumed_at TEXT,
                     created_at TEXT NOT NULL
@@ -325,9 +373,50 @@ class ControlPlaneStore:
                 ("lease_token", "TEXT NOT NULL DEFAULT ''"),
                 ("lease_expires_at", "TEXT"),
                 ("next_retry_at", "TEXT"),
+                ("idempotency_key", "TEXT NOT NULL DEFAULT ''"),
+                ("request_fingerprint", "TEXT NOT NULL DEFAULT ''"),
+                ("apply_run_id", "TEXT NOT NULL DEFAULT ''"),
+                ("apply_finding_id", "TEXT NOT NULL DEFAULT ''"),
+                ("approval_auth_id", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE cp_jobs ADD COLUMN {col_name} {col_def}")
+            cp_ac_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(cp_approval_challenges)").fetchall()}
+            for cname, cdef in (
+                ("nonce", "TEXT NOT NULL DEFAULT ''"),
+                ("channel_id", "TEXT NOT NULL DEFAULT ''"),
+                ("failed_attempts", "INTEGER NOT NULL DEFAULT 0"),
+                ("max_attempts", "INTEGER NOT NULL DEFAULT 3"),
+            ):
+                if cname not in cp_ac_cols:
+                    conn.execute(f"ALTER TABLE cp_approval_challenges ADD COLUMN {cname} {cdef}")
+            cp_pa_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(cp_patch_authorizations)").fetchall()}
+            for cname, cdef in (
+                ("channel_id", "TEXT NOT NULL DEFAULT ''"),
+                ("credential_id", "TEXT NOT NULL DEFAULT ''"),
+                ("proof_type", "TEXT NOT NULL DEFAULT ''"),
+                ("state", "TEXT NOT NULL DEFAULT 'available'"),
+                ("reserved_by_job_id", "TEXT NOT NULL DEFAULT ''"),
+                ("reserved_at", "TEXT"),
+                ("reservation_expires_at", "TEXT"),
+            ):
+                if cname not in cp_pa_cols:
+                    conn.execute(f"ALTER TABLE cp_patch_authorizations ADD COLUMN {cname} {cdef}")
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_cp_jobs_idempotency
+                ON cp_jobs(owner_id, idempotency_key)
+                WHERE idempotency_key IS NOT NULL AND idempotency_key != ''
+                """
+            )
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_cp_jobs_unique_apply
+                ON cp_jobs(owner_id, apply_run_id, apply_finding_id)
+                WHERE job_type = 'apply_patch' AND apply_run_id != '' AND apply_finding_id != ''
+                  AND status IN ('queued', 'dispatched', 'running', 'completed')
+                """
+            )
 
     def _row_to_device(self, row: sqlite3.Row, *, online_ids: set[str] | None = None) -> DeviceRecord:
         did = str(row["device_id"])
@@ -411,8 +500,20 @@ class ControlPlaneStore:
         capabilities: DeviceCapabilities,
         allowed_repos: list[str],
         cloud_url: str = "",
+        approval_public_key_pem: str = "",
+        approval_key_algorithm: str = "",
+        approval_require_biometric: bool = False,
+        approval_key_label: str = "",
     ) -> PairingCompleteResponse:
         norm_code = (pairing_code or "").strip().upper()
+        key_pem = (approval_public_key_pem or "").strip()
+        detected_alg = ""
+        if key_pem:
+            _, detected_alg = load_public_key_pem(key_pem)
+            if approval_key_algorithm.strip() and approval_key_algorithm.strip() != detected_alg:
+                raise ValueError(
+                    f"approval_key_algorithm {approval_key_algorithm!r} does not match public key ({detected_alg})."
+                )
         now = _utcnow()
         with self._session() as conn:
             row = conn.execute(
@@ -459,6 +560,25 @@ class ControlPlaneStore:
                     now.isoformat(),
                 ),
             )
+            if key_pem:
+                cred_id = f"dkey-{device_id}"
+                conn.execute(
+                    """
+                    INSERT INTO cp_approval_credentials
+                        (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, created_at, revoked_at)
+                    VALUES (?, ?, 'device_key', ?, ?, ?, '', 0, ?, ?, ?, NULL)
+                    """,
+                    (
+                        cred_id,
+                        owner_id,
+                        (approval_key_label or f"{row['device_name']} approval key")[:120],
+                        key_pem,
+                        detected_alg,
+                        device_id,
+                        int(bool(approval_require_biometric)),
+                        now.isoformat(),
+                    ),
+                )
             dev_row = conn.execute("SELECT * FROM cp_devices WHERE device_id = ?", (device_id,)).fetchone()
         return PairingCompleteResponse(
             device=self._row_to_device(dev_row),
@@ -515,7 +635,41 @@ class ControlPlaneStore:
                 "UPDATE cp_devices SET revoked_at = ? WHERE device_id = ? AND owner_id = ? AND revoked_at IS NULL",
                 (now, device_id, owner_id),
             )
+            if cur.rowcount > 0:
+                conn.execute(
+                    "UPDATE cp_approval_credentials SET revoked_at = ? WHERE device_id = ? AND owner_id = ? AND revoked_at IS NULL",
+                    (now, device_id, owner_id),
+                )
             return cur.rowcount > 0
+
+    def resolve_target_device(
+        self,
+        owner_id: str,
+        *,
+        target_device_id: str | None,
+        online_ids: set[str],
+        require_scope: str = "worker:execute",
+    ) -> tuple[DeviceRecord | None, int, str]:
+        """Unified validation for BOTH explicit and automatic target-device selection."""
+        if target_device_id:
+            dev = self.get_device(target_device_id, owner_id, online_ids=online_ids)
+            if dev is None:
+                return None, 404, "Target desktop device not found."
+            if dev.revoked_at is not None:
+                return None, 403, "Target desktop device has been revoked."
+            if require_scope and require_scope not in dev.scopes:
+                return None, 403, f"Target device {dev.device_id} lacks required scope: {require_scope}."
+            if not dev.online:
+                return None, 409, f"Target desktop device {dev.device_id} is offline and cannot accept work."
+            return dev, 200, ""
+        devs = self.list_devices(owner_id, online_ids=online_ids)
+        chosen = next(
+            (d for d in devs if d.revoked_at is None and d.online and (not require_scope or require_scope in d.scopes)),
+            None,
+        )
+        if chosen is None:
+            return None, 409, "No online desktop device with worker:execute scope is available for local execution."
+        return chosen, 200, ""
 
     def update_device_heartbeat(
         self,
@@ -1583,6 +1737,179 @@ class ControlPlaneStore:
             )
             return cur.rowcount > 0
 
+    def register_approval_credential(
+        self,
+        *,
+        credential_id: str,
+        owner_id: str,
+        kind: str,
+        public_key_pem: str,
+        algorithm: str = "",
+        label: str = "",
+        rp_id: str = "",
+        sign_count: int = 0,
+        device_id: str = "",
+        require_biometric: bool = False,
+    ) -> dict[str, object]:
+        if kind not in {"webauthn", "device_key"}:
+            raise ValueError(f"Unsupported approval credential kind: {kind!r}")
+        _, detected_alg = load_public_key_pem(public_key_pem)
+        eff_alg = algorithm.strip() or detected_alg
+        if eff_alg != detected_alg:
+            raise ValueError(f"Algorithm {eff_alg!r} does not match public key ({detected_alg}).")
+        cid = (credential_id or "").strip() or f"cpcred-{uuid.uuid4().hex[:12]}"
+        now = _utcnow_iso()
+        with self._session() as conn:
+            conn.execute(
+                """
+                INSERT INTO cp_approval_credentials
+                    (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, created_at, revoked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                ON CONFLICT(credential_id) DO UPDATE SET
+                    public_key_pem = excluded.public_key_pem,
+                    algorithm = excluded.algorithm,
+                    label = excluded.label,
+                    rp_id = excluded.rp_id,
+                    sign_count = excluded.sign_count,
+                    device_id = excluded.device_id,
+                    require_biometric = excluded.require_biometric,
+                    revoked_at = NULL
+                WHERE cp_approval_credentials.owner_id = excluded.owner_id
+                """,
+                (cid, owner_id, kind, label[:120], public_key_pem.strip(), eff_alg, rp_id.strip(), int(sign_count), device_id.strip(), int(bool(require_biometric)), now),
+            )
+            row = conn.execute(
+                "SELECT * FROM cp_approval_credentials WHERE credential_id = ? AND owner_id = ?",
+                (cid, owner_id),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Credential ID is already registered to another user.")
+        return {
+            "credential_id": str(row["credential_id"]),
+            "owner_id": str(row["owner_id"]),
+            "kind": str(row["kind"]),
+            "label": str(row["label"]),
+            "algorithm": str(row["algorithm"]),
+            "rp_id": str(row["rp_id"]),
+            "sign_count": int(row["sign_count"]),
+            "device_id": str(row["device_id"]),
+            "require_biometric": bool(row["require_biometric"]),
+            "created_at": str(row["created_at"]),
+            "revoked_at": row["revoked_at"],
+        }
+
+    def list_approval_credentials(
+        self,
+        owner_id: str,
+        *,
+        kind: str | None = None,
+        device_id: str | None = None,
+    ) -> list[dict[str, object]]:
+        clauses = ["owner_id = ?", "revoked_at IS NULL"]
+        params: list[object] = [owner_id]
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if device_id is not None:
+            clauses.append("device_id = ?")
+            params.append(device_id)
+        with self._session() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM cp_approval_credentials WHERE {' AND '.join(clauses)} ORDER BY created_at DESC",
+                params,
+            ).fetchall()
+        return [
+            {
+                "credential_id": str(r["credential_id"]),
+                "owner_id": str(r["owner_id"]),
+                "kind": str(r["kind"]),
+                "label": str(r["label"]),
+                "algorithm": str(r["algorithm"]),
+                "rp_id": str(r["rp_id"]),
+                "sign_count": int(r["sign_count"]),
+                "device_id": str(r["device_id"]),
+                "require_biometric": bool(r["require_biometric"]),
+                "created_at": str(r["created_at"]),
+                "revoked_at": r["revoked_at"],
+            }
+            for r in rows
+        ]
+
+    def revoke_approval_credential(self, credential_id: str, owner_id: str) -> bool:
+        with self._session() as conn:
+            cur = conn.execute(
+                "UPDATE cp_approval_credentials SET revoked_at = ? WHERE credential_id = ? AND owner_id = ? AND revoked_at IS NULL",
+                (_utcnow_iso(), credential_id, owner_id),
+            )
+            return cur.rowcount > 0
+
+    def create_webauthn_registration_challenge(
+        self,
+        *,
+        owner_id: str,
+        rp_id: str,
+        label: str = "",
+        ttl_seconds: int = 180,
+    ) -> dict[str, object]:
+        now = _utcnow()
+        expires = now + timedelta(seconds=max(60, min(600, int(ttl_seconds))))
+        cid = f"cpwreg-{uuid.uuid4().hex[:12]}"
+        challenge = b64url_encode(secrets.token_bytes(32))
+        with self._session() as conn:
+            conn.execute(
+                """
+                INSERT INTO cp_approval_registration_challenges
+                    (challenge_id, owner_id, rp_id, challenge_b64url, label, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (cid, owner_id, rp_id, challenge, label[:120], expires.isoformat(), now.isoformat()),
+            )
+        return {
+            "challenge_id": cid,
+            "challenge": challenge,
+            "rp": {"id": rp_id, "name": "VeriPR Cloud"},
+            "user": {
+                "id": b64url_encode(owner_id.encode("utf-8")),
+                "name": owner_id,
+                "displayName": owner_id,
+            },
+            "pubKeyCredParams": [
+                {"type": "public-key", "alg": -7},
+                {"type": "public-key", "alg": -8},
+                {"type": "public-key", "alg": -257},
+            ],
+            "authenticatorSelection": {"userVerification": "required"},
+            "timeout": int(ttl_seconds * 1000),
+            "expires_at": expires.isoformat(),
+        }
+
+    def consume_webauthn_registration_challenge(self, challenge_id: str, owner_id: str) -> tuple[dict[str, str] | None, str]:
+        now = _utcnow()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_approval_registration_challenges WHERE challenge_id = ?",
+                (challenge_id.strip(),),
+            ).fetchone()
+            if row is None:
+                return None, "Invalid WebAuthn registration challenge."
+            if row["consumed_at"]:
+                return None, "WebAuthn registration challenge already used."
+            if str(row["owner_id"]) != owner_id:
+                return None, "WebAuthn registration challenge owner mismatch."
+            if datetime.fromisoformat(str(row["expires_at"])) < now:
+                return None, "WebAuthn registration challenge expired."
+            cur = conn.execute(
+                "UPDATE cp_approval_registration_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL",
+                (now.isoformat(), challenge_id.strip()),
+            )
+            if cur.rowcount != 1:
+                return None, "WebAuthn registration challenge already used."
+        return {
+            "challenge": str(row["challenge_b64url"]),
+            "rp_id": str(row["rp_id"]),
+            "label": str(row["label"]),
+        }, ""
+
     def create_approval_challenge(
         self,
         *,
@@ -1590,79 +1917,193 @@ class ControlPlaneStore:
         run_id: str,
         finding_id: str,
         patch_hash: str,
+        channel_id: str,
+        allowed_credentials: list[dict[str, object]],
+        rp_id: str = "127.0.0.1",
         ttl_seconds: int = 120,
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
+        if not channel_id:
+            raise ValueError("Cloud approval challenge requires a non-empty channel_id.")
+        if not allowed_credentials:
+            raise ValueError("Cloud approval challenge requires at least one enrolled step-up credential.")
         now = _utcnow()
-        expires = now + timedelta(seconds=max(30, min(600, int(ttl_seconds))))
+        expires = now + timedelta(seconds=max(30, min(300, int(ttl_seconds))))
+        expires_iso = expires.isoformat()
         challenge_id = f"cpach-{uuid.uuid4().hex[:12]}"
-        confirm_code = _generate_pairing_code(6)
+        nonce = b64url_encode(secrets.token_bytes(32))
+        canon_msg = canonical_approval_message(
+            challenge_id=challenge_id,
+            nonce=nonce,
+            owner_id=owner_id,
+            run_id=run_id,
+            finding_id=finding_id,
+            patch_hash=patch_hash,
+            channel_id=channel_id,
+            expires_at=expires_iso,
+        )
+        challenge_digest = approval_challenge_digest_b64url(canon_msg)
         with self._session() as conn:
             conn.execute(
                 """
                 INSERT INTO cp_approval_challenges
-                    (challenge_id, owner_id, run_id, finding_id, patch_hash, code_hash, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (challenge_id, owner_id, run_id, finding_id, patch_hash, code_hash, nonce, channel_id, failed_attempts, max_attempts, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, '', ?, ?, 0, 3, ?, ?)
                 """,
-                (
-                    challenge_id,
-                    owner_id,
-                    run_id,
-                    finding_id,
-                    patch_hash,
-                    _hash_token(confirm_code),
-                    expires.isoformat(),
-                    now.isoformat(),
-                ),
+                (challenge_id, owner_id, run_id, finding_id, patch_hash, nonce, channel_id, expires_iso, now.isoformat()),
             )
         return {
             "challenge_id": challenge_id,
-            "confirm_code": confirm_code,
+            "nonce": nonce,
+            "challenge_digest": challenge_digest,
+            "canonical_message": canon_msg.decode("utf-8"),
             "patch_hash": patch_hash,
-            "expires_at": expires.isoformat(),
+            "channel_id": channel_id,
+            "rp_id": rp_id,
+            "expires_at": expires_iso,
+            "allowed_credentials": [
+                {
+                    "credential_id": c["credential_id"],
+                    "kind": c["kind"],
+                    "algorithm": c["algorithm"],
+                    "label": c.get("label", ""),
+                    "require_biometric": bool(c.get("require_biometric", False)),
+                }
+                for c in allowed_credentials
+            ],
         }
 
     def confirm_approval_challenge(
         self,
         challenge_id: str,
-        confirm_code: str,
         *,
         owner_id: str,
         run_id: str,
         finding_id: str,
         patch_hash: str,
+        channel_id: str,
         actor: str,
+        proof: dict[str, object],
+        allowed_origins: set[str] | None = None,
+        require_webauthn_only: bool = False,
+        device_id: str = "",
         auth_ttl_seconds: int = 300,
     ) -> tuple[dict[str, str] | None, str]:
         cid = (challenge_id or "").strip()
-        code = (confirm_code or "").strip().upper()
-        if not cid or not code:
-            return None, "Approval challenge_id and confirm_code are required."
+        if not cid:
+            return None, "Approval challenge_id is required."
+        if not channel_id:
+            return None, "Cloud approval confirmation requires a bound channel_id."
+        proof_type = str(proof.get("proof_type") or "").strip()
+        cred_id = str(proof.get("credential_id") or "").strip()
+        sig_b64 = str(proof.get("signature_b64") or "").strip()
+        if proof_type not in {"webauthn", "device_key"} or not cred_id or not sig_b64:
+            return None, "Cryptographic approval_proof (proof_type, credential_id, signature_b64) is required."
+        if require_webauthn_only and proof_type != "webauthn":
+            return None, "API-key-derived sessions require a WebAuthn passkey assertion with user verification (UV=1)."
         now = _utcnow()
-        with self._session() as conn:
-            row = conn.execute(
-                "SELECT * FROM cp_approval_challenges WHERE challenge_id = ?",
-                (cid,),
-            ).fetchone()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM cp_approval_challenges WHERE challenge_id = ?", (cid,)).fetchone()
             if row is None:
+                conn.rollback()
                 return None, "Invalid approval challenge."
             if row["consumed_at"]:
-                return None, "Approval challenge has already been consumed."
+                conn.rollback()
+                return None, "Approval challenge has already been consumed or locked out."
             if datetime.fromisoformat(str(row["expires_at"])) < now:
+                conn.rollback()
                 return None, "Approval challenge has expired."
             if str(row["owner_id"]) != owner_id:
+                conn.rollback()
                 return None, "Approval challenge owner mismatch."
             if str(row["run_id"]) != run_id or str(row["finding_id"]) != finding_id:
+                conn.rollback()
                 return None, "Approval challenge does not match target run or finding."
+            if str(row["channel_id"]) != channel_id:
+                conn.rollback()
+                return None, "Approval challenge channel mismatch (must confirm on the same session/device)."
             if not hmac.compare_digest(str(row["patch_hash"]), patch_hash):
+                conn.rollback()
                 return None, "Approval challenge patch hash mismatch."
-            if not hmac.compare_digest(_hash_token(code), str(row["code_hash"])):
-                return None, "Invalid approval confirmation code."
+
+            def _record_failure(reason: str) -> tuple[dict[str, str] | None, str]:
+                fails = int(row["failed_attempts"] or 0) + 1
+                max_f = max(1, int(row["max_attempts"] or 3))
+                if fails >= max_f:
+                    conn.execute(
+                        "UPDATE cp_approval_challenges SET failed_attempts = ?, consumed_at = ? WHERE challenge_id = ?",
+                        (fails, now.isoformat(), cid),
+                    )
+                    conn.commit()
+                    return None, f"{reason} Challenge locked out after {fails} failed attempts."
+                conn.execute(
+                    "UPDATE cp_approval_challenges SET failed_attempts = ? WHERE challenge_id = ?",
+                    (fails, cid),
+                )
+                conn.commit()
+                return None, reason
+
+            cred_row = conn.execute(
+                "SELECT * FROM cp_approval_credentials WHERE credential_id = ? AND owner_id = ? AND revoked_at IS NULL",
+                (cred_id, owner_id),
+            ).fetchone()
+            if cred_row is None:
+                return _record_failure("Unknown or revoked approval credential.")
+            if str(cred_row["kind"]) != proof_type:
+                return _record_failure("Approval credential kind mismatch.")
+            if device_id and str(cred_row["device_id"] or "") != device_id:
+                return _record_failure("Approval credential is not bound to this device.")
+
+            canon_msg = canonical_approval_message(
+                challenge_id=cid,
+                nonce=str(row["nonce"]),
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding_id,
+                patch_hash=patch_hash,
+                channel_id=channel_id,
+                expires_at=str(row["expires_at"]),
+            )
+            new_sign_count: int | None = None
+            try:
+                if proof_type == "webauthn":
+                    new_sign_count = verify_webauthn_assertion(
+                        canonical_msg=canon_msg,
+                        expected_rp_id=str(cred_row["rp_id"] or "127.0.0.1"),
+                        allowed_origins=allowed_origins,
+                        public_key_pem=str(cred_row["public_key_pem"]),
+                        algorithm=str(cred_row["algorithm"]),
+                        stored_sign_count=int(cred_row["sign_count"] or 0),
+                        authenticator_data_b64=str(proof.get("authenticator_data_b64") or ""),
+                        client_data_json_b64=str(proof.get("client_data_json_b64") or ""),
+                        signature_b64=sig_b64,
+                    )
+                else:
+                    verify_device_key_proof(
+                        canonical_msg=canon_msg,
+                        public_key_pem=str(cred_row["public_key_pem"]),
+                        algorithm=str(cred_row["algorithm"]),
+                        signature_b64=sig_b64,
+                        user_presence_confirmed=bool(proof.get("user_presence_confirmed")),
+                        confirmation_method=str(proof.get("confirmation_method") or ""),
+                        require_biometric=bool(cred_row["require_biometric"]),
+                    )
+            except Exception as exc:
+                return _record_failure(f"Step-up verification failed: {exc}")
+
             cur = conn.execute(
                 "UPDATE cp_approval_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL",
                 (now.isoformat(), cid),
             )
             if cur.rowcount != 1:
+                conn.rollback()
                 return None, "Approval challenge has already been consumed."
+            if new_sign_count is not None:
+                conn.execute(
+                    "UPDATE cp_approval_credentials SET sign_count = ? WHERE credential_id = ?",
+                    (new_sign_count, cred_id),
+                )
             auth_id = f"cpauth-{uuid.uuid4().hex[:12]}"
             secret = secrets.token_urlsafe(32)
             raw_token = f"vpra_{auth_id}.{secret}"
@@ -1670,27 +2111,359 @@ class ControlPlaneStore:
             conn.execute(
                 """
                 INSERT INTO cp_patch_authorizations
-                    (auth_id, token_hash, owner_id, run_id, finding_id, patch_hash, actor, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (auth_id, token_hash, owner_id, run_id, finding_id, patch_hash, actor, channel_id, credential_id, proof_type, state, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?, ?)
                 """,
-                (
-                    auth_id,
-                    _hash_token(raw_token),
-                    owner_id,
-                    run_id,
-                    finding_id,
-                    patch_hash,
-                    actor,
-                    expires.isoformat(),
-                    now.isoformat(),
-                ),
+                (auth_id, _hash_token(raw_token), owner_id, run_id, finding_id, patch_hash, actor, channel_id, cred_id, proof_type, expires.isoformat(), now.isoformat()),
             )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
         return {
             "auth_id": auth_id,
             "approval_token": raw_token,
             "patch_hash": patch_hash,
+            "channel_id": channel_id,
+            "credential_id": cred_id,
+            "proof_type": proof_type,
             "expires_at": expires.isoformat(),
         }, ""
+
+    def _validate_cp_auth_row(
+        self,
+        row: sqlite3.Row | None,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+        channel_id: str = "",
+        require_available: bool = True,
+    ) -> str:
+        if row is None:
+            return "Invalid cloud patch approval_token."
+        if row["consumed_at"] or str(row["state"]) == "consumed":
+            return "Cloud patch approval_token has already been used (replay rejected)."
+        if require_available and str(row["state"]) == "reserved":
+            return "Cloud patch approval_token is currently reserved by an in-flight apply job."
+        if datetime.fromisoformat(str(row["expires_at"])) < _utcnow():
+            return "Cloud patch approval_token has expired; approve again in the UI."
+        if str(row["owner_id"]) != owner_id:
+            return "Cloud patch approval_token owner mismatch."
+        if str(row["run_id"]) != run_id or str(row["finding_id"]) != finding_id:
+            return "Cloud patch approval_token does not match target run or finding."
+        if not hmac.compare_digest(str(row["patch_hash"]), patch_hash):
+            return "Synced patch changed after approval (patch hash mismatch)."
+        stored_chan = str(row["channel_id"] or "")
+        if stored_chan and channel_id and stored_chan != channel_id:
+            return "Cloud patch approval_token is bound to a different session or device."
+        if stored_chan and not channel_id:
+            return "Cloud patch approval_token requires the same authenticated approval channel."
+        return ""
+
+    def find_idempotent_job(
+        self,
+        owner_id: str,
+        idempotency_key: str,
+        request_fingerprint: str,
+    ) -> tuple[JobRecord | None, str]:
+        key = (idempotency_key or "").strip()
+        if not key:
+            return None, ""
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_jobs WHERE owner_id = ? AND idempotency_key = ?",
+                (owner_id, key),
+            ).fetchone()
+        if row is None:
+            return None, ""
+        existing_fp = str(row["request_fingerprint"] or "")
+        if existing_fp and request_fingerprint and existing_fp != request_fingerprint:
+            return None, "Idempotency-Key was already used with a different job request payload."
+        return self._row_to_job(row), ""
+
+    def has_active_or_completed_apply_job(self, owner_id: str, run_id: str, finding_id: str) -> JobRecord | None:
+        with self._session() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM cp_jobs
+                WHERE owner_id = ? AND job_type = 'apply_patch'
+                  AND apply_run_id = ? AND apply_finding_id = ?
+                  AND status IN ('queued', 'dispatched', 'running', 'completed')
+                LIMIT 1
+                """,
+                (owner_id, run_id, finding_id),
+            ).fetchone()
+        return self._row_to_job(row) if row else None
+
+    def reserve_patch_authorization(
+        self,
+        raw_token: str,
+        *,
+        owner_id: str,
+        run_id: str,
+        finding_id: str,
+        patch_hash: str,
+        channel_id: str,
+        job_id: str,
+        lease_seconds: int = 30,
+    ) -> tuple[dict[str, str] | None, str]:
+        cand = (raw_token or "").strip()
+        if not cand.startswith("vpra_") or "." not in cand:
+            return None, "Missing or malformed approval_token; confirm approval via step-up auth first."
+        cand_hash = _hash_token(cand)
+        now = _utcnow()
+        res_exp = (now + timedelta(seconds=max(5, int(lease_seconds)))).isoformat()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM cp_patch_authorizations WHERE token_hash = ?", (cand_hash,)).fetchone()
+            err = self._validate_cp_auth_row(
+                row,
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding_id,
+                patch_hash=patch_hash,
+                channel_id=channel_id,
+                require_available=True,
+            )
+            if err:
+                conn.rollback()
+                return None, err
+            assert row is not None
+            cur = conn.execute(
+                """
+                UPDATE cp_patch_authorizations
+                SET state = 'reserved', reserved_by_job_id = ?, reserved_at = ?, reservation_expires_at = ?
+                WHERE auth_id = ? AND state = 'available' AND consumed_at IS NULL
+                """,
+                (job_id, now.isoformat(), res_exp, str(row["auth_id"])),
+            )
+            if cur.rowcount != 1:
+                conn.rollback()
+                return None, "Cloud patch approval_token is already reserved or consumed."
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return {
+            "auth_id": str(row["auth_id"]),
+            "patch_hash": str(row["patch_hash"]),
+            "actor": str(row["actor"]),
+            "expires_at": str(row["expires_at"]),
+            "credential_id": str(row["credential_id"] or ""),
+            "proof_type": str(row["proof_type"] or ""),
+        }, ""
+
+    def release_patch_authorization(self, auth_id: str, job_id: str) -> bool:
+        with self._session() as conn:
+            cur = conn.execute(
+                """
+                UPDATE cp_patch_authorizations
+                SET state = 'available', reserved_by_job_id = '', reserved_at = NULL, reservation_expires_at = NULL
+                WHERE auth_id = ? AND state = 'reserved' AND reserved_by_job_id = ? AND consumed_at IS NULL
+                """,
+                (auth_id, job_id),
+            )
+            return cur.rowcount == 1
+
+    def commit_patch_authorization(self, auth_id: str, job_id: str) -> bool:
+        now_iso = _utcnow_iso()
+        with self._session() as conn:
+            cur = conn.execute(
+                """
+                UPDATE cp_patch_authorizations
+                SET state = 'consumed', consumed_at = ?, reservation_expires_at = NULL
+                WHERE auth_id = ? AND state = 'reserved' AND reserved_by_job_id = ? AND consumed_at IS NULL
+                """,
+                (now_iso, auth_id, job_id),
+            )
+            return cur.rowcount == 1
+
+    def create_job_with_reservation(
+        self,
+        *,
+        job_id: str,
+        owner_id: str,
+        job_type: JobType,
+        execution_target: ExecutionTarget,
+        target_device_id: str | None,
+        payload: dict[str, Any],
+        idempotency_key: str = "",
+        request_fingerprint: str = "",
+        apply_run_id: str = "",
+        apply_finding_id: str = "",
+        approval_auth_id: str = "",
+    ) -> tuple[JobRecord | None, str]:
+        """Durably insert a job inside BEGIN IMMEDIATE, enforcing idempotency & unique active apply."""
+        now = _utcnow_iso()
+        events = [JobEvent(seq=1, kind="queued", message=f"Queued {job_type} ({execution_target}).", created_at=now).model_dump()]
+        idem = (idempotency_key or "").strip()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if idem:
+                existing = conn.execute(
+                    "SELECT * FROM cp_jobs WHERE owner_id = ? AND idempotency_key = ?",
+                    (owner_id, idem),
+                ).fetchone()
+                if existing is not None:
+                    fp = str(existing["request_fingerprint"] or "")
+                    if fp and request_fingerprint and fp != request_fingerprint:
+                        conn.rollback()
+                        return None, "Idempotency-Key was already used with a different job request payload."
+                    if approval_auth_id:
+                        conn.execute(
+                            """
+                            UPDATE cp_patch_authorizations
+                            SET state = 'available', reserved_by_job_id = '', reserved_at = NULL, reservation_expires_at = NULL
+                            WHERE auth_id = ? AND state = 'reserved' AND reserved_by_job_id = ? AND consumed_at IS NULL
+                            """,
+                            (approval_auth_id, job_id),
+                        )
+                    conn.commit()
+                    return self._row_to_job(existing), ""
+            conn.execute(
+                """
+                INSERT INTO cp_jobs
+                    (job_id, owner_id, job_type, execution_target, target_device_id, status, payload_json, events_json,
+                     idempotency_key, request_fingerprint, apply_run_id, apply_finding_id, approval_auth_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    owner_id,
+                    job_type,
+                    execution_target,
+                    target_device_id,
+                    json.dumps(payload),
+                    json.dumps(events),
+                    idem,
+                    request_fingerprint,
+                    apply_run_id,
+                    apply_finding_id,
+                    approval_auth_id,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            conn.commit()
+            return self._row_to_job(row), ""
+        except sqlite3.IntegrityError as exc:
+            conn.rollback()
+            if approval_auth_id:
+                self.release_patch_authorization(approval_auth_id, job_id)
+            msg = str(exc)
+            if "idx_cp_jobs_unique_apply" in msg or "apply_run_id" in msg:
+                return None, "An apply_patch job for this run/finding is already active or completed."
+            return None, f"Duplicate or conflicting job request: {msg}"
+        except Exception:
+            conn.rollback()
+            if approval_auth_id:
+                self.release_patch_authorization(approval_auth_id, job_id)
+            raise
+        finally:
+            conn.close()
+
+    def abort_undispatched_job_and_release(
+        self,
+        job_id: str,
+        owner_id: str,
+        approval_auth_id: str,
+        reason: str,
+    ) -> JobRecord | None:
+        now = _utcnow_iso()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM cp_jobs WHERE job_id = ? AND owner_id = ?",
+                (job_id, owner_id),
+            ).fetchone()
+            if row is not None:
+                events = json.loads(row["events_json"] or "[]")
+                events.append(JobEvent(seq=len(events) + 1, kind="failed", message=reason[:500], created_at=now).model_dump())
+                events = events[-100:]
+                conn.execute(
+                    """
+                    UPDATE cp_jobs
+                    SET status = 'failed', dispatch_token = '', error = ?, events_json = ?, updated_at = ?
+                    WHERE job_id = ? AND owner_id = ?
+                    """,
+                    (reason[:500], json.dumps(events), now, job_id, owner_id),
+                )
+            if approval_auth_id:
+                conn.execute(
+                    """
+                    UPDATE cp_patch_authorizations
+                    SET state = 'available', reserved_by_job_id = '', reserved_at = NULL, reservation_expires_at = NULL
+                    WHERE auth_id = ? AND state = 'reserved' AND reserved_by_job_id = ? AND consumed_at IS NULL
+                    """,
+                    (approval_auth_id, job_id),
+                )
+            upd = conn.execute("SELECT * FROM cp_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_job(upd) if upd else None
+
+    def recover_interrupted_approval_reservations(self, *, now: datetime | None = None) -> dict[str, int]:
+        """Reconcile reserved patch authorizations after server crash/restart."""
+        eff_now = now or _utcnow()
+        now_iso = eff_now.isoformat()
+        committed = 0
+        released = 0
+        cancelled_jobs = 0
+        with self._session() as conn:
+            rows = conn.execute(
+                "SELECT * FROM cp_patch_authorizations WHERE state = 'reserved' AND consumed_at IS NULL"
+            ).fetchall()
+            for auth in rows:
+                aid = str(auth["auth_id"])
+                jid = str(auth["reserved_by_job_id"] or "")
+                job = conn.execute("SELECT status, events_json FROM cp_jobs WHERE job_id = ?", (jid,)).fetchone() if jid else None
+                job_status = str(job["status"]) if job is not None else ""
+                if job_status in {"dispatched", "running", "completed"}:
+                    conn.execute(
+                        "UPDATE cp_patch_authorizations SET state = 'consumed', consumed_at = ?, reservation_expires_at = NULL WHERE auth_id = ?",
+                        (now_iso, aid),
+                    )
+                    committed += 1
+                    continue
+                exp_raw = auth["reservation_expires_at"]
+                expired = True
+                if exp_raw:
+                    try:
+                        expired = datetime.fromisoformat(str(exp_raw)) <= eff_now
+                    except ValueError:
+                        expired = True
+                if job is None or job_status in {"failed", "cancelled"} or expired:
+                    conn.execute(
+                        """
+                        UPDATE cp_patch_authorizations
+                        SET state = 'available', reserved_by_job_id = '', reserved_at = NULL, reservation_expires_at = NULL
+                        WHERE auth_id = ?
+                        """,
+                        (aid,),
+                    )
+                    released += 1
+                    if job is not None and job_status == "queued":
+                        events = json.loads(job["events_json"] or "[]")
+                        events.append(
+                            JobEvent(
+                                seq=len(events) + 1,
+                                kind="failed",
+                                message="Server restarted before job dispatch completed; approval reservation released.",
+                                created_at=now_iso,
+                            ).model_dump()
+                        )
+                        conn.execute(
+                            "UPDATE cp_jobs SET status = 'failed', error = ?, events_json = ?, updated_at = ? WHERE job_id = ? AND status = 'queued'",
+                            ("Interrupted before dispatch; approval released for retry.", json.dumps(events[-100:]), now_iso, jid),
+                        )
+                        cancelled_jobs += 1
+        return {"committed": committed, "released": released, "cancelled_jobs": cancelled_jobs}
 
     def consume_patch_authorization(
         self,
@@ -1700,6 +2473,7 @@ class ControlPlaneStore:
         run_id: str,
         finding_id: str,
         patch_hash: str,
+        channel_id: str = "",
     ) -> tuple[dict[str, str] | None, str]:
         cand = (raw_token or "").strip()
         if not cand.startswith("vpra_") or "." not in cand:
@@ -1711,23 +2485,23 @@ class ControlPlaneStore:
                 "SELECT * FROM cp_patch_authorizations WHERE token_hash = ?",
                 (cand_hash,),
             ).fetchone()
-            if row is None:
-                return None, "Invalid cloud patch approval_token."
-            if row["consumed_at"]:
-                return None, "Cloud patch approval_token has already been used (replay rejected)."
-            if datetime.fromisoformat(str(row["expires_at"])) < now:
-                return None, "Cloud patch approval_token has expired; approve again in the UI."
-            if str(row["owner_id"]) != owner_id:
-                return None, "Cloud patch approval_token owner mismatch."
-            if str(row["run_id"]) != run_id or str(row["finding_id"]) != finding_id:
-                return None, "Cloud patch approval_token does not match target run or finding."
-            if not hmac.compare_digest(str(row["patch_hash"]), patch_hash):
-                return None, "Synced patch changed after approval (patch hash mismatch)."
+            err = self._validate_cp_auth_row(
+                row,
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding_id,
+                patch_hash=patch_hash,
+                channel_id=channel_id,
+                require_available=True,
+            )
+            if err:
+                return None, err
+            assert row is not None
             cur = conn.execute(
                 """
                 UPDATE cp_patch_authorizations
-                SET consumed_at = ?
-                WHERE auth_id = ? AND consumed_at IS NULL AND owner_id = ? AND run_id = ? AND finding_id = ? AND patch_hash = ?
+                SET consumed_at = ?, state = 'consumed'
+                WHERE auth_id = ? AND consumed_at IS NULL AND state = 'available' AND owner_id = ? AND run_id = ? AND finding_id = ? AND patch_hash = ?
                 """,
                 (now.isoformat(), str(row["auth_id"]), owner_id, run_id, finding_id, patch_hash),
             )

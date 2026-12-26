@@ -496,9 +496,13 @@ def test_live_trajectdb_server_otlp_sql_hitl_branch_and_demo(
         app = create_app(db_path=db_path)
         client = TestClient(app)
 
-        # Unlock trusted UI session -> approval challenge -> HITL approve links +1.0 HUMAN score to TrajectDB
+        # Unlock trusted UI session -> enroll WebAuthn passkey -> approval challenge -> HITL approve links +1.0 HUMAN score
+        from tests._step_up_helpers import FakeWebAuthnAuthenticator, enroll_webauthn_on_client
+
         r_unlock = client.post("/api/auth/ui-session", json={"unlock_code": app.state.local_ui_unlock_code})
         assert r_unlock.status_code == 200
+        wa = FakeWebAuthnAuthenticator()
+        enroll_webauthn_on_client(client, wa)
         r_chal = client.post(f"/api/runs/{base_run.run_id}/findings/f-001/approval-challenge")
         assert r_chal.status_code == 200
         chal = r_chal.json()
@@ -508,8 +512,8 @@ def test_live_trajectdb_server_otlp_sql_hitl_branch_and_demo(
                 "decision": "approved",
                 "reason": "Confirmed real SQLi",
                 "challenge_id": chal["challenge_id"],
-                "confirm_code": chal["confirm_code"],
                 "patch_hash": chal["patch_hash"],
+                "approval_proof": wa.assertion_proof(chal["canonical_message"]),
             },
         )
         assert r_hitl.status_code == 200

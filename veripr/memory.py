@@ -13,10 +13,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
+from .approval_auth import (
+    approval_challenge_digest_b64url,
+    b64url_encode,
+    canonical_approval_message,
+    load_public_key_pem,
+    verify_device_key_proof,
+    verify_webauthn_assertion,
+)
 from .models import ReviewRun, TRUSTED_HUMAN_APPROVAL_SOURCES
 from .paths import candidate_db_paths
-
-_CONFIRM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def _sha256_text(raw: str) -> str:
@@ -121,6 +127,31 @@ class VeriPRMemoryStore:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_owner ON repo_feedback(owner_id, repo_path)")
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS approval_credentials (
+                    credential_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    public_key_pem TEXT NOT NULL,
+                    algorithm TEXT NOT NULL,
+                    rp_id TEXT NOT NULL DEFAULT '',
+                    sign_count INTEGER NOT NULL DEFAULT 0,
+                    device_id TEXT NOT NULL DEFAULT '',
+                    require_biometric INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    revoked_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_approval_creds_owner ON approval_credentials(owner_id);
+                CREATE TABLE IF NOT EXISTS approval_registration_challenges (
+                    challenge_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    rp_id TEXT NOT NULL,
+                    challenge_b64url TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT,
+                    created_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS approval_challenges (
                     challenge_id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL,
@@ -128,7 +159,11 @@ class VeriPRMemoryStore:
                     finding_id TEXT NOT NULL,
                     patch_hash TEXT NOT NULL,
                     ui_source TEXT NOT NULL,
-                    code_hash TEXT NOT NULL,
+                    code_hash TEXT NOT NULL DEFAULT '',
+                    nonce TEXT NOT NULL DEFAULT '',
+                    channel_id TEXT NOT NULL DEFAULT '',
+                    failed_attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 3,
                     expires_at TEXT NOT NULL,
                     consumed_at TEXT,
                     created_at TEXT NOT NULL
@@ -142,6 +177,10 @@ class VeriPRMemoryStore:
                     patch_hash TEXT NOT NULL,
                     ui_source TEXT NOT NULL,
                     actor TEXT NOT NULL,
+                    channel_id TEXT NOT NULL DEFAULT '',
+                    credential_id TEXT NOT NULL DEFAULT '',
+                    proof_type TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'available',
                     expires_at TEXT NOT NULL,
                     consumed_at TEXT,
                     created_at TEXT NOT NULL
@@ -150,6 +189,24 @@ class VeriPRMemoryStore:
                     ON patch_authorizations(owner_id, run_id, finding_id);
                 """
             )
+            ac_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(approval_challenges)").fetchall()}
+            for cname, cdef in (
+                ("nonce", "TEXT NOT NULL DEFAULT ''"),
+                ("channel_id", "TEXT NOT NULL DEFAULT ''"),
+                ("failed_attempts", "INTEGER NOT NULL DEFAULT 0"),
+                ("max_attempts", "INTEGER NOT NULL DEFAULT 3"),
+            ):
+                if cname not in ac_cols:
+                    conn.execute(f"ALTER TABLE approval_challenges ADD COLUMN {cname} {cdef}")
+            pa_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(patch_authorizations)").fetchall()}
+            for cname, cdef in (
+                ("channel_id", "TEXT NOT NULL DEFAULT ''"),
+                ("credential_id", "TEXT NOT NULL DEFAULT ''"),
+                ("proof_type", "TEXT NOT NULL DEFAULT ''"),
+                ("state", "TEXT NOT NULL DEFAULT 'available'"),
+            ):
+                if cname not in pa_cols:
+                    conn.execute(f"ALTER TABLE patch_authorizations ADD COLUMN {cname} {cdef}")
 
     @staticmethod
     def fingerprint(path: str, title: str, existing_code: str) -> str:
@@ -407,6 +464,181 @@ class VeriPRMemoryStore:
             for row in rows
         ]
 
+    def register_approval_credential(
+        self,
+        *,
+        credential_id: str,
+        owner_id: str,
+        kind: str,
+        public_key_pem: str,
+        algorithm: str = "",
+        label: str = "",
+        rp_id: str = "",
+        sign_count: int = 0,
+        device_id: str = "",
+        require_biometric: bool = False,
+    ) -> dict[str, object]:
+        if kind not in {"webauthn", "device_key"}:
+            raise ValueError(f"Unsupported approval credential kind: {kind!r}")
+        _, detected_alg = load_public_key_pem(public_key_pem)
+        eff_alg = algorithm.strip() or detected_alg
+        if eff_alg != detected_alg:
+            raise ValueError(f"Algorithm {eff_alg!r} does not match public key ({detected_alg}).")
+        cid = (credential_id or "").strip()
+        if not cid:
+            cid = f"cred-{uuid.uuid4().hex[:12]}"
+        now = _utcnow().isoformat()
+        with self._session() as conn:
+            conn.execute(
+                """
+                INSERT INTO approval_credentials
+                    (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, created_at, revoked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                ON CONFLICT(credential_id) DO UPDATE SET
+                    public_key_pem = excluded.public_key_pem,
+                    algorithm = excluded.algorithm,
+                    label = excluded.label,
+                    rp_id = excluded.rp_id,
+                    sign_count = excluded.sign_count,
+                    device_id = excluded.device_id,
+                    require_biometric = excluded.require_biometric,
+                    revoked_at = NULL
+                WHERE approval_credentials.owner_id = excluded.owner_id
+                """,
+                (cid, owner_id, kind, label[:120], public_key_pem.strip(), eff_alg, rp_id.strip(), int(sign_count), device_id.strip(), int(bool(require_biometric)), now),
+            )
+            row = conn.execute("SELECT * FROM approval_credentials WHERE credential_id = ? AND owner_id = ?", (cid, owner_id)).fetchone()
+            if row is None:
+                raise ValueError("Credential ID is already registered to another user.")
+        return {
+            "credential_id": str(row["credential_id"]),
+            "owner_id": str(row["owner_id"]),
+            "kind": str(row["kind"]),
+            "label": str(row["label"]),
+            "algorithm": str(row["algorithm"]),
+            "rp_id": str(row["rp_id"]),
+            "sign_count": int(row["sign_count"]),
+            "device_id": str(row["device_id"]),
+            "require_biometric": bool(row["require_biometric"]),
+            "created_at": str(row["created_at"]),
+            "revoked_at": row["revoked_at"],
+        }
+
+    def list_approval_credentials(
+        self,
+        owner_id: str,
+        *,
+        kind: str | None = None,
+        device_id: str | None = None,
+        include_revoked: bool = False,
+    ) -> list[dict[str, object]]:
+        clauses = ["owner_id = ?"]
+        params: list[object] = [owner_id]
+        if not include_revoked:
+            clauses.append("revoked_at IS NULL")
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if device_id is not None:
+            clauses.append("device_id = ?")
+            params.append(device_id)
+        with self._session() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM approval_credentials WHERE {' AND '.join(clauses)} ORDER BY created_at DESC",
+                params,
+            ).fetchall()
+        return [
+            {
+                "credential_id": str(r["credential_id"]),
+                "owner_id": str(r["owner_id"]),
+                "kind": str(r["kind"]),
+                "label": str(r["label"]),
+                "algorithm": str(r["algorithm"]),
+                "rp_id": str(r["rp_id"]),
+                "sign_count": int(r["sign_count"]),
+                "device_id": str(r["device_id"]),
+                "require_biometric": bool(r["require_biometric"]),
+                "created_at": str(r["created_at"]),
+                "revoked_at": r["revoked_at"],
+            }
+            for r in rows
+        ]
+
+    def revoke_approval_credential(self, credential_id: str, owner_id: str) -> bool:
+        with self._session() as conn:
+            cur = conn.execute(
+                "UPDATE approval_credentials SET revoked_at = ? WHERE credential_id = ? AND owner_id = ? AND revoked_at IS NULL",
+                (_utcnow().isoformat(), credential_id, owner_id),
+            )
+            return cur.rowcount > 0
+
+    def create_webauthn_registration_challenge(
+        self,
+        *,
+        owner_id: str,
+        rp_id: str,
+        label: str = "",
+        ttl_seconds: int = 180,
+    ) -> dict[str, object]:
+        now = _utcnow()
+        expires = now + timedelta(seconds=max(60, min(600, int(ttl_seconds))))
+        cid = f"wreg-{uuid.uuid4().hex[:12]}"
+        challenge = b64url_encode(secrets.token_bytes(32))
+        with self._session() as conn:
+            conn.execute(
+                """
+                INSERT INTO approval_registration_challenges
+                    (challenge_id, owner_id, rp_id, challenge_b64url, label, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (cid, owner_id, rp_id, challenge, label[:120], expires.isoformat(), now.isoformat()),
+            )
+        return {
+            "challenge_id": cid,
+            "challenge": challenge,
+            "rp": {"id": rp_id, "name": "VeriPR"},
+            "user": {
+                "id": b64url_encode(owner_id.encode("utf-8")),
+                "name": owner_id,
+                "displayName": owner_id,
+            },
+            "pubKeyCredParams": [
+                {"type": "public-key", "alg": -7},
+                {"type": "public-key", "alg": -8},
+                {"type": "public-key", "alg": -257},
+            ],
+            "authenticatorSelection": {"userVerification": "required"},
+            "timeout": int(ttl_seconds * 1000),
+            "expires_at": expires.isoformat(),
+        }
+
+    def consume_webauthn_registration_challenge(self, challenge_id: str, owner_id: str) -> tuple[dict[str, str] | None, str]:
+        now = _utcnow()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM approval_registration_challenges WHERE challenge_id = ?",
+                (challenge_id.strip(),),
+            ).fetchone()
+            if row is None:
+                return None, "Invalid WebAuthn registration challenge."
+            if row["consumed_at"]:
+                return None, "WebAuthn registration challenge already used."
+            if str(row["owner_id"]) != owner_id:
+                return None, "WebAuthn registration challenge owner mismatch."
+            if datetime.fromisoformat(str(row["expires_at"])) < now:
+                return None, "WebAuthn registration challenge expired."
+            cur = conn.execute(
+                "UPDATE approval_registration_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL",
+                (now.isoformat(), challenge_id.strip()),
+            )
+            if cur.rowcount != 1:
+                return None, "WebAuthn registration challenge already used."
+        return {
+            "challenge": str(row["challenge_b64url"]),
+            "rp_id": str(row["rp_id"]),
+            "label": str(row["label"]),
+        }, ""
+
     def create_approval_challenge(
         self,
         *,
@@ -415,87 +647,202 @@ class VeriPRMemoryStore:
         finding_id: str,
         patch_hash: str,
         ui_source: str,
+        channel_id: str,
+        allowed_credentials: list[dict[str, object]],
+        rp_id: str = "127.0.0.1",
         ttl_seconds: int = 120,
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
         if ui_source not in TRUSTED_HUMAN_APPROVAL_SOURCES:
             raise ValueError(f"Untrusted approval UI source: {ui_source!r}")
+        if not channel_id:
+            raise ValueError("Approval challenge requires a non-empty channel_id.")
+        if not allowed_credentials:
+            raise ValueError("Approval challenge requires at least one enrolled step-up credential.")
         now = _utcnow()
-        expires = now + timedelta(seconds=max(30, min(600, int(ttl_seconds))))
+        expires = now + timedelta(seconds=max(30, min(300, int(ttl_seconds))))
+        expires_iso = expires.isoformat()
         challenge_id = f"ach-{uuid.uuid4().hex[:12]}"
-        confirm_code = "".join(secrets.choice(_CONFIRM_ALPHABET) for _ in range(6))
+        nonce = b64url_encode(secrets.token_bytes(32))
+        canon_msg = canonical_approval_message(
+            challenge_id=challenge_id,
+            nonce=nonce,
+            owner_id=owner_id,
+            run_id=run_id,
+            finding_id=finding_id,
+            patch_hash=patch_hash,
+            channel_id=channel_id,
+            expires_at=expires_iso,
+        )
+        challenge_digest = approval_challenge_digest_b64url(canon_msg)
         with self._session() as conn:
             conn.execute(
                 """
                 INSERT INTO approval_challenges
-                    (challenge_id, owner_id, run_id, finding_id, patch_hash, ui_source, code_hash, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (challenge_id, owner_id, run_id, finding_id, patch_hash, ui_source, code_hash, nonce, channel_id, failed_attempts, max_attempts, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, 0, 3, ?, ?)
                 """,
-                (
-                    challenge_id,
-                    owner_id,
-                    run_id,
-                    finding_id,
-                    patch_hash,
-                    ui_source,
-                    _sha256_text(confirm_code),
-                    expires.isoformat(),
-                    now.isoformat(),
-                ),
+                (challenge_id, owner_id, run_id, finding_id, patch_hash, ui_source, nonce, channel_id, expires_iso, now.isoformat()),
             )
+        # Never return a confirmation secret/code; caller must produce a valid cryptographic signature proving UV/UP.
         return {
             "challenge_id": challenge_id,
-            "confirm_code": confirm_code,
+            "nonce": nonce,
+            "challenge_digest": challenge_digest,
+            "canonical_message": canon_msg.decode("utf-8"),
             "patch_hash": patch_hash,
             "ui_source": ui_source,
-            "expires_at": expires.isoformat(),
+            "channel_id": channel_id,
+            "rp_id": rp_id,
+            "expires_at": expires_iso,
+            "allowed_credentials": [
+                {
+                    "credential_id": c["credential_id"],
+                    "kind": c["kind"],
+                    "algorithm": c["algorithm"],
+                    "label": c.get("label", ""),
+                    "require_biometric": bool(c.get("require_biometric", False)),
+                }
+                for c in allowed_credentials
+            ],
         }
 
     def confirm_approval_challenge(
         self,
         challenge_id: str,
-        confirm_code: str,
         *,
         owner_id: str,
         run_id: str,
         finding_id: str,
         patch_hash: str,
+        channel_id: str,
         actor: str,
+        proof: dict[str, object],
+        allowed_origins: set[str] | None = None,
+        require_webauthn_only: bool = False,
+        device_id: str = "",
         auth_ttl_seconds: int = 300,
     ) -> tuple[dict[str, str] | None, str]:
         cid = (challenge_id or "").strip()
-        code = (confirm_code or "").strip().upper()
-        if not cid or not code:
-            return None, "Approval challenge_id and confirm_code are required."
+        if not cid:
+            return None, "Approval challenge_id is required."
+        if not channel_id:
+            return None, "Approval confirmation requires an authenticated step-up channel."
+        proof_type = str(proof.get("proof_type") or "").strip()
+        cred_id = str(proof.get("credential_id") or "").strip()
+        sig_b64 = str(proof.get("signature_b64") or "").strip()
+        if proof_type not in {"webauthn", "device_key"} or not cred_id or not sig_b64:
+            return None, "Cryptographic approval_proof (proof_type, credential_id, signature_b64) is required."
+        if require_webauthn_only and proof_type != "webauthn":
+            return None, "API-key-derived sessions require a WebAuthn passkey assertion with user verification (UV=1)."
+
         now = _utcnow()
-        with self._session() as conn:
-            row = conn.execute(
-                "SELECT * FROM approval_challenges WHERE challenge_id = ?",
-                (cid,),
-            ).fetchone()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM approval_challenges WHERE challenge_id = ?", (cid,)).fetchone()
             if row is None:
+                conn.rollback()
                 return None, "Invalid approval challenge."
             if row["consumed_at"]:
-                return None, "Approval challenge has already been consumed."
+                conn.rollback()
+                return None, "Approval challenge has already been consumed or locked out."
             if datetime.fromisoformat(str(row["expires_at"])) < now:
+                conn.rollback()
                 return None, "Approval challenge has expired."
             if str(row["owner_id"]) != owner_id:
+                conn.rollback()
                 return None, "Approval challenge owner mismatch."
             if str(row["run_id"]) != run_id or str(row["finding_id"]) != finding_id:
+                conn.rollback()
                 return None, "Approval challenge does not match target run or finding."
+            if str(row["channel_id"]) != channel_id:
+                conn.rollback()
+                return None, "Approval challenge channel mismatch (must confirm on the same session/device)."
             if not hmac.compare_digest(str(row["patch_hash"]), patch_hash):
+                conn.rollback()
                 return None, "Approval challenge patch hash mismatch; the patch changed after challenge creation."
             ui_source = str(row["ui_source"])
             if ui_source not in TRUSTED_HUMAN_APPROVAL_SOURCES:
+                conn.rollback()
                 return None, f"Untrusted approval UI source: {ui_source!r}."
-            if not hmac.compare_digest(_sha256_text(code), str(row["code_hash"])):
-                return None, "Invalid approval confirmation code."
+
+            def _record_failure(reason: str) -> tuple[dict[str, str] | None, str]:
+                fails = int(row["failed_attempts"] or 0) + 1
+                max_f = max(1, int(row["max_attempts"] or 3))
+                if fails >= max_f:
+                    conn.execute(
+                        "UPDATE approval_challenges SET failed_attempts = ?, consumed_at = ? WHERE challenge_id = ?",
+                        (fails, now.isoformat(), cid),
+                    )
+                    conn.commit()
+                    return None, f"{reason} Challenge locked out after {fails} failed attempts."
+                conn.execute(
+                    "UPDATE approval_challenges SET failed_attempts = ? WHERE challenge_id = ?",
+                    (fails, cid),
+                )
+                conn.commit()
+                return None, reason
+
+            cred_row = conn.execute(
+                "SELECT * FROM approval_credentials WHERE credential_id = ? AND owner_id = ? AND revoked_at IS NULL",
+                (cred_id, owner_id),
+            ).fetchone()
+            if cred_row is None:
+                return _record_failure("Unknown or revoked approval credential.")
+            if str(cred_row["kind"]) != proof_type:
+                return _record_failure("Approval credential kind mismatch.")
+            if device_id and str(cred_row["device_id"] or "") and str(cred_row["device_id"]) != device_id:
+                return _record_failure("Approval credential is bound to a different device.")
+
+            canon_msg = canonical_approval_message(
+                challenge_id=cid,
+                nonce=str(row["nonce"]),
+                owner_id=owner_id,
+                run_id=run_id,
+                finding_id=finding_id,
+                patch_hash=patch_hash,
+                channel_id=channel_id,
+                expires_at=str(row["expires_at"]),
+            )
+            new_sign_count: int | None = None
+            try:
+                if proof_type == "webauthn":
+                    new_sign_count = verify_webauthn_assertion(
+                        canonical_msg=canon_msg,
+                        expected_rp_id=str(cred_row["rp_id"] or "127.0.0.1"),
+                        allowed_origins=allowed_origins,
+                        public_key_pem=str(cred_row["public_key_pem"]),
+                        algorithm=str(cred_row["algorithm"]),
+                        stored_sign_count=int(cred_row["sign_count"] or 0),
+                        authenticator_data_b64=str(proof.get("authenticator_data_b64") or ""),
+                        client_data_json_b64=str(proof.get("client_data_json_b64") or ""),
+                        signature_b64=sig_b64,
+                    )
+                else:
+                    verify_device_key_proof(
+                        canonical_msg=canon_msg,
+                        public_key_pem=str(cred_row["public_key_pem"]),
+                        algorithm=str(cred_row["algorithm"]),
+                        signature_b64=sig_b64,
+                        user_presence_confirmed=bool(proof.get("user_presence_confirmed")),
+                        confirmation_method=str(proof.get("confirmation_method") or ""),
+                        require_biometric=bool(cred_row["require_biometric"]),
+                    )
+            except Exception as exc:
+                return _record_failure(f"Step-up verification failed: {exc}")
 
             cur = conn.execute(
                 "UPDATE approval_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL",
                 (now.isoformat(), cid),
             )
             if cur.rowcount != 1:
+                conn.rollback()
                 return None, "Approval challenge has already been consumed."
+            if new_sign_count is not None:
+                conn.execute(
+                    "UPDATE approval_credentials SET sign_count = ? WHERE credential_id = ?",
+                    (new_sign_count, cred_id),
+                )
 
             auth_id = f"auth-{uuid.uuid4().hex[:12]}"
             secret = secrets.token_urlsafe(32)
@@ -504,8 +851,8 @@ class VeriPRMemoryStore:
             conn.execute(
                 """
                 INSERT INTO patch_authorizations
-                    (auth_id, token_hash, owner_id, run_id, finding_id, patch_hash, ui_source, actor, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (auth_id, token_hash, owner_id, run_id, finding_id, patch_hash, ui_source, actor, channel_id, credential_id, proof_type, state, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?, ?)
                 """,
                 (
                     auth_id,
@@ -516,15 +863,27 @@ class VeriPRMemoryStore:
                     patch_hash,
                     ui_source,
                     actor,
+                    channel_id,
+                    cred_id,
+                    proof_type,
                     expires.isoformat(),
                     now.isoformat(),
                 ),
             )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
         return {
             "auth_id": auth_id,
             "approval_token": raw_token,
             "patch_hash": patch_hash,
             "ui_source": ui_source,
+            "channel_id": channel_id,
+            "credential_id": cred_id,
+            "proof_type": proof_type,
             "expires_at": expires.isoformat(),
         }, ""
 
@@ -583,6 +942,7 @@ class VeriPRMemoryStore:
         run_id: str,
         finding_id: str,
         patch_hash: str,
+        channel_id: str = "",
         expected_token_hash: str | None = None,
     ) -> str:
         if row is None:
@@ -601,6 +961,11 @@ class VeriPRMemoryStore:
             return "Patch content changed after approval (patch hash mismatch)."
         if str(row["ui_source"]) not in TRUSTED_HUMAN_APPROVAL_SOURCES:
             return f"Untrusted approval UI source: {row['ui_source']!r}."
+        stored_chan = str(row["channel_id"] or "") if "channel_id" in row.keys() else ""
+        if stored_chan and channel_id and stored_chan != channel_id:
+            return "Patch approval authorization is bound to a different session or device."
+        if stored_chan and not channel_id and expected_token_hash is not None:
+            return "Patch approval authorization requires the same authenticated approval channel."
         return ""
 
     def validate_patch_authorization(
@@ -611,6 +976,7 @@ class VeriPRMemoryStore:
         run_id: str,
         finding_id: str,
         patch_hash: str,
+        channel_id: str = "",
     ) -> tuple[dict[str, str] | None, str]:
         cand = (raw_token or "").strip()
         if not cand.startswith("vpra_") or "." not in cand:
@@ -627,6 +993,7 @@ class VeriPRMemoryStore:
             run_id=run_id,
             finding_id=finding_id,
             patch_hash=patch_hash,
+            channel_id=channel_id,
             expected_token_hash=cand_hash,
         )
         if err:
@@ -648,6 +1015,7 @@ class VeriPRMemoryStore:
         run_id: str,
         finding_id: str,
         patch_hash: str,
+        channel_id: str = "",
     ) -> tuple[dict[str, str] | None, str]:
         cand = (raw_token or "").strip()
         if not cand.startswith("vpra_") or "." not in cand:
@@ -665,6 +1033,7 @@ class VeriPRMemoryStore:
                 run_id=run_id,
                 finding_id=finding_id,
                 patch_hash=patch_hash,
+                channel_id=channel_id,
                 expected_token_hash=cand_hash,
             )
             if err:
@@ -673,7 +1042,7 @@ class VeriPRMemoryStore:
             cur = conn.execute(
                 """
                 UPDATE patch_authorizations
-                SET consumed_at = ?
+                SET consumed_at = ?, state = 'consumed'
                 WHERE auth_id = ? AND consumed_at IS NULL AND owner_id = ? AND run_id = ? AND finding_id = ? AND patch_hash = ?
                 """,
                 (now, str(row["auth_id"]), owner_id, run_id, finding_id, patch_hash),
@@ -696,6 +1065,7 @@ class VeriPRMemoryStore:
         run_id: str,
         finding_id: str,
         patch_hash: str,
+        channel_id: str = "",
     ) -> tuple[dict[str, str] | None, str]:
         aid = (auth_id or "").strip()
         if not aid:
@@ -711,6 +1081,7 @@ class VeriPRMemoryStore:
             run_id=run_id,
             finding_id=finding_id,
             patch_hash=patch_hash,
+            channel_id=channel_id,
         )
         if err:
             return None, err
@@ -731,6 +1102,7 @@ class VeriPRMemoryStore:
         run_id: str,
         finding_id: str,
         patch_hash: str,
+        channel_id: str = "",
     ) -> tuple[dict[str, str] | None, str]:
         aid = (auth_id or "").strip()
         if not aid:
@@ -747,6 +1119,7 @@ class VeriPRMemoryStore:
                 run_id=run_id,
                 finding_id=finding_id,
                 patch_hash=patch_hash,
+                channel_id=channel_id,
             )
             if err:
                 return None, err
@@ -754,7 +1127,7 @@ class VeriPRMemoryStore:
             cur = conn.execute(
                 """
                 UPDATE patch_authorizations
-                SET consumed_at = ?
+                SET consumed_at = ?, state = 'consumed'
                 WHERE auth_id = ? AND consumed_at IS NULL AND owner_id = ? AND run_id = ? AND finding_id = ? AND patch_hash = ?
                 """,
                 (now, aid, owner_id, run_id, finding_id, patch_hash),

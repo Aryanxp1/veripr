@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { parsePairingInput, VeriPRCloudClient } from '../api/client';
 import { registerForPushNotifications } from '../notifications/push';
+import { generateAndStoreBiometricApprovalKey } from '../security/approvalKey';
 import { saveCredentials } from '../storage/secure';
 import type { StoredPairingCredentials } from '../types/contracts';
 
@@ -40,7 +41,20 @@ export default function PairScreen({
       if (!parsed.pairingCode) {
         throw new Error('Enter the 6-character pairing code or paste QR payload JSON.');
       }
-      const res = await VeriPRCloudClient.completePairing(parsed.cloudUrl, parsed.pairingCode);
+      let approvalKey: { publicKeyPem: string; algorithm: string; requireBiometric: boolean; label: string } | undefined;
+      try {
+        const gen = await generateAndStoreBiometricApprovalKey();
+        approvalKey = {
+          publicKeyPem: gen.publicKeyPem,
+          algorithm: gen.algorithm,
+          requireBiometric: true,
+          label: `${Platform.OS} biometric key`,
+        };
+      } catch {
+        // Pairing still succeeds for read-only/monitoring; patch approval will fail closed without a biometric key.
+        approvalKey = undefined;
+      }
+      const res = await VeriPRCloudClient.completePairing(parsed.cloudUrl, parsed.pairingCode, fetch, approvalKey);
       const creds: StoredPairingCredentials = {
         cloudUrl: parsed.cloudUrl,
         deviceId: res.device.device_id,

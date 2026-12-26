@@ -1,0 +1,421 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import struct
+from typing import Any
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+
+_WEBAUTHN_FLAG_UP = 0x01
+_WEBAUTHN_FLAG_UV = 0x04
+_WEBAUTHN_FLAG_AT = 0x40
+
+ALLOWED_CONFIRMATION_METHODS = frozenset({"biometric", "os_dialog", "hardware_key"})
+
+
+def b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def b64url_decode(text: str) -> bytes:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        raise ValueError("Empty base64url value.")
+    pad = "=" * ((4 - len(cleaned) % 4) % 4)
+    return base64.urlsafe_b64decode(cleaned + pad)
+
+
+def b64_decode_any(text: str) -> bytes:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        raise ValueError("Empty base64 value.")
+    normalized = cleaned.replace("-", "+").replace("_", "/")
+    pad = "=" * ((4 - len(normalized) % 4) % 4)
+    return base64.b64decode(normalized + pad)
+
+
+def canonical_approval_message(
+    *,
+    challenge_id: str,
+    nonce: str,
+    owner_id: str,
+    run_id: str,
+    finding_id: str,
+    patch_hash: str,
+    channel_id: str,
+    expires_at: str,
+) -> bytes:
+    """Build deterministic canonical bytes binding an approval signature to all security-critical fields."""
+    payload = {
+        "v": 1,
+        "action": "veripr.approve_patch",
+        "challenge_id": challenge_id,
+        "nonce": nonce,
+        "owner_id": owner_id,
+        "run_id": run_id,
+        "finding_id": finding_id,
+        "patch_hash": patch_hash,
+        "channel_id": channel_id,
+        "expires_at": expires_at,
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def approval_challenge_digest_b64url(canonical_msg: bytes) -> str:
+    return b64url_encode(hashlib.sha256(canonical_msg).digest())
+
+
+def _cbor_read_uint(buf: bytes, pos: int, ai: int) -> tuple[int, int]:
+    if ai < 24:
+        return ai, pos
+    if ai == 24:
+        if pos + 1 > len(buf):
+            raise ValueError("Truncated CBOR uint8.")
+        return buf[pos], pos + 1
+    if ai == 25:
+        if pos + 2 > len(buf):
+            raise ValueError("Truncated CBOR uint16.")
+        return struct.unpack_from(">H", buf, pos)[0], pos + 2
+    if ai == 26:
+        if pos + 4 > len(buf):
+            raise ValueError("Truncated CBOR uint32.")
+        return struct.unpack_from(">I", buf, pos)[0], pos + 4
+    if ai == 27:
+        if pos + 8 > len(buf):
+            raise ValueError("Truncated CBOR uint64.")
+        return struct.unpack_from(">Q", buf, pos)[0], pos + 8
+    raise ValueError(f"Unsupported CBOR additional info: {ai}")
+
+
+def _cbor_decode_item(buf: bytes, pos: int = 0, depth: int = 0) -> tuple[Any, int]:
+    if depth > 16:
+        raise ValueError("CBOR nesting depth exceeded.")
+    if pos >= len(buf):
+        raise ValueError("Unexpected end of CBOR buffer.")
+    initial = buf[pos]
+    pos += 1
+    major = initial >> 5
+    ai = initial & 0x1F
+    if major == 0:
+        return _cbor_read_uint(buf, pos, ai)
+    if major == 1:
+        val, pos = _cbor_read_uint(buf, pos, ai)
+        return -1 - val, pos
+    if major == 2:
+        length, pos = _cbor_read_uint(buf, pos, ai)
+        if pos + length > len(buf):
+            raise ValueError("Truncated CBOR bytes.")
+        return buf[pos : pos + length], pos + length
+    if major == 3:
+        length, pos = _cbor_read_uint(buf, pos, ai)
+        if pos + length > len(buf):
+            raise ValueError("Truncated CBOR text.")
+        return buf[pos : pos + length].decode("utf-8"), pos + length
+    if major == 4:
+        count, pos = _cbor_read_uint(buf, pos, ai)
+        if count > 256:
+            raise ValueError("CBOR array too large.")
+        arr: list[Any] = []
+        for _ in range(count):
+            item, pos = _cbor_decode_item(buf, pos, depth + 1)
+            arr.append(item)
+        return arr, pos
+    if major == 5:
+        count, pos = _cbor_read_uint(buf, pos, ai)
+        if count > 256:
+            raise ValueError("CBOR map too large.")
+        mapping: dict[Any, Any] = {}
+        for _ in range(count):
+            k, pos = _cbor_decode_item(buf, pos, depth + 1)
+            v, pos = _cbor_decode_item(buf, pos, depth + 1)
+            if not isinstance(k, (int, str)):
+                raise ValueError("Unsupported CBOR map key type.")
+            mapping[k] = v
+        return mapping, pos
+    if major == 7:
+        if ai == 20:
+            return False, pos
+        if ai == 21:
+            return True, pos
+        if ai == 22:
+            return None, pos
+    raise ValueError(f"Unsupported CBOR major={major} ai={ai}")
+
+
+def cose_key_to_public_key(cose: dict[Any, Any]) -> tuple[Any, str]:
+    kty = cose.get(1)
+    alg = cose.get(3)
+    if kty == 2 and alg == -7 and cose.get(-1) == 1:
+        x_bytes = cose.get(-2)
+        y_bytes = cose.get(-3)
+        if not (isinstance(x_bytes, bytes) and isinstance(y_bytes, bytes) and len(x_bytes) == 32 and len(y_bytes) == 32):
+            raise ValueError("Invalid COSE ES256 P-256 coordinates.")
+        x = int.from_bytes(x_bytes, "big")
+        y = int.from_bytes(y_bytes, "big")
+        pub = ec.EllipticCurvePublicNumbers(x, y, ec.SECP256R1()).public_key()
+        return pub, "ES256"
+    if kty == 1 and alg == -8 and cose.get(-1) == 6:
+        x_bytes = cose.get(-2)
+        if not (isinstance(x_bytes, bytes) and len(x_bytes) == 32):
+            raise ValueError("Invalid COSE EdDSA Ed25519 key bytes.")
+        pub = ed25519.Ed25519PublicKey.from_public_bytes(x_bytes)
+        return pub, "EdDSA"
+    if kty == 3 and alg == -257:
+        n_bytes = cose.get(-1)
+        e_bytes = cose.get(-2)
+        if not (isinstance(n_bytes, bytes) and isinstance(e_bytes, bytes)):
+            raise ValueError("Invalid COSE RS256 modulus/exponent.")
+        n = int.from_bytes(n_bytes, "big")
+        e = int.from_bytes(e_bytes, "big")
+        pub = rsa.RSAPublicNumbers(e, n).public_key()
+        return pub, "RS256"
+    raise ValueError(f"Unsupported COSE key parameters: kty={kty!r}, alg={alg!r}")
+
+
+def _public_key_to_pem(pub: Any) -> str:
+    return pub.public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+
+
+def load_public_key_pem(pem_text: str) -> tuple[Any, str]:
+    raw = (pem_text or "").strip().encode("ascii")
+    pub = serialization.load_pem_public_key(raw)
+    if isinstance(pub, ec.EllipticCurvePublicKey) and isinstance(pub.curve, ec.SECP256R1):
+        return pub, "ES256"
+    if isinstance(pub, ed25519.Ed25519PublicKey):
+        return pub, "EdDSA"
+    if isinstance(pub, rsa.RSAPublicKey):
+        if pub.key_size < 2048:
+            raise ValueError("RSA public key must be at least 2048 bits.")
+        return pub, "RS256"
+    raise ValueError("Unsupported public key type; use P-256 (ES256), Ed25519 (EdDSA), or RSA-2048+ (RS256).")
+
+
+def _verify_raw_signature(pub: Any, algorithm: str, message: bytes, signature: bytes) -> None:
+    if algorithm == "ES256":
+        if len(signature) == 64:
+            r = int.from_bytes(signature[:32], "big")
+            s = int.from_bytes(signature[32:], "big")
+            from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+            der_sig = encode_dss_signature(r, s)
+            pub.verify(der_sig, message, ec.ECDSA(hashes.SHA256()))
+        else:
+            pub.verify(signature, message, ec.ECDSA(hashes.SHA256()))
+        return
+    if algorithm == "EdDSA":
+        pub.verify(signature, message)
+        return
+    if algorithm == "RS256":
+        pub.verify(signature, message, padding.PKCS1v15(), hashes.SHA256())
+        return
+    raise ValueError(f"Unsupported signature algorithm: {algorithm!r}")
+
+
+def _validate_client_data_json(
+    client_data_bytes: bytes,
+    *,
+    expected_type: str,
+    expected_challenge_b64url: str,
+    allowed_origins: set[str] | None,
+) -> dict[str, Any]:
+    try:
+        client_data = json.loads(client_data_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise ValueError(f"Invalid WebAuthn clientDataJSON: {exc}") from exc
+    if not isinstance(client_data, dict):
+        raise ValueError("WebAuthn clientDataJSON must be an object.")
+    if client_data.get("type") != expected_type:
+        raise ValueError(f"WebAuthn clientDataJSON.type must be {expected_type!r}.")
+    if client_data.get("challenge") != expected_challenge_b64url:
+        raise ValueError("WebAuthn challenge mismatch.")
+    origin = str(client_data.get("origin") or "").strip().lower().rstrip("/")
+    if not origin:
+        raise ValueError("WebAuthn clientDataJSON missing origin.")
+    if allowed_origins is not None:
+        normalized = {o.strip().lower().rstrip("/") for o in allowed_origins if o.strip()}
+        if normalized and origin not in normalized:
+            raise ValueError(f"WebAuthn origin {origin!r} is not allowed for this RP.")
+    return client_data
+
+
+def _parse_auth_data(auth_data: bytes, *, expected_rp_id: str, require_at: bool = False) -> tuple[int, int, bytes, int]:
+    if len(auth_data) < 37:
+        raise ValueError("WebAuthn authenticatorData too short.")
+    rp_id_hash = auth_data[:32]
+    expected_hash = hashlib.sha256(expected_rp_id.encode("utf-8")).digest()
+    if rp_id_hash != expected_hash:
+        raise ValueError("WebAuthn rpIdHash mismatch.")
+    flags = auth_data[32]
+    if not (flags & _WEBAUTHN_FLAG_UP):
+        raise ValueError("WebAuthn user-presence (UP) flag is not set.")
+    if not (flags & _WEBAUTHN_FLAG_UV):
+        raise ValueError("WebAuthn user-verification (UV) flag is required for step-up patch approval.")
+    sign_count = struct.unpack_from(">I", auth_data, 33)[0]
+    if require_at and not (flags & _WEBAUTHN_FLAG_AT):
+        raise ValueError("WebAuthn registration missing attested credential data (AT flag).")
+    return flags, sign_count, auth_data[37:], 37
+
+
+def verify_webauthn_registration(
+    *,
+    client_data_json_b64: str,
+    expected_challenge_b64url: str,
+    expected_rp_id: str,
+    allowed_origins: set[str] | None,
+    attestation_object_b64: str = "",
+    authenticator_data_b64: str = "",
+    credential_id_b64: str = "",
+    public_key_pem: str = "",
+) -> dict[str, Any]:
+    """Validate a WebAuthn registration response requiring UP=1 and UV=1."""
+    client_data_bytes = b64_decode_any(client_data_json_b64)
+    _validate_client_data_json(
+        client_data_bytes,
+        expected_type="webauthn.create",
+        expected_challenge_b64url=expected_challenge_b64url,
+        allowed_origins=allowed_origins,
+    )
+
+    if attestation_object_b64.strip():
+        att_bytes = b64_decode_any(attestation_object_b64)
+        att_obj, _ = _cbor_decode_item(att_bytes, 0)
+        if not isinstance(att_obj, dict) or not isinstance(att_obj.get("authData"), bytes):
+            raise ValueError("Invalid WebAuthn attestationObject.")
+        auth_data = att_obj["authData"]
+        _, sign_count, rest, _ = _parse_auth_data(auth_data, expected_rp_id=expected_rp_id, require_at=True)
+        if len(rest) < 18:
+            raise ValueError("Truncated attested credential data.")
+        cred_id_len = struct.unpack_from(">H", rest, 16)[0]
+        cred_id_end = 18 + cred_id_len
+        if cred_id_end >= len(rest):
+            raise ValueError("Truncated WebAuthn credential ID.")
+        cred_id_bytes = rest[18:cred_id_end]
+        cose_key, _ = _cbor_decode_item(rest[cred_id_end:], 0)
+        if not isinstance(cose_key, dict):
+            raise ValueError("Invalid COSE public key in attestationObject.")
+        pub, alg = cose_key_to_public_key(cose_key)
+        out_cred_id = b64url_encode(cred_id_bytes)
+        if credential_id_b64.strip():
+            supplied = b64url_encode(b64_decode_any(credential_id_b64))
+            if supplied != out_cred_id:
+                raise ValueError("WebAuthn credential_id mismatch against attestationObject.")
+        return {
+            "credential_id": out_cred_id,
+            "public_key_pem": _public_key_to_pem(pub),
+            "algorithm": alg,
+            "sign_count": sign_count,
+            "rp_id": expected_rp_id,
+        }
+
+    if not authenticator_data_b64.strip() or not public_key_pem.strip() or not credential_id_b64.strip():
+        raise ValueError("Registration requires attestation_object_b64 or (authenticator_data_b64, credential_id_b64, public_key_pem).")
+    auth_data = b64_decode_any(authenticator_data_b64)
+    _, sign_count, _, _ = _parse_auth_data(auth_data, expected_rp_id=expected_rp_id, require_at=False)
+    pub, alg = load_public_key_pem(public_key_pem)
+    out_cred_id = b64url_encode(b64_decode_any(credential_id_b64))
+    return {
+        "credential_id": out_cred_id,
+        "public_key_pem": _public_key_to_pem(pub),
+        "algorithm": alg,
+        "sign_count": sign_count,
+        "rp_id": expected_rp_id,
+    }
+
+
+def verify_webauthn_assertion(
+    *,
+    canonical_msg: bytes,
+    expected_rp_id: str,
+    allowed_origins: set[str] | None,
+    public_key_pem: str,
+    algorithm: str,
+    stored_sign_count: int,
+    authenticator_data_b64: str,
+    client_data_json_b64: str,
+    signature_b64: str,
+) -> int:
+    """Verify WebAuthn assertion with UP=1, UV=1, RP hash, origin, monotonic sign_count, and signature."""
+    client_data_bytes = b64_decode_any(client_data_json_b64)
+    expected_challenge = approval_challenge_digest_b64url(canonical_msg)
+    _validate_client_data_json(
+        client_data_bytes,
+        expected_type="webauthn.get",
+        expected_challenge_b64url=expected_challenge,
+        allowed_origins=allowed_origins,
+    )
+    auth_data = b64_decode_any(authenticator_data_b64)
+    _, new_sign_count, _, _ = _parse_auth_data(auth_data, expected_rp_id=expected_rp_id, require_at=False)
+    if stored_sign_count > 0 and new_sign_count <= stored_sign_count:
+        raise ValueError("WebAuthn sign_count regression detected (possible cloned authenticator).")
+    pub, detected_alg = load_public_key_pem(public_key_pem)
+    eff_alg = algorithm or detected_alg
+    if eff_alg != detected_alg:
+        raise ValueError(f"Stored WebAuthn algorithm {eff_alg!r} does not match key {detected_alg!r}.")
+    signed_data = auth_data + hashlib.sha256(client_data_bytes).digest()
+    signature = b64_decode_any(signature_b64)
+    try:
+        _verify_raw_signature(pub, eff_alg, signed_data, signature)
+    except InvalidSignature as exc:
+        raise ValueError("Invalid WebAuthn assertion signature.") from exc
+    return new_sign_count
+
+
+def verify_device_key_proof(
+    *,
+    canonical_msg: bytes,
+    public_key_pem: str,
+    algorithm: str,
+    signature_b64: str,
+    user_presence_confirmed: bool,
+    confirmation_method: str,
+    require_biometric: bool,
+) -> None:
+    """Verify a desktop/mobile hardware/biometric-gated approval signature over canonical_msg."""
+    if not user_presence_confirmed:
+        raise ValueError("Explicit user-presence confirmation is required before signing approval.")
+    method = (confirmation_method or "").strip().lower()
+    if method not in ALLOWED_CONFIRMATION_METHODS:
+        raise ValueError(f"Unsupported confirmation_method {confirmation_method!r}.")
+    if require_biometric and method != "biometric":
+        raise ValueError("Biometric confirmation is required to unlock this device approval key.")
+    pub, detected_alg = load_public_key_pem(public_key_pem)
+    eff_alg = algorithm or detected_alg
+    if eff_alg != detected_alg:
+        raise ValueError(f"Stored device key algorithm {eff_alg!r} does not match key {detected_alg!r}.")
+    signature = b64_decode_any(signature_b64)
+    try:
+        _verify_raw_signature(pub, eff_alg, canonical_msg, signature)
+    except InvalidSignature as exc:
+        raise ValueError("Invalid device-key approval signature.") from exc
+
+
+def generate_p256_keypair_pem() -> tuple[str, str]:
+    priv = ec.generate_private_key(ec.SECP256R1())
+    priv_pem = priv.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    pub_pem = _public_key_to_pem(priv.public_key())
+    return priv_pem, pub_pem
+
+
+def sign_device_key_payload(private_key_pem: str, canonical_msg: bytes) -> str:
+    priv = serialization.load_pem_private_key(private_key_pem.encode("ascii"), password=None)
+    if isinstance(priv, ec.EllipticCurvePrivateKey):
+        sig = priv.sign(canonical_msg, ec.ECDSA(hashes.SHA256()))
+        return b64url_encode(sig)
+    if isinstance(priv, ed25519.Ed25519PrivateKey):
+        sig = priv.sign(canonical_msg)
+        return b64url_encode(sig)
+    if isinstance(priv, rsa.RSAPrivateKey):
+        sig = priv.sign(canonical_msg, padding.PKCS1v15(), hashes.SHA256())
+        return b64url_encode(sig)
+    raise ValueError("Unsupported private key type for signing.")

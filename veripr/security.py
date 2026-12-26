@@ -26,6 +26,23 @@ class AuthPrincipal(BaseModel):
     is_admin: bool = False
     device_id: str | None = None
     scopes: list[str] = Field(default_factory=list)
+    session_kind: Literal["none", "api_key", "interactive"] = "none"
+    session_id: str = ""
+
+
+def channel_id_for_principal(principal: AuthPrincipal | None) -> str:
+    """Return a stable channel binding identifier for step-up approval tokens (empty for non-interactive/API-key auth)."""
+    if principal is None:
+        return ""
+    if principal.auth_method == "device" and principal.device_id:
+        return f"device:{principal.device_id}"
+    if principal.auth_method == "desktop":
+        return f"desktop:{principal.user_id}"
+    if principal.auth_method == "session" and principal.session_kind == "interactive" and principal.session_id:
+        return f"session:{principal.session_id}"
+    if principal.auth_method == "session" and principal.session_id:
+        return f"webauthn:{principal.user_id}:{principal.session_id}"
+    return ""
 
 
 DeviceTokenResolver = Callable[[str], AuthPrincipal | None]
@@ -124,11 +141,22 @@ def _sign_session_payload(payload: str) -> str:
     return hmac.new(_session_secret_bytes(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def create_session_token(user_id: str, ttl_seconds: int = 43200) -> str:
+def create_session_token(
+    user_id: str,
+    ttl_seconds: int = 43200,
+    *,
+    session_kind: Literal["api_key", "interactive"] = "api_key",
+    session_id: str = "",
+) -> str:
     if not _USER_ID_RE.match(user_id):
         raise ValueError(f"Invalid user_id: {user_id!r}")
+    if session_kind not in {"api_key", "interactive"}:
+        raise ValueError(f"Invalid session_kind: {session_kind!r}")
+    sid = (session_id or secrets.token_urlsafe(12)).strip()
+    if "." in sid or not sid:
+        raise ValueError("Invalid session_id.")
     exp = int(time.time()) + max(60, int(ttl_seconds))
-    payload = f"{user_id}.{exp}"
+    payload = f"v2.{user_id}.{session_kind}.{sid}.{exp}"
     sig = _sign_session_payload(payload)
     return f"{payload}.{sig}"
 
@@ -152,9 +180,11 @@ def revoke_session_token(raw: str) -> None:
     cleaned = (raw or "").strip()
     if not cleaned:
         return
-    parts = cleaned.rsplit(".", 2)
+    parts = cleaned.split(".")
     exp = int(time.time()) + 43200
-    if len(parts) == 3 and parts[1].isdigit():
+    if len(parts) == 6 and parts[0] == "v2" and parts[4].isdigit():
+        exp = max(int(parts[4]), int(time.time()))
+    elif len(parts) == 3 and parts[1].isdigit():
         exp = max(int(parts[1]), int(time.time()))
     now = int(time.time())
     digest = _session_digest(cleaned)
@@ -184,26 +214,53 @@ def verify_session_token(raw: str) -> AuthPrincipal | None:
         return None
     if _is_session_revoked(cleaned):
         return None
-    parts = cleaned.rsplit(".", 2)
-    if len(parts) != 3:
+    parts = cleaned.split(".")
+    session_kind: Literal["api_key", "interactive"] = "api_key"
+    session_id = ""
+    if len(parts) == 6 and parts[0] == "v2":
+        _, user_id, kind_raw, sid_raw, exp_str, sig = parts
+        if kind_raw not in {"api_key", "interactive"} or not sid_raw:
+            return None
+        session_kind = kind_raw  # type: ignore[assignment]
+        session_id = sid_raw
+        payload = f"v2.{user_id}.{kind_raw}.{sid_raw}.{exp_str}"
+    elif len(parts) == 3:
+        user_id, exp_str, sig = parts
+        session_kind = "api_key"
+        session_id = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
+        payload = f"{user_id}.{exp_str}"
+    else:
         return None
-    user_id, exp_str, sig = parts
     if not _USER_ID_RE.match(user_id) or not exp_str.isdigit():
         return None
     exp = int(exp_str)
     if exp < int(time.time()):
         return None
-    expected_sig = _sign_session_payload(f"{user_id}.{exp_str}")
+    expected_sig = _sign_session_payload(payload)
     if not hmac.compare_digest(sig, expected_sig):
         return None
     tokens = configured_user_tokens()
     if user_id == "local":
         if tokens or is_public_deployment():
             return None
-        return AuthPrincipal(user_id="local", auth_method="session", is_admin=True)
+        return AuthPrincipal(
+            user_id="local",
+            auth_method="session",
+            is_admin=True,
+            session_kind=session_kind,
+            session_id=session_id,
+        )
     if user_id not in tokens:
         return None
-    return AuthPrincipal(user_id=user_id, auth_method="session", is_admin=(user_id == "admin"))
+    # API-key-derived users can never claim interactive local-unlock status even if forged
+    effective_kind: Literal["api_key", "interactive"] = "api_key" if tokens else session_kind
+    return AuthPrincipal(
+        user_id=user_id,
+        auth_method="session",
+        is_admin=(user_id == "admin"),
+        session_kind=effective_kind,
+        session_id=session_id,
+    )
 
 
 def resolve_request_principal(
@@ -283,6 +340,8 @@ def _int_env(name: str, default: int) -> int:
 def rate_limit_config(bucket: str) -> tuple[int, float]:
     if bucket == "auth":
         return _int_env("VERIPR_RATE_LIMIT_AUTH", 10), 60.0
+    if bucket == "approval":
+        return _int_env("VERIPR_RATE_LIMIT_APPROVAL", 12), 60.0
     if bucket == "expensive":
         return _int_env("VERIPR_RATE_LIMIT_EXPENSIVE", 12), 60.0
     if bucket == "mutation":
@@ -293,8 +352,16 @@ def rate_limit_config(bucket: str) -> tuple[int, float]:
 def classify_rate_limit_bucket(method: str, path: str) -> str | None:
     if not path.startswith("/api/") or path == "/api/health":
         return None
-    if path in {"/api/auth/login", "/api/cloud/pairing/complete"}:
+    upper = method.upper()
+    if path in {"/api/auth/login", "/api/auth/ui-session", "/api/cloud/pairing/complete"}:
         return "auth"
+    if upper == "POST" and (
+        "/approval-challenge" in path
+        or "/approval-credentials" in path
+        or path.endswith("/decision")
+        or path.endswith("/apply")
+    ):
+        return "approval"
     if path in {
         "/api/review",
         "/api/review/stream",
@@ -302,13 +369,126 @@ def classify_rate_limit_bucket(method: str, path: str) -> str | None:
         "/api/benchmark/e2e/run",
     }:
         return "expensive"
-    if method.upper() == "POST" and path == "/api/cloud/jobs":
+    if upper == "POST" and path == "/api/cloud/jobs":
         return "expensive"
     if path.startswith("/api/trajectories/") and ("/branch" in path):
         return "expensive"
-    if method.upper() in {"POST", "PUT", "PATCH", "DELETE"} or path.startswith("/api/v1/"):
+    if upper in {"POST", "PUT", "PATCH", "DELETE"} or path.startswith("/api/v1/"):
         return "mutation"
     return "read"
+
+
+class SQLiteRateLimiter:
+    """Persistent, bounded sliding-window rate limiter backed by SQLite (single-instance)."""
+
+    def __init__(self, db_path: str | os.PathLike[str], *, max_rows: int = 50000) -> None:
+        import sqlite3
+
+        self._sqlite3 = sqlite3
+        self.db_path = str(db_path)
+        self._max_rows = max(200, int(max_rows))
+        self._ops = 0
+        self._lock = threading.Lock()
+        self._init_schema()
+
+    def _connect(self):
+        conn = self._sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def _init_schema(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rate_limit_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    bucket TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    ts REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_rl_bucket_key_ts ON rate_limit_events(bucket, key, ts)"
+            )
+        finally:
+            conn.close()
+
+    def _prune(self, conn, cutoff: float) -> None:
+        conn.execute("DELETE FROM rate_limit_events WHERE ts <= ?", (cutoff,))
+        cnt_row = conn.execute("SELECT COUNT(*) FROM rate_limit_events").fetchone()
+        cnt = int(cnt_row[0]) if cnt_row else 0
+        if cnt > self._max_rows:
+            drop_n = cnt - self._max_rows
+            conn.execute(
+                "DELETE FROM rate_limit_events WHERE id IN (SELECT id FROM rate_limit_events ORDER BY id ASC LIMIT ?)",
+                (drop_n,),
+            )
+
+    def check(self, key: str, bucket: str, limit: int, window_s: float = 60.0) -> tuple[bool, int, int]:
+        if os.getenv("VERIPR_DISABLE_RATE_LIMIT") == "1":
+            return True, limit, 0
+        now = time.time()
+        cutoff = now - window_s
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            with self._lock:
+                self._ops += 1
+                do_prune = (self._ops % 64 == 0)
+            if do_prune:
+                self._prune(conn, now - max(window_s, 3600.0))
+            row = conn.execute(
+                "SELECT COUNT(*), MIN(ts) FROM rate_limit_events WHERE bucket = ? AND key = ? AND ts > ?",
+                (bucket, key, cutoff),
+            ).fetchone()
+            count = int(row[0]) if row else 0
+            oldest = float(row[1]) if (row and row[1] is not None) else now
+            if count >= limit:
+                conn.execute("COMMIT")
+                retry_after = max(1, int(math.ceil(window_s - (now - oldest))))
+                return False, 0, retry_after
+            conn.execute(
+                "INSERT INTO rate_limit_events (bucket, key, ts) VALUES (?, ?, ?)",
+                (bucket, key, now),
+            )
+            conn.execute("COMMIT")
+            remaining = max(0, limit - (count + 1))
+            return True, remaining, 0
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def row_count(self) -> int:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM rate_limit_events").fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
+
+    def prune_expired(self, max_age_s: float = 60.0) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            self._prune(conn, time.time() - max_age_s)
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+
+    def reset(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM rate_limit_events")
+        finally:
+            conn.close()
 
 
 class InMemoryRateLimiter:
