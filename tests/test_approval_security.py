@@ -14,11 +14,11 @@ from tests._step_up_helpers import (
     make_device_key_proof,
 )
 from veripr.anchor import build_unified_patch
+from veripr.approval_auth import verify_webauthn_registration
 from veripr.cli import main as cli_main
 from veripr.control_plane import ControlPlaneStore
-from veripr.control_plane_models import DeviceCapabilities, SyncedFindingSummary, SyncedRunPayload
+from veripr.control_plane_models import SyncedFindingSummary, SyncedRunPayload
 from veripr.diff_parser import load_git_diff
-from veripr.github_bridge import apply_approved_patch
 from veripr.mcp_server import McpServer
 from veripr.memory import VeriPRMemoryStore
 from veripr.models import (
@@ -28,7 +28,6 @@ from veripr.models import (
     ReviewMetrics,
     ReviewRun,
     SandboxVerificationResult,
-    compute_finding_patch_hash,
     compute_patch_hash,
 )
 from veripr.server import create_app
@@ -95,70 +94,161 @@ def test_api_key_session_cannot_self_approve_and_spoofed_headers_blocked(tmp_pat
     app = create_app(db_path=db_path)
     client = TestClient(app)
 
-    # Spoofed client header & raw Bearer API key blocked
     assert client.post(
         f"/api/runs/{run.run_id}/findings/f-1/approval-challenge",
         headers={"Authorization": "Bearer tok_alice", "X-VeriPR-Client": "vscode"},
     ).status_code == 403
 
-    # API-key login creates session_kind="api_key" (NOT interactive!)
     login = client.post("/api/auth/login", json={"token": "tok_alice"})
     assert login.status_code == 200
     assert login.json()["session_kind"] == "api_key"
 
-    # Without enrolled WebAuthn passkey, API-key session MUST fail closed (403)
     ch_fail = client.post(f"/api/runs/{run.run_id}/findings/f-1/approval-challenge")
     assert ch_fail.status_code == 403
     assert "webauthn" in ch_fail.json()["detail"].lower()
 
-    # API-key session cannot enroll a fake device_key either
+    # Local desktop device-key endpoint is permanently disabled (HTTP 410 Gone)
     _, pub_pem = generate_p256_keypair_pem()
     assert client.post(
         "/api/auth/approval-credentials/device-key",
         json={"public_key_pem": pub_pem, "label": "Sneaky"},
-    ).status_code == 403
+    ).status_code == 410
 
-    # API-key session cannot self-enroll a WebAuthn passkey without out-of-band enrollment_secret!
+    # Enrollment requires a valid one-time enrollment_token (missing / reused API key both rejected)
     assert client.post(
         "/api/auth/approval-credentials/webauthn/register/options",
-        json={"label": "Sneaky Passkey"},
+        json={"label": "No Token"},
+    ).status_code == 422
+    assert client.post(
+        "/api/auth/approval-credentials/webauthn/register/options",
+        json={"label": "Reuse API Key", "enrollment_token": "tok_alice"},
     ).status_code == 403
     assert client.post(
         "/api/cloud/approval-credentials/webauthn/register/options",
-        json={"label": "Sneaky Cloud Passkey"},
-    ).status_code == 403
-    # Reusing the API key itself as enrollment_secret must ALSO fail (403)
-    assert client.post(
-        "/api/auth/approval-credentials/webauthn/register/options",
-        json={"label": "Reuse API Key", "enrollment_secret": "tok_alice"},
+        json={"label": "Cloud Reuse API Key", "enrollment_token": "tok_alice"},
     ).status_code == 403
 
-    # Local unlock secret is NEVER leaked in /api/health or /api/auth/me
     assert "unlock" not in str(client.get("/api/health").json()).lower()
     assert "unlock" not in str(client.get("/api/auth/me").json()).lower()
+
+
+def test_webauthn_enrollment_requires_one_time_token_and_rejects_public_key_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VERIPR_API_KEYS", "alice:tok_alice,bob:tok_bob")
+    monkeypatch.setenv("VERIPR_DISABLE_RATE_LIMIT", "1")
+    _, db_path, store, _ = _seed_verified_run(tmp_path, owner_id="alice")
+    app = create_app(db_path=db_path)
+    alice = TestClient(app)
+    bob = TestClient(app)
+    assert alice.post("/api/auth/login", json={"token": "tok_alice"}).status_code == 200
+    assert bob.post("/api/auth/login", json={"token": "tok_bob"}).status_code == 200
+
+    # Expired enrollment token rejected
+    expired_tok = store.issue_enrollment_token("alice", ttl_seconds=30)
+    with store._session() as conn:
+        conn.execute(
+            "UPDATE approval_enrollment_tokens SET expires_at = ? WHERE token_id = ?",
+            ((datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat(), expired_tok["token_id"]),
+        )
+    assert alice.post(
+        "/api/auth/approval-credentials/webauthn/register/options",
+        json={"label": "Expired", "enrollment_token": expired_tok["enrollment_token"]},
+    ).status_code == 403
+
+    # Cross-owner enrollment token rejected
+    alice_tok = store.issue_enrollment_token("alice")["enrollment_token"]
+    assert bob.post(
+        "/api/auth/approval-credentials/webauthn/register/options",
+        json={"label": "CrossOwner", "enrollment_token": alice_tok},
+    ).status_code == 403
+
+    # Caller-supplied public_key_pem without attestation_object_b64 rejected
+    _, pub_pem = generate_p256_keypair_pem()
+    opts = alice.post(
+        "/api/auth/approval-credentials/webauthn/register/options",
+        json={"label": "NoAttestation", "enrollment_token": alice_tok},
+    ).json()
+    bad_fallback = alice.post(
+        "/api/auth/approval-credentials/webauthn/register/verify",
+        json={
+            "challenge_id": opts["challenge_id"],
+            "client_data_json_b64": "e30",
+            "public_key_pem": pub_pem,
+            "enrollment_token": alice_tok,
+        },
+    )
+    assert bad_fallback.status_code == 422
+
+    # Direct library call without attestation_object_b64 also raises ValueError
+    with pytest.raises(ValueError, match="attestation_object_b64"):
+        verify_webauthn_registration(
+            client_data_json_b64="e30",
+            expected_challenge_b64url="abc",
+            expected_rp_id="testserver",
+            allowed_origins={"http://testserver"},
+            attestation_object_b64="",
+        )
+
+    # crossOrigin=true rejected
+    auth = FakeWebAuthnAuthenticator()
+    bad_co = auth.registration_payload(opts, cross_origin=True)
+    bad_co["enrollment_token"] = alice_tok
+    r_co = alice.post("/api/auth/approval-credentials/webauthn/register/verify", json=bad_co)
+    assert r_co.status_code in {400, 409}
+
+    # fmt=packed bad signature rejected; valid self-attestation passes with hardware_attestation_verified=False
+    fresh_tok = store.issue_enrollment_token("alice")["enrollment_token"]
+    opts_bad_pk = alice.post(
+        "/api/auth/approval-credentials/webauthn/register/options",
+        json={"label": "BadPacked", "enrollment_token": fresh_tok},
+    ).json()
+    bad_pk = auth.registration_payload(opts_bad_pk, fmt="packed", bad_packed_sig=True)
+    bad_pk["enrollment_token"] = fresh_tok
+    assert alice.post("/api/auth/approval-credentials/webauthn/register/verify", json=bad_pk).status_code == 400
+
+    # Previous token was consumed atomically on failed verify (cannot replay!)
+    assert alice.post(
+        "/api/auth/approval-credentials/webauthn/register/options",
+        json={"label": "ReplayTok", "enrollment_token": fresh_tok},
+    ).status_code == 403
+
+    # Valid fmt=packed self-attestation succeeds honestly with hardware_attestation_verified=False
+    cred_packed = enroll_webauthn_on_client(alice, FakeWebAuthnAuthenticator(), store=store, owner_id="alice", fmt="packed")
+    assert cred_packed["attestation_format"] == "packed_self"
+    assert cred_packed["hardware_attestation_verified"] is False
+
+    # Valid fmt=none succeeds honestly with hardware_attestation_verified=False
+    cred_none = enroll_webauthn_on_client(alice, FakeWebAuthnAuthenticator(), store=store, owner_id="alice", fmt="none")
+    assert cred_none["attestation_format"] == "none"
+    assert cred_none["hardware_attestation_verified"] is False
 
 
 def test_webauthn_step_up_blocks_uv0_bad_origin_rollback_replay_and_cross_channel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VERIPR_API_KEYS", "alice:tok_alice,bob:tok_bob")
     monkeypatch.setenv("VERIPR_DISABLE_RATE_LIMIT", "1")
-    repo, db_path, store, run = _seed_verified_run(tmp_path, owner_id="alice")
+    _, db_path, store, run = _seed_verified_run(tmp_path, owner_id="alice")
     app = create_app(db_path=db_path)
     alice = TestClient(app)
     assert alice.post("/api/auth/login", json={"token": "tok_alice"}).status_code == 200
 
     auth = FakeWebAuthnAuthenticator()
-    # Must fail without out-of-band enrollment_secret
-    assert alice.post("/api/auth/approval-credentials/webauthn/register/options", json={"label": "NoSecret"}).status_code == 403
-    enroll_webauthn_on_client(alice, auth, enrollment_secret=app.state.approval_enroll_secret)
+    one_time = store.issue_enrollment_token("alice")["enrollment_token"]
+    cred = enroll_webauthn_on_client(alice, auth, enrollment_token=one_time)
+    assert cred["hardware_attestation_verified"] is False
 
-    # Challenge NEVER returns any confirmation secret/code
+    # One-time enrollment token cannot be reused
+    assert alice.post(
+        "/api/auth/approval-credentials/webauthn/register/options",
+        json={"label": "Reuse", "enrollment_token": one_time},
+    ).status_code == 403
+
     ch_resp = alice.post(f"/api/runs/{run.run_id}/findings/f-1/approval-challenge")
     assert ch_resp.status_code == 200
     ch = ch_resp.json()
     assert "confirm_code" not in ch
     assert ch["require_webauthn_only"] is True
 
-    # UV=0 assertion rejected (UP alone is NOT enough!)
     bad_uv = auth.assertion_proof(ch["canonical_message"], uv=False, up=True)
     r_uv = alice.post(
         f"/api/runs/{run.run_id}/findings/f-1/decision",
@@ -167,14 +257,12 @@ def test_webauthn_step_up_blocks_uv0_bad_origin_rollback_replay_and_cross_channe
     assert r_uv.status_code == 409
     assert "uv" in r_uv.json()["detail"].lower()
 
-    # Wrong origin rejected
     bad_orig = auth.assertion_proof(ch["canonical_message"], origin="https://evil.example")
     assert alice.post(
         f"/api/runs/{run.run_id}/findings/f-1/decision",
         json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": bad_orig},
     ).status_code == 409
 
-    # Valid UV=1 assertion succeeds (3rd attempt before lockout — wait, 2 failures so far, max=3!)
     good_proof = auth.assertion_proof(ch["canonical_message"], uv=True, up=True)
     ok_dec = alice.post(
         f"/api/runs/{run.run_id}/findings/f-1/decision",
@@ -183,7 +271,6 @@ def test_webauthn_step_up_blocks_uv0_bad_origin_rollback_replay_and_cross_channe
     assert ok_dec.status_code == 200, ok_dec.text
     approval_token = ok_dec.json()["approval_token"]
 
-    # Sign-count rollback rejected on a fresh challenge
     ch2 = alice.post(f"/api/runs/{run.run_id}/findings/f-1/approval-challenge").json()
     rollback_proof = auth.assertion_proof(ch2["canonical_message"], sign_count=1)
     r_rb = alice.post(
@@ -193,7 +280,6 @@ def test_webauthn_step_up_blocks_uv0_bad_origin_rollback_replay_and_cross_channe
     assert r_rb.status_code == 409
     assert "sign_count" in r_rb.json()["detail"].lower()
 
-    # Cross-session (different channel_id) cannot consume alice's approval_token!
     alice_other = TestClient(app)
     assert alice_other.post("/api/auth/login", json={"token": "tok_alice"}).status_code == 200
     r_cross_sess = alice_other.post(
@@ -203,7 +289,6 @@ def test_webauthn_step_up_blocks_uv0_bad_origin_rollback_replay_and_cross_channe
     assert r_cross_sess.status_code == 409
     assert "different session or device" in r_cross_sess.json()["detail"].lower()
 
-    # Patch tampering after approval rejected even on same session
     saved = store.get_run(run.run_id, owner_id="alice")
     assert saved is not None
     orig_patch = saved.findings[0].patch_diff
@@ -213,7 +298,6 @@ def test_webauthn_step_up_blocks_uv0_bad_origin_rollback_replay_and_cross_channe
     assert r_tamper.status_code == 409
     assert "hash mismatch" in r_tamper.json()["detail"].lower()
 
-    # Restore patch, apply succeeds once on original session, replay fails
     saved.findings[0].patch_diff = orig_patch
     store.save_run(saved)
     r_apply = alice.post(f"/api/runs/{run.run_id}/findings/f-1/apply", json={"approval_token": approval_token})
@@ -221,7 +305,6 @@ def test_webauthn_step_up_blocks_uv0_bad_origin_rollback_replay_and_cross_channe
     r_replay = alice.post(f"/api/runs/{run.run_id}/findings/f-1/apply", json={"approval_token": approval_token})
     assert r_replay.status_code == 409
     assert "current=applied" in r_replay.json()["detail"].lower()
-    # Direct authorization replay check also rejects the consumed token
     _, replay_err = store.consume_patch_authorization(
         approval_token,
         owner_id="alice",
@@ -269,6 +352,45 @@ def test_paired_device_runs_decide_alone_cannot_approve_and_biometric_key_enforc
             ),
         )
 
+        # Desktop platform CANNOT enroll device_key via pairing
+        _, dkey_pub = generate_p256_keypair_pem()
+        p_win = client.post(
+            "/api/cloud/pairing/start",
+            headers={"Authorization": "Bearer tok_alice"},
+            json={"device_name": "WinPC", "platform": "windows", "requested_scopes": ["worker:execute", "runs:decide"]},
+        ).json()
+        r_win = client.post(
+            "/api/cloud/pairing/complete",
+            json={
+                "pairing_code": p_win["pairing_code"],
+                "capabilities": {},
+                "allowed_repos": [],
+                "approval_public_key_pem": dkey_pub,
+                "approval_require_biometric": True,
+            },
+        )
+        assert r_win.status_code == 400
+        assert "webauthn" in r_win.json()["detail"].lower()
+
+        # Mobile pairing with approval_require_biometric=False MUST be rejected
+        p_mob_nobio = client.post(
+            "/api/cloud/pairing/start",
+            headers={"Authorization": "Bearer tok_alice"},
+            json={"device_name": "MobNoBio", "platform": "android", "requested_scopes": ["runs:read", "runs:decide"]},
+        ).json()
+        r_nobio = client.post(
+            "/api/cloud/pairing/complete",
+            json={
+                "pairing_code": p_mob_nobio["pairing_code"],
+                "capabilities": {},
+                "allowed_repos": [],
+                "approval_public_key_pem": dkey_pub,
+                "approval_require_biometric": False,
+            },
+        )
+        assert r_nobio.status_code == 400
+        assert "biometric" in r_nobio.json()["detail"].lower()
+
         # Device A: paired WITH runs:decide + runs:apply, WITHOUT approval key -> MUST fail closed
         p1 = client.post(
             "/api/cloud/pairing/start",
@@ -281,8 +403,21 @@ def test_paired_device_runs_decide_alone_cannot_approve_and_biometric_key_enforc
         assert r_no_key.status_code == 403
         assert "runs:decide scope alone cannot prove human presence" in r_no_key.json()["detail"].lower()
 
-        # Device A cannot self-register a WebAuthn passkey or device_key using its device token
-        assert client.post("/api/cloud/approval-credentials/webauthn/register/options", headers=hdr1, json={"label": "x"}).status_code == 403
+        # Paired device cannot enroll WebAuthn passkey even with a valid enrollment token
+        enr = cp.issue_enrollment_token("alice")["enrollment_token"]
+        assert client.post(
+            "/api/cloud/approval-credentials/webauthn/register/options",
+            headers=hdr1,
+            json={"label": "x", "enrollment_token": enr},
+        ).status_code == 403
+
+        # Direct approved decision job creation via /api/cloud/jobs MUST be rejected (403)
+        r_bypass = client.post(
+            "/api/cloud/jobs",
+            headers=hdr1,
+            json={"job_type": "decision", "execution_target": "local_desktop", "run_id": "run_cp_1", "finding_id": "f-1", "decision": "approved"},
+        )
+        assert r_bypass.status_code == 403
 
         # Device B: paired WITH biometric-required P-256 device key
         priv_pem, pub_pem = generate_p256_keypair_pem()
@@ -306,15 +441,22 @@ def test_paired_device_runs_decide_alone_cannot_approve_and_biometric_key_enforc
         ch = client.post("/api/cloud/runs/run_cp_1/findings/f-1/approval-challenge", headers=hdr2).json()
         cred_id = ch["allowed_credentials"][0]["credential_id"]
 
-        # Non-biometric confirmation_method rejected
-        bad_bio = make_device_key_proof(priv_pem, cred_id, ch["canonical_message"], confirmation_method="os_dialog")
+        # os_dialog confirmation_method is no longer accepted anywhere (422)
+        bad_method = make_device_key_proof(priv_pem, cred_id, ch["canonical_message"], confirmation_method="os_dialog")
+        assert client.post(
+            "/api/cloud/runs/run_cp_1/findings/f-1/decision",
+            headers=hdr2,
+            json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": bad_method},
+        ).status_code == 422
+
+        # Non-biometric hardware_key on biometric-required device key rejected (409)
+        bad_bio = make_device_key_proof(priv_pem, cred_id, ch["canonical_message"], confirmation_method="hardware_key")
         assert client.post(
             "/api/cloud/runs/run_cp_1/findings/f-1/decision",
             headers=hdr2,
             json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": bad_bio},
         ).status_code == 409
 
-        # user_presence_confirmed=False rejected
         bad_up = make_device_key_proof(priv_pem, cred_id, ch["canonical_message"], user_presence_confirmed=False, confirmation_method="biometric")
         assert client.post(
             "/api/cloud/runs/run_cp_1/findings/f-1/decision",
@@ -322,7 +464,6 @@ def test_paired_device_runs_decide_alone_cannot_approve_and_biometric_key_enforc
             json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": bad_up},
         ).status_code == 409
 
-        # 3rd bad attempt locks out the challenge permanently (even a valid signature fails after lockout!)
         wrong_priv, _ = generate_p256_keypair_pem()
         bad_sig = make_device_key_proof(wrong_priv, cred_id, ch["canonical_message"], confirmation_method="biometric")
         r_lock = client.post(
@@ -340,7 +481,6 @@ def test_paired_device_runs_decide_alone_cannot_approve_and_biometric_key_enforc
             json={"decision": "approved", "challenge_id": ch["challenge_id"], "patch_hash": ch["patch_hash"], "approval_proof": good_after_lock},
         ).status_code == 409
 
-        # Fresh challenge + valid biometric signature succeeds
         ch2 = client.post("/api/cloud/runs/run_cp_1/findings/f-1/approval-challenge", headers=hdr2).json()
         good_bio = make_device_key_proof(priv_pem, cred_id, ch2["canonical_message"], confirmation_method="biometric")
         r_ok = client.post(
@@ -352,7 +492,9 @@ def test_paired_device_runs_decide_alone_cannot_approve_and_biometric_key_enforc
         assert r_ok.json()["approval_proof_type"] == "device_key"
 
 
-def test_cli_and_mcp_cannot_manufacture_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_and_mcp_cannot_manufacture_approval_and_cli_issues_enrollment_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     _, db_path, store, run = _seed_verified_run(tmp_path)
     monkeypatch.setenv("VERIPR_DB_PATH", str(db_path))
 
@@ -360,6 +502,10 @@ def test_cli_and_mcp_cannot_manufacture_approval(tmp_path: Path, monkeypatch: py
     assert cli_main(["apply-patch", run.run_id, "f-1", "--approve"]) == 2
     reloaded = store.get_run(run.run_id)
     assert reloaded is not None and reloaded.findings[0].human_decision == "pending"
+
+    assert cli_main(["--db", str(db_path), "auth", "issue-enrollment-token", "--owner", "local", "--json"]) == 0
+    out = capsys.readouterr().out
+    assert "vpenr_" in out
 
     mcp = McpServer(db_path=db_path)
     res_dec = mcp.handle_message({

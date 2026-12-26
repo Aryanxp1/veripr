@@ -138,16 +138,29 @@ class VeriPRMemoryStore:
                     sign_count INTEGER NOT NULL DEFAULT 0,
                     device_id TEXT NOT NULL DEFAULT '',
                     require_biometric INTEGER NOT NULL DEFAULT 0,
+                    attestation_format TEXT NOT NULL DEFAULT 'none',
+                    hardware_attestation_verified INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     revoked_at TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_approval_creds_owner ON approval_credentials(owner_id);
+                CREATE TABLE IF NOT EXISTS approval_enrollment_tokens (
+                    token_id TEXT PRIMARY KEY,
+                    token_hash TEXT UNIQUE NOT NULL,
+                    owner_id TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_approval_enroll_tokens_owner ON approval_enrollment_tokens(owner_id);
                 CREATE TABLE IF NOT EXISTS approval_registration_challenges (
                     challenge_id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL,
                     rp_id TEXT NOT NULL,
                     challenge_b64url TEXT NOT NULL,
                     label TEXT NOT NULL DEFAULT '',
+                    enrollment_token_id TEXT NOT NULL DEFAULT '',
                     expires_at TEXT NOT NULL,
                     consumed_at TEXT,
                     created_at TEXT NOT NULL
@@ -207,6 +220,16 @@ class VeriPRMemoryStore:
             ):
                 if cname not in pa_cols:
                     conn.execute(f"ALTER TABLE patch_authorizations ADD COLUMN {cname} {cdef}")
+            cred_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(approval_credentials)").fetchall()}
+            for cname, cdef in (
+                ("attestation_format", "TEXT NOT NULL DEFAULT 'none'"),
+                ("hardware_attestation_verified", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if cname not in cred_cols:
+                    conn.execute(f"ALTER TABLE approval_credentials ADD COLUMN {cname} {cdef}")
+            rc_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(approval_registration_challenges)").fetchall()}
+            if "enrollment_token_id" not in rc_cols:
+                conn.execute("ALTER TABLE approval_registration_challenges ADD COLUMN enrollment_token_id TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def fingerprint(path: str, title: str, existing_code: str) -> str:
@@ -477,6 +500,8 @@ class VeriPRMemoryStore:
         sign_count: int = 0,
         device_id: str = "",
         require_biometric: bool = False,
+        attestation_format: str = "none",
+        hardware_attestation_verified: bool = False,
     ) -> dict[str, object]:
         if kind not in {"webauthn", "device_key"}:
             raise ValueError(f"Unsupported approval credential kind: {kind!r}")
@@ -492,8 +517,8 @@ class VeriPRMemoryStore:
             conn.execute(
                 """
                 INSERT INTO approval_credentials
-                    (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, created_at, revoked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                    (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, attestation_format, hardware_attestation_verified, created_at, revoked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                 ON CONFLICT(credential_id) DO UPDATE SET
                     public_key_pem = excluded.public_key_pem,
                     algorithm = excluded.algorithm,
@@ -502,10 +527,26 @@ class VeriPRMemoryStore:
                     sign_count = excluded.sign_count,
                     device_id = excluded.device_id,
                     require_biometric = excluded.require_biometric,
+                    attestation_format = excluded.attestation_format,
+                    hardware_attestation_verified = excluded.hardware_attestation_verified,
                     revoked_at = NULL
                 WHERE approval_credentials.owner_id = excluded.owner_id
                 """,
-                (cid, owner_id, kind, label[:120], public_key_pem.strip(), eff_alg, rp_id.strip(), int(sign_count), device_id.strip(), int(bool(require_biometric)), now),
+                (
+                    cid,
+                    owner_id,
+                    kind,
+                    label[:120],
+                    public_key_pem.strip(),
+                    eff_alg,
+                    rp_id.strip(),
+                    int(sign_count),
+                    device_id.strip(),
+                    int(bool(require_biometric)),
+                    (attestation_format or "none")[:40],
+                    int(bool(hardware_attestation_verified)),
+                    now,
+                ),
             )
             row = conn.execute("SELECT * FROM approval_credentials WHERE credential_id = ? AND owner_id = ?", (cid, owner_id)).fetchone()
             if row is None:
@@ -520,6 +561,8 @@ class VeriPRMemoryStore:
             "sign_count": int(row["sign_count"]),
             "device_id": str(row["device_id"]),
             "require_biometric": bool(row["require_biometric"]),
+            "attestation_format": str(row["attestation_format"]),
+            "hardware_attestation_verified": bool(row["hardware_attestation_verified"]),
             "created_at": str(row["created_at"]),
             "revoked_at": row["revoked_at"],
         }
@@ -558,11 +601,65 @@ class VeriPRMemoryStore:
                 "sign_count": int(r["sign_count"]),
                 "device_id": str(r["device_id"]),
                 "require_biometric": bool(r["require_biometric"]),
+                "attestation_format": str(r["attestation_format"]) if "attestation_format" in r.keys() else "none",
+                "hardware_attestation_verified": bool(r["hardware_attestation_verified"]) if "hardware_attestation_verified" in r.keys() else False,
                 "created_at": str(r["created_at"]),
                 "revoked_at": r["revoked_at"],
             }
             for r in rows
         ]
+
+    def issue_enrollment_token(
+        self,
+        owner_id: str,
+        *,
+        label: str = "",
+        ttl_seconds: int = 300,
+    ) -> dict[str, str]:
+        owner = (owner_id or "").strip()
+        if not owner:
+            raise ValueError("owner_id is required to issue an enrollment token.")
+        now = _utcnow()
+        expires = now + timedelta(seconds=max(30, min(900, int(ttl_seconds))))
+        token_id = f"enr-{uuid.uuid4().hex[:12]}"
+        secret = secrets.token_urlsafe(32)
+        raw_token = f"vpenr_{token_id}.{secret}"
+        with self._session() as conn:
+            conn.execute(
+                """
+                INSERT INTO approval_enrollment_tokens
+                    (token_id, token_hash, owner_id, label, expires_at, consumed_at, created_at)
+                VALUES (?, ?, ?, ?, ?, NULL, ?)
+                """,
+                (token_id, _sha256_text(raw_token), owner, label[:120], expires.isoformat(), now.isoformat()),
+            )
+        return {
+            "token_id": token_id,
+            "enrollment_token": raw_token,
+            "owner_id": owner,
+            "expires_at": expires.isoformat(),
+        }
+
+    def validate_enrollment_token(self, raw_token: str, owner_id: str) -> tuple[str | None, str]:
+        cand = (raw_token or "").strip()
+        if not cand.startswith("vpenr_") or "." not in cand:
+            return None, "Missing or malformed one-time enrollment_token (expected vpenr_...)."
+        cand_hash = _sha256_text(cand)
+        now = _utcnow()
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT * FROM approval_enrollment_tokens WHERE token_hash = ?",
+                (cand_hash,),
+            ).fetchone()
+        if row is None:
+            return None, "Invalid WebAuthn enrollment token."
+        if row["consumed_at"]:
+            return None, "WebAuthn enrollment token has already been used."
+        if str(row["owner_id"]) != owner_id:
+            return None, "WebAuthn enrollment token owner mismatch."
+        if datetime.fromisoformat(str(row["expires_at"])) < now:
+            return None, "WebAuthn enrollment token has expired."
+        return str(row["token_id"]), ""
 
     def revoke_approval_credential(self, credential_id: str, owner_id: str) -> bool:
         with self._session() as conn:
@@ -577,9 +674,12 @@ class VeriPRMemoryStore:
         *,
         owner_id: str,
         rp_id: str,
+        enrollment_token_id: str,
         label: str = "",
         ttl_seconds: int = 180,
     ) -> dict[str, object]:
+        if not (enrollment_token_id or "").strip():
+            raise ValueError("enrollment_token_id is required for WebAuthn registration challenge.")
         now = _utcnow()
         expires = now + timedelta(seconds=max(60, min(600, int(ttl_seconds))))
         cid = f"wreg-{uuid.uuid4().hex[:12]}"
@@ -588,10 +688,10 @@ class VeriPRMemoryStore:
             conn.execute(
                 """
                 INSERT INTO approval_registration_challenges
-                    (challenge_id, owner_id, rp_id, challenge_b64url, label, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (challenge_id, owner_id, rp_id, challenge_b64url, label, enrollment_token_id, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (cid, owner_id, rp_id, challenge, label[:120], expires.isoformat(), now.isoformat()),
+                (cid, owner_id, rp_id, challenge, label[:120], enrollment_token_id.strip(), expires.isoformat(), now.isoformat()),
             )
         return {
             "challenge_id": cid,
@@ -608,36 +708,84 @@ class VeriPRMemoryStore:
                 {"type": "public-key", "alg": -257},
             ],
             "authenticatorSelection": {"userVerification": "required"},
+            "attestation": "none",
             "timeout": int(ttl_seconds * 1000),
             "expires_at": expires.isoformat(),
         }
 
-    def consume_webauthn_registration_challenge(self, challenge_id: str, owner_id: str) -> tuple[dict[str, str] | None, str]:
+    def consume_webauthn_registration_challenge(
+        self,
+        challenge_id: str,
+        owner_id: str,
+        raw_enrollment_token: str,
+    ) -> tuple[dict[str, str] | None, str]:
+        cand = (raw_enrollment_token or "").strip()
+        if not cand.startswith("vpenr_") or "." not in cand:
+            return None, "Missing or malformed one-time enrollment_token (expected vpenr_...)."
+        cand_hash = _sha256_text(cand)
         now = _utcnow()
-        with self._session() as conn:
+        now_iso = now.isoformat()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM approval_registration_challenges WHERE challenge_id = ?",
                 (challenge_id.strip(),),
             ).fetchone()
             if row is None:
+                conn.rollback()
                 return None, "Invalid WebAuthn registration challenge."
             if row["consumed_at"]:
+                conn.rollback()
                 return None, "WebAuthn registration challenge already used."
             if str(row["owner_id"]) != owner_id:
+                conn.rollback()
                 return None, "WebAuthn registration challenge owner mismatch."
             if datetime.fromisoformat(str(row["expires_at"])) < now:
+                conn.rollback()
                 return None, "WebAuthn registration challenge expired."
-            cur = conn.execute(
+            bound_tok_id = str(row["enrollment_token_id"] or "")
+            tok_row = conn.execute(
+                "SELECT * FROM approval_enrollment_tokens WHERE token_hash = ?",
+                (cand_hash,),
+            ).fetchone()
+            if tok_row is None:
+                conn.rollback()
+                return None, "Invalid WebAuthn enrollment token."
+            if tok_row["consumed_at"]:
+                conn.rollback()
+                return None, "WebAuthn enrollment token has already been used."
+            if str(tok_row["owner_id"]) != owner_id:
+                conn.rollback()
+                return None, "WebAuthn enrollment token owner mismatch."
+            if datetime.fromisoformat(str(tok_row["expires_at"])) < now:
+                conn.rollback()
+                return None, "WebAuthn enrollment token has expired."
+            if not bound_tok_id or str(tok_row["token_id"]) != bound_tok_id:
+                conn.rollback()
+                return None, "WebAuthn enrollment token does not match the registration challenge."
+            c_upd = conn.execute(
                 "UPDATE approval_registration_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL",
-                (now.isoformat(), challenge_id.strip()),
+                (now_iso, challenge_id.strip()),
             )
-            if cur.rowcount != 1:
-                return None, "WebAuthn registration challenge already used."
-        return {
-            "challenge": str(row["challenge_b64url"]),
-            "rp_id": str(row["rp_id"]),
-            "label": str(row["label"]),
-        }, ""
+            t_upd = conn.execute(
+                "UPDATE approval_enrollment_tokens SET consumed_at = ? WHERE token_id = ? AND consumed_at IS NULL",
+                (now_iso, bound_tok_id),
+            )
+            if c_upd.rowcount != 1 or t_upd.rowcount != 1:
+                conn.rollback()
+                return None, "WebAuthn registration challenge or enrollment token already used."
+            conn.commit()
+            return {
+                "challenge": str(row["challenge_b64url"]),
+                "rp_id": str(row["rp_id"]),
+                "label": str(row["label"]),
+            }, ""
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def create_approval_challenge(
         self,

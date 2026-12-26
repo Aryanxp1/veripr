@@ -800,6 +800,14 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     open_url = studio_url
     if unlock_code:
         print(f"Local UI approval unlock code: {unlock_code}", file=sys.stderr, flush=True)
+        mem = VeriPRMemoryStore(args.db)
+        if not mem.list_approval_credentials("local", kind="webauthn"):
+            enr = mem.issue_enrollment_token("local", label="Startup passkey enrollment", ttl_seconds=600)
+            print(
+                f"One-time WebAuthn enrollment token (expires {enr['expires_at']}): {enr['enrollment_token']}",
+                file=sys.stderr,
+                flush=True,
+            )
         open_url = f"{studio_url}#unlock={unlock_code}"
     print("Press Ctrl+C to stop.")
 
@@ -968,11 +976,44 @@ def _cmd_trajectdb(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_auth(args: argparse.Namespace) -> int:
+    from .control_plane import ControlPlaneStore
+
+    action = getattr(args, "auth_cmd", None)
+    if action == "issue-enrollment-token":
+        owner = str(args.owner).strip()
+        ttl = int(args.ttl)
+        mem = VeriPRMemoryStore(args.db)
+        target = str(getattr(args, "scope", "local"))
+        if target == "cloud":
+            cp = ControlPlaneStore(mem.db_path)
+            issued = cp.issue_enrollment_token(owner, label=args.label, ttl_seconds=ttl)
+        else:
+            issued = mem.issue_enrollment_token(owner, label=args.label, ttl_seconds=ttl)
+        if args.json:
+            print(json.dumps(issued, indent=2))
+        else:
+            print(f"One-time WebAuthn enrollment token ({target}, owner={owner}, expires {issued['expires_at']}):")
+            print(issued["enrollment_token"])
+        return 0
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     parser = argparse.ArgumentParser(prog="veripr", description="VeriPR: Grounded PR Reviewer & Safe-Patch Agent")
     parser.add_argument("--db", default=None, help="Optional SQLite DB path for runs and memory")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_auth = sub.add_parser("auth", help="Manage out-of-band one-time WebAuthn enrollment tokens")
+    auth_sub = p_auth.add_subparsers(dest="auth_cmd", required=True)
+    p_enr = auth_sub.add_parser("issue-enrollment-token", help="Mint a one-time expiring WebAuthn enrollment token")
+    p_enr.add_argument("--owner", default="local", help="Owner user_id the token is bound to")
+    p_enr.add_argument("--scope", choices=["local", "cloud"], default="local")
+    p_enr.add_argument("--label", default="CLI enrollment token")
+    p_enr.add_argument("--ttl", type=int, default=300, help="Lifetime in seconds (30-900)")
+    p_enr.add_argument("--json", action="store_true")
+    p_auth.set_defaults(func=_cmd_auth)
 
     p_doc = sub.add_parser("doctor", help="Check LLM, Future AGI tracing/evals, and environment status")
     p_doc.add_argument("--probe", action="store_true", help="Run live LLM completion + Future AGI Turing connectivity probe")

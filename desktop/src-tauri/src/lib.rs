@@ -1,13 +1,10 @@
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use p256::ecdsa::{signature::Signer, DerSignature, SigningKey};
-use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
 use rand::RngCore;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, RunEvent, State};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
@@ -80,92 +77,13 @@ fn get_sidecar_status(state: State<'_, SidecarState>) -> SidecarStatus {
     }
 }
 
-#[derive(Serialize)]
-struct DesktopApprovalKeyInfo {
-    credential_id: String,
-    public_key_pem: String,
-    algorithm: String,
-}
+const LEGACY_PLAINTEXT_APPROVAL_KEY_FILE: &str = "veripr_desktop_approval_p256.pem";
 
-#[derive(Serialize)]
-struct DesktopApprovalSignature {
-    confirmed: bool,
-    signature_b64: String,
-}
-
-fn approval_key_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| format!("Failed to locate app data dir: {e}"))?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create app data dir: {e}"))?;
-    Ok(dir.join("veripr_desktop_approval_p256.pem"))
-}
-
-fn load_or_create_signing_key(app: &AppHandle) -> Result<SigningKey, String> {
-    let path = approval_key_path(app)?;
-    if path.exists() {
-        let pem = std::fs::read_to_string(&path).map_err(|e| format!("Read approval key failed: {e}"))?;
-        return SigningKey::from_pkcs8_pem(&pem).map_err(|e| format!("Invalid stored approval key: {e}"));
+fn cleanup_legacy_plaintext_approval_key(dir: &Path) {
+    let legacy = dir.join(LEGACY_PLAINTEXT_APPROVAL_KEY_FILE);
+    if legacy.exists() {
+        let _ = std::fs::remove_file(&legacy);
     }
-    let key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-    let pem = key
-        .to_pkcs8_pem(LineEnding::LF)
-        .map_err(|e| format!("Encode approval key failed: {e}"))?;
-    std::fs::write(&path, pem.as_bytes()).map_err(|e| format!("Persist approval key failed: {e}"))?;
-    Ok(key)
-}
-
-#[tauri::command]
-fn get_or_create_desktop_approval_key(app: AppHandle) -> Result<DesktopApprovalKeyInfo, String> {
-    let key = load_or_create_signing_key(&app)?;
-    let pub_pem = key
-        .verifying_key()
-        .to_public_key_pem(LineEnding::LF)
-        .map_err(|e| format!("Encode public key failed: {e}"))?;
-    Ok(DesktopApprovalKeyInfo {
-        credential_id: "desktop-os-p256".to_string(),
-        public_key_pem: pub_pem,
-        algorithm: "ES256".to_string(),
-    })
-}
-
-#[tauri::command]
-async fn confirm_and_sign_approval(
-    app: AppHandle,
-    canonical_message: String,
-    path: String,
-    title: String,
-    patch_hash: String,
-) -> Result<DesktopApprovalSignature, String> {
-    let short_hash: String = patch_hash.chars().take(12).collect();
-    let msg = format!(
-        "Confirm independent human patch approval?\n\nFile: {path}\nFinding: {title}\nPatch SHA-256: {short_hash}\n\nThis issues a single-use cryptographic approval signature bound to the exact patch bytes."
-    );
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.dialog()
-        .message(msg)
-        .title("VeriPR — Confirm Patch Approval")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .show(move |accepted| {
-            let _ = tx.send(accepted);
-        });
-    let accepted = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(false))
-        .await
-        .map_err(|e| format!("Approval dialog wait failed: {e}"))?;
-    if !accepted {
-        return Ok(DesktopApprovalSignature {
-            confirmed: false,
-            signature_b64: String::new(),
-        });
-    }
-    let key = load_or_create_signing_key(&app)?;
-    let sig: DerSignature = key.sign(canonical_message.as_bytes());
-    Ok(DesktopApprovalSignature {
-        confirmed: true,
-        signature_b64: URL_SAFE_NO_PAD.encode(sig.as_bytes()),
-    })
 }
 
 #[tauri::command]
@@ -305,11 +223,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_backend_connection,
             get_sidecar_status,
-            pick_local_repo_folder,
-            get_or_create_desktop_approval_key,
-            confirm_and_sign_approval
+            pick_local_repo_folder
         ])
         .setup(move |app| {
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                cleanup_legacy_plaintext_approval_key(&dir);
+            }
             launch_sidecar(
                 app.handle().clone(),
                 token.clone(),
@@ -335,4 +254,31 @@ pub fn run() {
             };
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ephemeral_token_is_64_hex_and_unique() {
+        let a = generate_ephemeral_token();
+        let b = generate_ephemeral_token();
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn cleanup_removes_legacy_plaintext_approval_key() {
+        let tmp = std::env::temp_dir().join(format!("veripr_rust_test_{}", generate_ephemeral_token()));
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        cleanup_legacy_plaintext_approval_key(&tmp);
+        let key_path = tmp.join(LEGACY_PLAINTEXT_APPROVAL_KEY_FILE);
+        std::fs::write(&key_path, "-----BEGIN PRIVATE KEY-----\nlegacy\n").expect("write legacy key");
+        assert!(key_path.exists());
+        cleanup_legacy_plaintext_approval_key(&tmp);
+        assert!(!key_path.exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

@@ -139,6 +139,7 @@ RegressionVerificationStatus = Literal[
     "reproduced_fail_to_pass",
     "failed_on_buggy_only",
     "passed_on_buggy",
+    "rejected_unsafe_patch",
     "unsupported",
     "unavailable",
     "not_run",
@@ -152,7 +153,7 @@ class ApprovalProofPayload(BaseModel):
     authenticator_data_b64: str = Field(default="", max_length=4096)
     client_data_json_b64: str = Field(default="", max_length=4096)
     user_presence_confirmed: bool = False
-    confirmation_method: Literal["biometric", "os_dialog", "hardware_key", ""] = ""
+    confirmation_method: Literal["biometric", "hardware_key", ""] = ""
 
 
 class Finding(BaseModel):

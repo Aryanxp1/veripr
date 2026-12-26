@@ -142,27 +142,16 @@ class DecisionRequest(BaseModel):
 
 class WebAuthnRegOptionsRequest(BaseModel):
     label: str = Field(default="Passkey", max_length=120)
-    enrollment_secret: str = Field(default="", max_length=512)
+    enrollment_token: str = Field(..., min_length=1, max_length=512)
 
 
 class WebAuthnRegVerifyRequest(BaseModel):
     challenge_id: str = Field(..., min_length=1, max_length=128)
     client_data_json_b64: str = Field(..., min_length=1, max_length=8192)
-    attestation_object_b64: str = Field(default="", max_length=16384)
-    authenticator_data_b64: str = Field(default="", max_length=4096)
+    attestation_object_b64: str = Field(..., min_length=1, max_length=16384)
     credential_id_b64: str = Field(default="", max_length=512)
-    public_key_pem: str = Field(default="", max_length=4096)
     label: str = Field(default="Passkey", max_length=120)
-    enrollment_secret: str = Field(default="", max_length=512)
-
-
-class DeviceKeyEnrollRequest(BaseModel):
-    credential_id: str = Field(default="", max_length=256)
-    public_key_pem: str = Field(..., min_length=32, max_length=4096)
-    algorithm: str = Field(default="", max_length=32)
-    label: str = Field(default="Protected Device Key", max_length=120)
-    require_biometric: bool = False
-    unlock_code: str = Field(default="", max_length=512)
+    enrollment_token: str = Field(..., min_length=1, max_length=512)
 
 
 class PostPRRequest(BaseModel):
@@ -335,37 +324,33 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         else ((os.getenv("VERIPR_UI_APPROVAL_SECRET") or "").strip() or secrets.token_urlsafe(24))
     )
     app.state.local_ui_unlock_code = local_ui_unlock_code
-    configured_enroll_secret = (os.getenv("VERIPR_APPROVAL_ENROLL_SECRET") or "").strip()
-    approval_enroll_secret = configured_enroll_secret or secrets.token_urlsafe(24)
-    app.state.approval_enroll_secret = approval_enroll_secret
 
-    def _require_webauthn_enrollment_authority(request: Request, supplied_secret: str) -> AuthPrincipal:
-        import hmac as _hmac
-
+    def _require_webauthn_enrollment_authority(
+        request: Request,
+        enrollment_token: str,
+        *,
+        cloud: bool = False,
+    ) -> tuple[AuthPrincipal, str]:
         principal: AuthPrincipal | None = getattr(request.state, "principal", None)
         if principal is None:
             raise HTTPException(status_code=401, detail="Authentication required.")
-        if principal.auth_method == "desktop":
-            return principal
-        if principal.auth_method == "session" and principal.session_kind == "interactive" and not configured_user_tokens() and not is_public_deployment():
-            return principal
-        if principal.auth_method == "session":
-            expected = str(getattr(app.state, "approval_enroll_secret", "") or "")
-            user_tokens = set(configured_user_tokens().values())
-            cand = (supplied_secret or "").strip()
-            if expected and cand and cand not in user_tokens and _hmac.compare_digest(cand, expected):
-                return principal
+        if principal.auth_method == "device":
+            raise HTTPException(
+                status_code=403,
+                detail="Paired devices cannot enroll WebAuthn passkeys.",
+            )
+        store = control_plane if cloud else memory
+        tok_id, tok_err = store.validate_enrollment_token(enrollment_token, principal.user_id)
+        if tok_err or not tok_id:
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    "API-key sessions cannot self-enroll WebAuthn passkeys. Provide the separate out-of-band "
-                    "enrollment_secret (VERIPR_APPROVAL_ENROLL_SECRET) to bind a hardware/OS passkey."
+                    tok_err
+                    or "WebAuthn passkey enrollment requires a valid, unexpired, one-time enrollment_token "
+                    "(mint with `veripr auth issue-enrollment-token --owner <user>`)."
                 ),
             )
-        raise HTTPException(
-            status_code=403,
-            detail="WebAuthn passkey enrollment requires an interactive UI session, desktop sidecar, or session with out-of-band enrollment_secret.",
-        )
+        return principal, tok_id
 
     def _allowed_webauthn_rp_and_origins(request: Request) -> tuple[str, set[str]]:
         raw_host = (request.headers.get("host") or "127.0.0.1").split(":", 1)[0].strip().lower()
@@ -396,17 +381,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=401, detail="Authentication required.")
         channel_id = channel_id_for_principal(principal)
         if principal.auth_method == "desktop":
-            return principal, "desktop_ui", channel_id, False
+            # Desktop plaintext/DPAPI keys cannot prove independent human presence; require WebAuthn UV=1.
+            return principal, "desktop_ui", channel_id, True
         if principal.auth_method == "session":
-            if principal.session_kind == "interactive" and not configured_user_tokens() and not is_public_deployment():
-                return principal, "studio_ui", channel_id, False
-            # API-key-derived session can NEVER independently approve; requires WebAuthn UV=1 passkey assertion.
             return principal, "studio_ui", channel_id, True
         raise HTTPException(
             status_code=403,
             detail=(
-                "Human patch approval requires an authenticated interactive UI session or a WebAuthn passkey "
-                "(UV=1). Direct API keys, unauthenticated localhost calls, and spoofed client headers are rejected."
+                "Human patch approval requires an authenticated UI session backed by a WebAuthn passkey "
+                "(UV=1). Direct API keys, desktop plaintext keys, unauthenticated localhost calls, and spoofed client headers are rejected."
             ),
         )
 
@@ -421,15 +404,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=403, detail="Device token missing required scope: runs:decide")
             return principal, channel_id, False
         if principal.auth_method == "desktop":
-            return principal, channel_id, False
+            return principal, channel_id, True
         if principal.auth_method == "session":
-            require_wa = (principal.session_kind != "interactive") or bool(configured_user_tokens()) or is_public_deployment()
-            return principal, channel_id, require_wa
+            return principal, channel_id, True
         raise HTTPException(
             status_code=403,
             detail=(
-                "Cloud approval requires a WebAuthn passkey or a paired device with an enrolled hardware/biometric "
-                "approval key; raw API keys and device scopes alone cannot manufacture human approval."
+                "Cloud approval requires a WebAuthn passkey (UV=1) or a paired mobile device with a "
+                "biometric-gated approval key; raw API keys and device scopes alone cannot manufacture human approval."
             ),
         )
 
@@ -652,14 +634,21 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/auth/approval-credentials/webauthn/register/options")
     def webauthn_reg_options(req: WebAuthnRegOptionsRequest, request: Request) -> dict[str, object]:
-        principal = _require_webauthn_enrollment_authority(request, req.enrollment_secret)
+        principal, tok_id = _require_webauthn_enrollment_authority(request, req.enrollment_token, cloud=False)
         rp_id, _ = _allowed_webauthn_rp_and_origins(request)
-        return memory.create_webauthn_registration_challenge(owner_id=principal.user_id, rp_id=rp_id, label=req.label)
+        return memory.create_webauthn_registration_challenge(
+            owner_id=principal.user_id,
+            rp_id=rp_id,
+            enrollment_token_id=tok_id,
+            label=req.label,
+        )
 
     @app.post("/api/auth/approval-credentials/webauthn/register/verify")
     def webauthn_reg_verify(req: WebAuthnRegVerifyRequest, request: Request) -> dict[str, object]:
-        principal = _require_webauthn_enrollment_authority(request, req.enrollment_secret)
-        chal, err = memory.consume_webauthn_registration_challenge(req.challenge_id, principal.user_id)
+        principal, _ = _require_webauthn_enrollment_authority(request, req.enrollment_token, cloud=False)
+        chal, err = memory.consume_webauthn_registration_challenge(
+            req.challenge_id, principal.user_id, req.enrollment_token
+        )
         if err or chal is None:
             raise HTTPException(status_code=409, detail=err or "Invalid registration challenge.")
         _, allowed_origins = _allowed_webauthn_rp_and_origins(request)
@@ -670,9 +659,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 expected_rp_id=chal["rp_id"],
                 allowed_origins=allowed_origins,
                 attestation_object_b64=req.attestation_object_b64,
-                authenticator_data_b64=req.authenticator_data_b64,
                 credential_id_b64=req.credential_id_b64,
-                public_key_pem=req.public_key_pem,
             )
             cred = memory.register_approval_credential(
                 credential_id=verified["credential_id"],
@@ -683,43 +670,23 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 label=req.label or chal["label"] or "Passkey",
                 rp_id=verified["rp_id"],
                 sign_count=verified["sign_count"],
+                attestation_format=verified["attestation_format"],
+                hardware_attestation_verified=verified["hardware_attestation_verified"],
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "credential": cred}
 
     @app.post("/api/auth/approval-credentials/device-key")
-    def enroll_desktop_device_key(req: DeviceKeyEnrollRequest, request: Request) -> dict[str, object]:
-        import hmac as _hmac
-
-        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
-        if principal is None:
-            raise HTTPException(status_code=401, detail="Authentication required.")
-        if principal.auth_method == "desktop":
-            pass
-        elif principal.auth_method == "session" and principal.session_kind == "interactive" and not configured_user_tokens() and not is_public_deployment():
-            expected = str(getattr(app.state, "local_ui_unlock_code", "") or "")
-            if not expected or not _hmac.compare_digest(req.unlock_code.strip(), expected):
-                raise HTTPException(status_code=403, detail="Enrolling a local device approval key requires the out-of-band local_ui_unlock_code.")
-        else:
-            raise HTTPException(
-                status_code=403,
-                detail="Device approval keys cannot be enrolled via API-key sessions, raw bearer tokens, or paired device tokens. Use WebAuthn passkeys or pair via single-use pairing code.",
-            )
-        try:
-            cred = memory.register_approval_credential(
-                credential_id=req.credential_id or f"dkey-{secrets.token_hex(6)}",
-                owner_id=principal.user_id,
-                kind="device_key",
-                public_key_pem=req.public_key_pem,
-                algorithm=req.algorithm,
-                label=req.label,
-                device_id=channel_id_for_principal(principal),
-                require_biometric=req.require_biometric,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"ok": True, "credential": cred}
+    def enroll_desktop_device_key(request: Request) -> dict[str, object]:
+        raise HTTPException(
+            status_code=410,
+            detail=(
+                "Local desktop device-key enrollment is disabled because plaintext or DPAPI-encrypted keys "
+                "cannot independently prove human presence against same-user processes. Enroll a WebAuthn "
+                "passkey (UV=1) using a one-time enrollment token instead."
+            ),
+        )
 
     @app.post("/api/auth/logout")
     def auth_logout(request: Request) -> JSONResponse:
@@ -1727,6 +1694,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
         if req.job_type == "apply_patch" and principal.auth_method == "device" and "runs:apply" not in principal.scopes:
             raise HTTPException(status_code=403, detail="Device token missing required scope: runs:apply")
+        if req.job_type == "decision" and req.decision == "approved":
+            raise HTTPException(
+                status_code=403,
+                detail="Approved decision jobs cannot be queued directly via /api/cloud/jobs; use /api/cloud/runs/{run_id}/findings/{finding_id}/decision with cryptographic step-up proof.",
+            )
         if req.job_type == "decision" and principal.auth_method == "device" and "runs:decide" not in principal.scopes:
             raise HTTPException(status_code=403, detail="Device token missing required scope: runs:decide")
 
@@ -1968,14 +1940,21 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/cloud/approval-credentials/webauthn/register/options")
     def cloud_webauthn_reg_options(req: WebAuthnRegOptionsRequest, request: Request) -> dict[str, object]:
-        principal = _require_webauthn_enrollment_authority(request, req.enrollment_secret)
+        principal, tok_id = _require_webauthn_enrollment_authority(request, req.enrollment_token, cloud=True)
         rp_id, _ = _allowed_webauthn_rp_and_origins(request)
-        return control_plane.create_webauthn_registration_challenge(owner_id=principal.user_id, rp_id=rp_id, label=req.label)
+        return control_plane.create_webauthn_registration_challenge(
+            owner_id=principal.user_id,
+            rp_id=rp_id,
+            enrollment_token_id=tok_id,
+            label=req.label,
+        )
 
     @app.post("/api/cloud/approval-credentials/webauthn/register/verify")
     def cloud_webauthn_reg_verify(req: WebAuthnRegVerifyRequest, request: Request) -> dict[str, object]:
-        principal = _require_webauthn_enrollment_authority(request, req.enrollment_secret)
-        chal, err = control_plane.consume_webauthn_registration_challenge(req.challenge_id, principal.user_id)
+        principal, _ = _require_webauthn_enrollment_authority(request, req.enrollment_token, cloud=True)
+        chal, err = control_plane.consume_webauthn_registration_challenge(
+            req.challenge_id, principal.user_id, req.enrollment_token
+        )
         if err or chal is None:
             raise HTTPException(status_code=409, detail=err or "Invalid registration challenge.")
         _, allowed_origins = _allowed_webauthn_rp_and_origins(request)
@@ -1986,9 +1965,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 expected_rp_id=chal["rp_id"],
                 allowed_origins=allowed_origins,
                 attestation_object_b64=req.attestation_object_b64,
-                authenticator_data_b64=req.authenticator_data_b64,
                 credential_id_b64=req.credential_id_b64,
-                public_key_pem=req.public_key_pem,
             )
             cred = control_plane.register_approval_credential(
                 credential_id=verified["credential_id"],
@@ -1999,6 +1976,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 label=req.label or chal["label"] or "Cloud Passkey",
                 rp_id=verified["rp_id"],
                 sign_count=verified["sign_count"],
+                attestation_format=verified["attestation_format"],
+                hardware_attestation_verified=verified["hardware_attestation_verified"],
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

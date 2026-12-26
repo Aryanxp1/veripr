@@ -104,7 +104,7 @@ export interface ApprovalProofPayload {
   authenticator_data_b64?: string;
   client_data_json_b64?: string;
   user_presence_confirmed?: boolean;
-  confirmation_method?: 'biometric' | 'os_dialog' | 'hardware_key' | '';
+  confirmation_method?: 'biometric' | 'hardware_key' | '';
 }
 
 export interface JobCreateRequest {

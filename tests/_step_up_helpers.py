@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import struct
 import uuid
 
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from veripr.approval_auth import (
@@ -57,7 +56,16 @@ class FakeWebAuthnAuthenticator:
         self.priv = ec.generate_private_key(ec.SECP256R1())
         self.sign_count = 0
 
-    def registration_payload(self, reg_opts: dict[str, object], *, uv: bool = True, up: bool = True) -> dict[str, str]:
+    def registration_payload(
+        self,
+        reg_opts: dict[str, object],
+        *,
+        uv: bool = True,
+        up: bool = True,
+        fmt: str = "none",
+        cross_origin: bool = False,
+        bad_packed_sig: bool = False,
+    ) -> dict[str, str]:
         self.sign_count += 1
         nums = self.priv.public_key().public_numbers()
         cose = {
@@ -70,16 +78,32 @@ class FakeWebAuthnAuthenticator:
         flags = (0x01 if up else 0) | (0x04 if uv else 0) | 0x40
         rp_hash = hashlib.sha256(self.rp_id.encode("utf-8")).digest()
         aaguid = b"\x00" * 16
-        auth_data = rp_hash + bytes([flags]) + struct.pack(">I", self.sign_count) + aaguid + struct.pack(">H", len(self.cred_id)) + self.cred_id + _cbor_encode(cose)
-        att_obj = _cbor_encode({"fmt": "none", "authData": auth_data, "attStmt": {}})
+        auth_data = (
+            rp_hash
+            + bytes([flags])
+            + struct.pack(">I", self.sign_count)
+            + aaguid
+            + struct.pack(">H", len(self.cred_id))
+            + self.cred_id
+            + _cbor_encode(cose)
+        )
         client_data = json.dumps(
             {
                 "type": "webauthn.create",
                 "challenge": reg_opts["challenge"],
                 "origin": self.origin,
-                "crossOrigin": False,
+                "crossOrigin": cross_origin,
             }
         ).encode("utf-8")
+        if fmt == "packed":
+            signed = auth_data + hashlib.sha256(client_data).digest()
+            sig = self.priv.sign(signed, ec.ECDSA(hashes.SHA256()))
+            if bad_packed_sig:
+                sig = bytes([sig[0] ^ 0xFF]) + sig[1:]
+            att_stmt: dict[str, object] = {"alg": -7, "sig": sig}
+        else:
+            att_stmt = {}
+        att_obj = _cbor_encode({"fmt": fmt, "authData": auth_data, "attStmt": att_stmt})
         return {
             "challenge_id": str(reg_opts["challenge_id"]),
             "credential_id_b64": b64url_encode(self.cred_id),
@@ -96,6 +120,7 @@ class FakeWebAuthnAuthenticator:
         rp_id: str | None = None,
         origin: str | None = None,
         sign_count: int | None = None,
+        cross_origin: bool = False,
     ) -> dict[str, object]:
         if sign_count is None:
             self.sign_count += 1
@@ -112,7 +137,7 @@ class FakeWebAuthnAuthenticator:
                 "type": "webauthn.get",
                 "challenge": approval_challenge_digest_b64url(canonical_message.encode("utf-8")),
                 "origin": eff_orig,
-                "crossOrigin": False,
+                "crossOrigin": cross_origin,
             }
         ).encode("utf-8")
         signed = auth_data + hashlib.sha256(client_data).digest()
@@ -135,18 +160,31 @@ def enroll_webauthn_on_client(
     cloud: bool = False,
     headers=None,
     label: str = "Test Passkey",
-    enrollment_secret: str = "",
+    enrollment_token: str = "",
+    store=None,
+    owner_id: str = "local",
+    fmt: str = "none",
 ) -> dict[str, object]:
+    tok = enrollment_token
+    if not tok:
+        target_store = store
+        if target_store is None:
+            from veripr.memory import VeriPRMemoryStore
+
+            cp = client.app.state.control_plane
+            target_store = cp if cloud else VeriPRMemoryStore(cp.db_path)
+        tok = target_store.issue_enrollment_token(owner_id, label=label)["enrollment_token"]
+
     prefix = "/api/cloud" if cloud else "/api/auth"
     opts = client.post(
         f"{prefix}/approval-credentials/webauthn/register/options",
-        json={"label": label, "enrollment_secret": enrollment_secret},
+        json={"label": label, "enrollment_token": tok},
         headers=headers or {},
     )
     assert opts.status_code == 200, opts.text
-    reg = auth.registration_payload(opts.json())
+    reg = auth.registration_payload(opts.json(), fmt=fmt)
     reg["label"] = label
-    reg["enrollment_secret"] = enrollment_secret
+    reg["enrollment_token"] = tok
     res = client.post(f"{prefix}/approval-credentials/webauthn/register/verify", json=reg, headers=headers or {})
     assert res.status_code == 200, res.text
     return res.json()["credential"]

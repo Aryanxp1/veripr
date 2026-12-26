@@ -769,13 +769,7 @@ export default function StudioPage() {
     confirmation?: {
       challenge_id: string;
       patch_hash: string;
-      approval_proof: WebAuthnAssertionProof | {
-        proof_type: 'device_key';
-        credential_id: string;
-        signature_b64: string;
-        user_presence_confirmed: true;
-        confirmation_method: 'os_dialog';
-      };
+      approval_proof: WebAuthnAssertionProof;
     },
   ) {
     if (!run || mutationBusyRef.current) return;
@@ -819,6 +813,14 @@ export default function StudioPage() {
 
   async function registerPasskeyCredential() {
     try {
+      const enrollmentToken = window.prompt(
+        'Enter your one-time WebAuthn enrollment token (vpenr_...)\nMint one with: veripr auth issue-enrollment-token --owner <user>',
+        '',
+      );
+      if (!enrollmentToken || !enrollmentToken.trim()) {
+        return;
+      }
+      const cleanToken = enrollmentToken.trim();
       const opts = await apiJson<{
         challenge_id: string;
         challenge: string;
@@ -828,7 +830,7 @@ export default function StudioPage() {
         timeout?: number;
       }>('/api/auth/approval-credentials/webauthn/register/options', {
         method: 'POST',
-        body: JSON.stringify({ label: 'Browser Passkey' }),
+        body: JSON.stringify({ label: 'Browser Passkey', enrollment_token: cleanToken }),
       });
       const reg = await createPasskeyCredential(opts);
       await apiJson('/api/auth/approval-credentials/webauthn/register/verify', {
@@ -836,6 +838,7 @@ export default function StudioPage() {
         body: JSON.stringify({
           challenge_id: opts.challenge_id,
           label: 'Browser Passkey',
+          enrollment_token: cleanToken,
           ...reg,
         }),
       });
@@ -887,43 +890,10 @@ export default function StudioPage() {
     setErrorMsg('');
     try {
       const hasWebAuthn = ch.allowed_credentials.some((c) => c.kind === 'webauthn');
-      const hasDeviceKey = ch.allowed_credentials.some((c) => c.kind === 'device_key');
-      if (isTauriDesktop() && hasDeviceKey) {
-        const invokeFn = (
-          window as unknown as {
-            __TAURI__?: { core?: { invoke?: <T>(cmd: string, args: Record<string, unknown>) => Promise<T> } };
-          }
-        ).__TAURI__?.core?.invoke;
-        if (!invokeFn) {
-          throw new Error('Desktop Tauri IPC bridge unavailable for step-up signing.');
-        }
-        const dkCred = ch.allowed_credentials.find((c) => c.kind === 'device_key')!;
-        const sig = await invokeFn<{ signature_b64: string; confirmed: boolean }>('confirm_and_sign_approval', {
-          canonicalMessage: ch.canonical_message,
-          path: ch.path,
-          title: ch.title,
-          patchHash: ch.patch_hash,
-        });
-        if (!sig.confirmed) {
-          setApprovalChallenge(null);
-          return;
-        }
-        setApprovalChallenge(null);
-        await submitHitlDecision(ch.finding_id, 'approved', ch.reason.trim() || 'Confirmed on Desktop', {
-          challenge_id: ch.challenge_id,
-          patch_hash: ch.patch_hash,
-          approval_proof: {
-            proof_type: 'device_key',
-            credential_id: dkCred.credential_id,
-            signature_b64: sig.signature_b64,
-            user_presence_confirmed: true,
-            confirmation_method: 'os_dialog',
-          },
-        });
-        return;
-      }
       if (!hasWebAuthn || !isWebAuthnAvailable()) {
-        throw new Error('No supported WebAuthn passkey authenticator is available to sign this approval.');
+        throw new Error(
+          'WebAuthn passkey (UV=1) is required for patch approval; insecure local desktop key signing has been disabled.',
+        );
       }
       const waCreds = ch.allowed_credentials.filter((c) => c.kind === 'webauthn').map((c) => c.credential_id);
       const proof = await signWithPasskey({

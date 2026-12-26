@@ -14,7 +14,7 @@ _WEBAUTHN_FLAG_UP = 0x01
 _WEBAUTHN_FLAG_UV = 0x04
 _WEBAUTHN_FLAG_AT = 0x40
 
-ALLOWED_CONFIRMATION_METHODS = frozenset({"biometric", "os_dialog", "hardware_key"})
+ALLOWED_CONFIRMATION_METHODS = frozenset({"biometric", "hardware_key"})
 
 
 def b64url_encode(data: bytes) -> str:
@@ -235,6 +235,8 @@ def _validate_client_data_json(
         raise ValueError(f"WebAuthn clientDataJSON.type must be {expected_type!r}.")
     if client_data.get("challenge") != expected_challenge_b64url:
         raise ValueError("WebAuthn challenge mismatch.")
+    if client_data.get("crossOrigin") is True:
+        raise ValueError("WebAuthn cross-origin responses are rejected.")
     origin = str(client_data.get("origin") or "").strip().lower().rstrip("/")
     if not origin:
         raise ValueError("WebAuthn clientDataJSON missing origin.")
@@ -269,12 +271,19 @@ def verify_webauthn_registration(
     expected_challenge_b64url: str,
     expected_rp_id: str,
     allowed_origins: set[str] | None,
-    attestation_object_b64: str = "",
-    authenticator_data_b64: str = "",
+    attestation_object_b64: str,
     credential_id_b64: str = "",
-    public_key_pem: str = "",
 ) -> dict[str, Any]:
-    """Validate a WebAuthn registration response requiring UP=1 and UV=1."""
+    """
+    Validate a WebAuthn registration response strictly from attestationObject.
+    Requires UP=1, UV=1, AT=1, exact rpIdHash, allowed origin, crossOrigin!=true,
+    strict CBOR (no trailing bytes), and consistent credential ID/COSE key.
+
+    Honestly reports `hardware_attestation_verified=False` for `fmt: "none"` and
+    self-attested `fmt: "packed"` (neither proves hardware authenticity).
+    """
+    if not (attestation_object_b64 or "").strip():
+        raise ValueError("WebAuthn registration requires attestation_object_b64; caller-supplied public keys are forbidden.")
     client_data_bytes = b64_decode_any(client_data_json_b64)
     _validate_client_data_json(
         client_data_bytes,
@@ -283,49 +292,70 @@ def verify_webauthn_registration(
         allowed_origins=allowed_origins,
     )
 
-    if attestation_object_b64.strip():
-        att_bytes = b64_decode_any(attestation_object_b64)
-        att_obj, _ = _cbor_decode_item(att_bytes, 0)
-        if not isinstance(att_obj, dict) or not isinstance(att_obj.get("authData"), bytes):
-            raise ValueError("Invalid WebAuthn attestationObject.")
-        auth_data = att_obj["authData"]
-        _, sign_count, rest, _ = _parse_auth_data(auth_data, expected_rp_id=expected_rp_id, require_at=True)
-        if len(rest) < 18:
-            raise ValueError("Truncated attested credential data.")
-        cred_id_len = struct.unpack_from(">H", rest, 16)[0]
-        cred_id_end = 18 + cred_id_len
-        if cred_id_end >= len(rest):
-            raise ValueError("Truncated WebAuthn credential ID.")
-        cred_id_bytes = rest[18:cred_id_end]
-        cose_key, _ = _cbor_decode_item(rest[cred_id_end:], 0)
-        if not isinstance(cose_key, dict):
-            raise ValueError("Invalid COSE public key in attestationObject.")
-        pub, alg = cose_key_to_public_key(cose_key)
-        out_cred_id = b64url_encode(cred_id_bytes)
-        if credential_id_b64.strip():
-            supplied = b64url_encode(b64_decode_any(credential_id_b64))
-            if supplied != out_cred_id:
-                raise ValueError("WebAuthn credential_id mismatch against attestationObject.")
-        return {
-            "credential_id": out_cred_id,
-            "public_key_pem": _public_key_to_pem(pub),
-            "algorithm": alg,
-            "sign_count": sign_count,
-            "rp_id": expected_rp_id,
-        }
+    att_bytes = b64_decode_any(attestation_object_b64)
+    att_obj, att_end = _cbor_decode_item(att_bytes, 0)
+    if att_end != len(att_bytes):
+        raise ValueError("WebAuthn attestationObject contains unexpected trailing bytes.")
+    if not isinstance(att_obj, dict) or not isinstance(att_obj.get("authData"), bytes):
+        raise ValueError("Invalid WebAuthn attestationObject.")
+    fmt = att_obj.get("fmt")
+    att_stmt = att_obj.get("attStmt")
+    if not isinstance(fmt, str) or not isinstance(att_stmt, dict):
+        raise ValueError("Invalid WebAuthn attestation fmt or attStmt.")
 
-    if not authenticator_data_b64.strip() or not public_key_pem.strip() or not credential_id_b64.strip():
-        raise ValueError("Registration requires attestation_object_b64 or (authenticator_data_b64, credential_id_b64, public_key_pem).")
-    auth_data = b64_decode_any(authenticator_data_b64)
-    _, sign_count, _, _ = _parse_auth_data(auth_data, expected_rp_id=expected_rp_id, require_at=False)
-    pub, alg = load_public_key_pem(public_key_pem)
-    out_cred_id = b64url_encode(b64_decode_any(credential_id_b64))
+    auth_data = att_obj["authData"]
+    _, sign_count, rest, _ = _parse_auth_data(auth_data, expected_rp_id=expected_rp_id, require_at=True)
+    if len(rest) < 18:
+        raise ValueError("Truncated attested credential data.")
+    cred_id_len = struct.unpack_from(">H", rest, 16)[0]
+    if cred_id_len < 1 or cred_id_len > 1023:
+        raise ValueError(f"Invalid WebAuthn credential ID length: {cred_id_len}.")
+    cred_id_end = 18 + cred_id_len
+    if cred_id_end >= len(rest):
+        raise ValueError("Truncated WebAuthn credential ID.")
+    cred_id_bytes = rest[18:cred_id_end]
+    cose_bytes = rest[cred_id_end:]
+    cose_key, cose_end = _cbor_decode_item(cose_bytes, 0)
+    if cose_end != len(cose_bytes):
+        raise ValueError("WebAuthn attested credential key contains unexpected trailing bytes.")
+    if not isinstance(cose_key, dict):
+        raise ValueError("Invalid COSE public key in attestationObject.")
+    pub, alg = cose_key_to_public_key(cose_key)
+
+    if fmt == "none":
+        if att_stmt:
+            raise ValueError("WebAuthn fmt='none' must have an empty attStmt.")
+        attestation_format = "none"
+    elif fmt == "packed":
+        if "x5c" in att_stmt or "ecdaaKeyId" in att_stmt:
+            raise ValueError("Only self-attested packed WebAuthn registration (no x5c/ecdaaKeyId) is currently supported.")
+        stmt_alg = att_stmt.get("alg")
+        stmt_sig = att_stmt.get("sig")
+        expected_cose_alg = {"ES256": -7, "EdDSA": -8, "RS256": -257}.get(alg)
+        if stmt_alg != expected_cose_alg or not isinstance(stmt_sig, bytes) or not stmt_sig:
+            raise ValueError("Invalid packed self-attestation statement alg or sig.")
+        signed_data = auth_data + hashlib.sha256(client_data_bytes).digest()
+        try:
+            _verify_raw_signature(pub, alg, signed_data, stmt_sig)
+        except InvalidSignature as exc:
+            raise ValueError("Invalid packed self-attestation signature.") from exc
+        attestation_format = "packed_self"
+    else:
+        raise ValueError(f"Unsupported WebAuthn attestation format: {fmt!r}.")
+
+    out_cred_id = b64url_encode(cred_id_bytes)
+    if credential_id_b64.strip():
+        supplied = b64url_encode(b64_decode_any(credential_id_b64))
+        if supplied != out_cred_id:
+            raise ValueError("WebAuthn credential_id mismatch against attestationObject.")
     return {
         "credential_id": out_cred_id,
         "public_key_pem": _public_key_to_pem(pub),
         "algorithm": alg,
         "sign_count": sign_count,
         "rp_id": expected_rp_id,
+        "attestation_format": attestation_format,
+        "hardware_attestation_verified": False,
     }
 
 
