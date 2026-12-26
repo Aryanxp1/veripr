@@ -71,14 +71,43 @@ def test_sqlite_restart_reopen_persistence_and_online_backup(tmp_path: Path) -> 
     reloaded_job = cp2.get_job(job.job_id, "alice")
     assert reloaded_job is not None and reloaded_job.status == "queued"
 
-    # WAL-safe online backup + integrity verification + restore read
-    backup_file = tmp_path / "backups" / "veripr-backup.db"
-    mem2.backup_to(backup_file)
+    # WAL-safe online backup + SHA-256 sidecar + corruption recovery + restore + retention pruning
+    from veripr.cli import main as cli_main
+    from veripr.security import SQLiteSessionRevocationStore
+
+    rev_store = SQLiteSessionRevocationStore(db_path)
+    rev_store.revoke("revoked-sess-digest-1", 4102444800)
+
+    backup_dir = tmp_path / "backups"
+    backup_file = backup_dir / "veripr-backup-01.db"
+    assert cli_main(["--db", str(db_path), "db", "backup", "--dest", str(backup_file), "--json"]) == 0
     assert backup_file.is_file()
-    conn = sqlite3.connect(str(backup_file))
+    sha_file = backup_dir / "veripr-backup-01.db.sha256"
+    assert sha_file.is_file()
+    assert cli_main(["--db", str(db_path), "db", "restore", "--from", str(backup_file), "--verify-only", "--json"]) == 0
+
+    # Corrupt live DB, then restore via CLI and verify runs, devices, jobs, and revoked_sessions survive
+    db_path.write_bytes(b"corrupted-sqlite-bytes")
+    assert cli_main(["--db", str(db_path), "db", "restore", "--from", str(backup_file), "--json"]) == 0
+    conn = sqlite3.connect(str(db_path))
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     conn.close()
-    assert ControlPlaneStore(backup_file).get_job(job.job_id, "alice") is not None
+    assert VeriPRMemoryStore(db_path).get_run("run-persist-1", owner_id="alice") is not None
+    assert ControlPlaneStore(db_path).get_job(job.job_id, "alice") is not None
+    assert len(ControlPlaneStore(db_path).list_devices("alice")) == 1
+    assert SQLiteSessionRevocationStore(db_path).is_revoked("revoked-sess-digest-1") is True
+
+    # Retention pruning keeps only newest N .db backups (and removes stale .sha256 sidecars)
+    import time as _time
+
+    b2 = backup_dir / "veripr-backup-02.db"
+    b3 = backup_dir / "veripr-backup-03.db"
+    VeriPRMemoryStore(db_path).backup_to(b2, write_sha256=True, keep_last=2)
+    _time.sleep(0.05)
+    VeriPRMemoryStore(db_path).backup_to(b3, write_sha256=True, keep_last=2)
+    remaining = sorted(p.name for p in backup_dir.glob("*.db"))
+    assert len(remaining) == 2
+    assert b3.name in remaining
 
 
 def test_remote_worker_claim_race_lease_recovery_idempotency_and_exhaustion(tmp_path: Path) -> None:

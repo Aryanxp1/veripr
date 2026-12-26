@@ -192,3 +192,35 @@ def test_ci_verified_pr_comment_and_action_range_mode() -> None:
     assert "PR_BASE_SHA" in action_text
     assert "PR_HEAD_SHA" in action_text
     assert "--ci-verified" in action_text
+
+
+def test_all_github_actions_pinned_to_commit_shas() -> None:
+    import re
+
+    sha_re = re.compile(r"^[0-9a-f]{40}$")
+    root = Path(__file__).resolve().parents[1]
+    checked = 0
+
+    def _walk(node: object, rel: str) -> None:
+        nonlocal checked
+        if isinstance(node, dict):
+            uses = node.get("uses")
+            if isinstance(uses, str) and not uses.startswith("./"):
+                assert "@" in uses, f"{rel}: uses missing @ref: {uses}"
+                _, ref = uses.rsplit("@", 1)
+                assert sha_re.match(ref), f"{rel}: action not pinned to 40-hex commit SHA: {uses}"
+                checked += 1
+            for val in node.values():
+                _walk(val, rel)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item, rel)
+
+    for rel in (
+        ".github/workflows/ci.yml",
+        ".github/workflows/release-desktop-mobile.yml",
+        "action.yml",
+    ):
+        doc = yaml.safe_load((root / rel).read_text(encoding="utf-8"))
+        _walk(doc, rel)
+    assert checked >= 15

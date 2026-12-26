@@ -13,13 +13,13 @@ At runtime, authenticated `/api/health` exposes:
 - `storage_mode`: `"ephemeral_tmp"` | `"persistent_disk"` | `"local_disk"`
 - `storage_durable`: `true` only when not stored under `/tmp` (or temp dir on public deploys)
 
-## Persistent SQLite Rate Limiting & Approval Enrollment
+## Persistent SQLite Rate Limiting, Session Revocation & Approval Enrollment
 
-Sensitive buckets (`auth`, `approval`, `expensive`, `mutation`) are enforced by `SQLiteRateLimiter` in the `rate_limit_events` table of `VERIPR_DB_PATH` (`BEGIN IMMEDIATE` sliding window with periodic expired-row pruning and a hard cap of `50,000` rows). Counts survive server restarts and protect login, local UI unlock, pairing, approval challenges, decisions, and patch application against brute-force abuse on single-instance deployments.
+Sensitive buckets (`auth`, `approval`, `expensive`, `mutation`) are enforced by `SQLiteRateLimiter` in the `rate_limit_events` table of `VERIPR_DB_PATH` (`BEGIN IMMEDIATE` sliding window with periodic expired-row pruning and a hard cap of `50,000` rows). Logged-out session cookie SHA-256 digests are persisted in `revoked_sessions` by `SQLiteSessionRevocationStore` (WAL-mode, bounded at `50,000` rows, expired-row pruning) so logout survives server restarts.
 
-- **One-time expiring WebAuthn enrollment:** Every account type (local, interactive, desktop, multi-user API-key, and cloud) must present a short-lived, owner-bound, single-use enrollment token (`vpenr_...`, SHA-256 hashed in `approval_enrollment_tokens` / `cp_approval_enrollment_tokens`) minted out-of-band via `veripr auth issue-enrollment-token --owner <user>` (or printed once to `stderr` at local `veripr serve` startup when no WebAuthn credential exists). Static reusable enrollment secrets and caller-supplied `public_key_pem` fallbacks are removed.
-- **No insecure desktop key fallback:** Local desktop plaintext/DPAPI key enrollment (`POST /api/auth/approval-credentials/device-key`) returns HTTP `410 Gone`; desktop and web clients must use WebAuthn passkeys (`UV=1`, `UP=1`, `AT=1`). Note that `fmt: "none"` and self-attested `fmt: "packed"` WebAuthn credentials are recorded with `hardware_attestation_verified: false` honestly because neither proves hardware authenticity.
-- **Approval challenge lockout:** Challenges lock out permanently after `3` invalid cryptographic proofs.
+- **One-time expiring WebAuthn enrollment (owner-controlled ceremony):** Every account type (local, interactive, desktop, multi-user API-key, and cloud) must present a short-lived (`30-300s`, default `180s`), owner-bound, single-use enrollment token (`vpenr_...`, SHA-256 hashed in `approval_enrollment_tokens` / `cp_approval_enrollment_tokens`). Issuing a new token atomically invalidates any earlier unconsumed token for that owner. **Automatic startup token printing is removed** — `veripr serve` never mints or emits `vpenr_` tokens. Mint tokens interactively via `veripr auth issue-enrollment-token --owner <user>` (requires a TTY and exact confirmation phrase `ENROLL <owner>`, or explicit `--non-interactive-ack-owner` for scripted admin provisioning). Static reusable enrollment secrets and caller-supplied `public_key_pem` fallbacks are removed.
+- **Honest attestation & mobile key limits:** `fmt: "none"` credentials report `attestation_trust_level: "unattested_none"`, self-attested `fmt: "packed"` credentials report `"self_attested_key_only"`, and paired mobile keys report `"mobile_secure_store_exportable"` — all with `hardware_attestation_verified: false` and `hardware_assurance_claimed: false`. Local desktop plaintext/DPAPI key enrollment (`POST /api/auth/approval-credentials/device-key`) returns HTTP `410 Gone`. See [`docs/mobile-approval-security.md`](mobile-approval-security.md).
+- **Approval challenge & pairing-code lockout:** Approval challenges lock out permanently after `3` invalid cryptographic proofs. Pairing sessions (`cp_pairing_sessions`) lock out permanently after `5` failed attempts (wrong code for `pairing_id` or invalid approval payload), in addition to per-IP `auth` rate limiting and a global SQLite `pairing_fail` rate limit (`VERIPR_RATE_LIMIT_PAIRING_GLOBAL`, default `30/min`).
 - **Remote job & reservation invariants:** `apply_patch` jobs have `max_attempts = 1` (never auto-requeued on disconnect), require `synced_run` Docker proof on completion, cannot be created with `decision='approved'` via `/api/cloud/jobs`, and release reserved authorizations atomically if cancelled while `queued`. Remote worker lease renewals/completions/failures reject stale workers after `lease_expires_at`.
 
 ## Single-Instance Constraint
@@ -29,25 +29,20 @@ Sensitive buckets (`auth`, `approval`, `expensive`, `mutation`) are enforced by 
 - Multiple writers against network-mounted SQLite risk WAL corruption.
 - Horizontal scaling requires migrating state to Postgres and WebSocket fan-out to Redis pub/sub.
 
-## Online WAL Backups & Integrity Verification
+## Online WAL Backups, Retention & Integrity Verification
 
-Never copy an active SQLite WAL file directly with `cp` while writes are running. Use VeriPR's consistent online backup helper (`sqlite3.Connection.backup()` + `PRAGMA integrity_check`):
-
-```bash
-python -c "from veripr.memory import VeriPRMemoryStore; print(VeriPRMemoryStore('/var/data/veripr/veripr.db').backup_to('/var/data/veripr/backups/veripr-backup.db'))"
-```
-
-Or via `sqlite3` CLI:
+Never copy an active SQLite WAL file directly with `cp` while writes are running. Use VeriPR's CLI backup/restore commands (backed by `sqlite3.Connection.backup()`, `.sha256` sidecars, retention pruning, and `PRAGMA integrity_check`):
 
 ```bash
-sqlite3 /var/data/veripr/veripr.db ".backup '/var/data/veripr/backups/veripr-backup.db'"
-sqlite3 /var/data/veripr/backups/veripr-backup.db "PRAGMA integrity_check;"
+# Create verified online backup with SHA-256 sidecar and keep only newest 7 .db backups
+veripr --db /var/data/veripr/veripr.db db backup --dest /var/data/veripr/backups/veripr-$(date -u +%Y%m%dT%H%M%SZ).db --keep 7
+
+# Verify checksum and SQLite integrity without modifying the live DB
+veripr --db /var/data/veripr/veripr.db db restore --from /var/data/veripr/backups/veripr-backup.db --verify-only
 ```
 
 ## Recovery Runbook
 
 1. Stop the VeriPR process (`--workers 1`).
-2. Move the damaged DB and any stale `-wal` / `-shm` sidecar files aside (`mv veripr.db veripr.db.bak`).
-3. Copy the verified backup into `VERIPR_DB_PATH`.
-4. Verify `PRAGMA integrity_check;` returns `ok`.
-5. Restart VeriPR: startup lifespan automatically runs `recover_expired_remote_jobs()` to requeue interrupted `review_remote_pr` jobs up to `max_attempts`, and paired desktops recover queued/interrupted `local_desktop` jobs upon WSS reconnection.
+2. Run `veripr --db /var/data/veripr/veripr.db db restore --from /var/data/veripr/backups/veripr-backup.db` (saves the previous DB to `*.pre-restore-<timestamp>.bak`, cleans stale `-wal`/`-shm` files, verifies SHA-256 & `PRAGMA integrity_check`).
+3. Restart VeriPR: startup lifespan automatically runs `recover_expired_remote_jobs()` to requeue interrupted `review_remote_pr` jobs up to `max_attempts`; persisted `revoked_sessions` and `rate_limit_events` remain intact, and paired desktops recover queued/interrupted `local_desktop` jobs upon WSS reconnection.
