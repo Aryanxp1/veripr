@@ -151,15 +151,39 @@ def test_host_origin_logout_revocation_rate_limit_and_ws_guards(tmp_path: Path, 
         json={"token": "tok_bob_2"},
     ).status_code == 403
 
-    # Login, copy cookie, logout -> replaying copied cookie must return 401
+    # Login, copy cookie, logout -> clear in-memory revocation cache -> fresh app restart -> replay must still fail (401)
+    from veripr import security as _sec
+
     login = client.post("/api/auth/login", json={"token": "tok_bob_2"})
     assert login.status_code == 200
     saved_cookie = login.cookies[SESSION_COOKIE_NAME]
     assert client.post("/api/auth/logout").status_code == 200
 
+    # Simulate full server process restart by clearing in-memory _REVOKED_SESSIONS
+    with _sec._SESSION_LOCK:
+        _sec._REVOKED_SESSIONS.clear()
     replay_client = TestClient(create_app(db_path=db))
     replay_client.cookies.set(SESSION_COOKIE_NAME, saved_cookie)
     assert replay_client.get("/api/runs").status_code == 401
+    assert replay_client.get("/api/auth/me").json()["authenticated"] is False
+
+    # Verify expired SQLite revocation rows are pruned cleanly
+    import sqlite3 as _sqlite3
+    import time as _time
+
+    rev_store = _sec.SQLiteSessionRevocationStore(db)
+    assert rev_store.row_count() >= 1
+    conn = _sqlite3.connect(str(db))
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO revoked_sessions (token_hash, expires_at, revoked_at) VALUES (?, ?, ?)",
+            ("expired-digest", int(_time.time()) - 10, int(_time.time()) - 20),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    assert rev_store.prune_expired() >= 1
+    assert rev_store.is_revoked("expired-digest") is False
 
     # Query-string token and bad Host rejected on WS client endpoint
     with pytest.raises(WebSocketDisconnect):

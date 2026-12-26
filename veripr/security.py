@@ -175,27 +175,152 @@ def _session_digest(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def revoke_session_token(raw: str) -> None:
-    """Revoke a signed session cookie server-side until its expiry timestamp."""
+class SQLiteSessionRevocationStore:
+    """Persistent, bounded store of SHA-256 digests of revoked session cookies (single-instance)."""
+
+    def __init__(self, db_path: str | os.PathLike[str], *, max_rows: int = 50000) -> None:
+        import sqlite3
+
+        self._sqlite3 = sqlite3
+        self.db_path = str(db_path)
+        self._max_rows = max(200, int(max_rows))
+        self._ops = 0
+        self._lock = threading.Lock()
+        self._init_schema()
+
+    def _connect(self):
+        conn = self._sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def _init_schema(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS revoked_sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    expires_at INTEGER NOT NULL,
+                    revoked_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_revoked_sessions_exp ON revoked_sessions(expires_at)"
+            )
+        finally:
+            conn.close()
+
+    def _prune(self, conn, now: int) -> int:
+        cur = conn.execute("DELETE FROM revoked_sessions WHERE expires_at < ?", (now,))
+        removed = max(0, int(cur.rowcount or 0))
+        cnt_row = conn.execute("SELECT COUNT(*) FROM revoked_sessions").fetchone()
+        cnt = int(cnt_row[0]) if cnt_row else 0
+        if cnt > self._max_rows:
+            drop_n = cnt - self._max_rows
+            conn.execute(
+                "DELETE FROM revoked_sessions WHERE token_hash IN (SELECT token_hash FROM revoked_sessions ORDER BY expires_at ASC, revoked_at ASC LIMIT ?)",
+                (drop_n,),
+            )
+            removed += drop_n
+        return removed
+
+    def revoke(self, token_digest: str, expires_at: int) -> None:
+        now = int(time.time())
+        exp = max(int(expires_at), now)
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            with self._lock:
+                self._ops += 1
+                do_prune = (self._ops % 64 == 0)
+            if do_prune:
+                self._prune(conn, now)
+            conn.execute(
+                "INSERT OR REPLACE INTO revoked_sessions (token_hash, expires_at, revoked_at) VALUES (?, ?, ?)",
+                (token_digest, exp, now),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def is_revoked(self, token_digest: str) -> bool:
+        now = int(time.time())
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT expires_at FROM revoked_sessions WHERE token_hash = ?",
+                (token_digest,),
+            ).fetchone()
+            if row is None:
+                return False
+            if int(row[0]) < now:
+                try:
+                    conn.execute("DELETE FROM revoked_sessions WHERE token_hash = ? AND expires_at < ?", (token_digest, now))
+                except Exception:
+                    pass
+                return False
+            return True
+        finally:
+            conn.close()
+
+    def prune_expired(self) -> int:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            removed = self._prune(conn, int(time.time()))
+            conn.execute("COMMIT")
+            return removed
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def row_count(self) -> int:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM revoked_sessions").fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
+
+
+def revoke_session_token(raw: str, *, revocation_store: SQLiteSessionRevocationStore | None = None) -> None:
+    """Revoke a signed session cookie server-side until its expiry timestamp (persisted in SQLite when provided)."""
     cleaned = (raw or "").strip()
     if not cleaned:
         return
     parts = cleaned.split(".")
-    exp = int(time.time()) + 43200
-    if len(parts) == 6 and parts[0] == "v2" and parts[4].isdigit():
-        exp = max(int(parts[4]), int(time.time()))
-    elif len(parts) == 3 and parts[1].isdigit():
-        exp = max(int(parts[1]), int(time.time()))
     now = int(time.time())
+    exp = now + 43200
+    if len(parts) == 6 and parts[0] == "v2" and parts[4].isdigit():
+        exp = max(int(parts[4]), now)
+    elif len(parts) == 3 and parts[1].isdigit():
+        exp = max(int(parts[1]), now)
     digest = _session_digest(cleaned)
+    if revocation_store is not None:
+        revocation_store.revoke(digest, exp)
     with _SESSION_LOCK:
         _prune_revoked_sessions_locked(now)
         _REVOKED_SESSIONS[digest] = exp
 
 
-def _is_session_revoked(raw: str) -> bool:
-    now = int(time.time())
+def _is_session_revoked(raw: str, *, revocation_store: SQLiteSessionRevocationStore | None = None) -> bool:
     digest = _session_digest(raw)
+    if revocation_store is not None and revocation_store.is_revoked(digest):
+        return True
+    now = int(time.time())
     with _SESSION_LOCK:
         if len(_REVOKED_SESSIONS) > 1024:
             _prune_revoked_sessions_locked(now)
@@ -208,11 +333,15 @@ def _is_session_revoked(raw: str) -> bool:
         return True
 
 
-def verify_session_token(raw: str) -> AuthPrincipal | None:
+def verify_session_token(
+    raw: str,
+    *,
+    revocation_store: SQLiteSessionRevocationStore | None = None,
+) -> AuthPrincipal | None:
     cleaned = (raw or "").strip()
     if not cleaned:
         return None
-    if _is_session_revoked(cleaned):
+    if _is_session_revoked(cleaned, revocation_store=revocation_store):
         return None
     parts = cleaned.split(".")
     session_kind: Literal["api_key", "interactive"] = "api_key"
@@ -267,6 +396,7 @@ def resolve_request_principal(
     request: Request,
     *,
     device_token_resolver: DeviceTokenResolver | None = None,
+    revocation_store: SQLiteSessionRevocationStore | None = None,
 ) -> tuple[AuthPrincipal | None, str]:
     """Authenticate via desktop token, device token, Bearer token, X-VeriPR-Token header, or signed HttpOnly session cookie."""
     tokens = configured_user_tokens()
@@ -307,7 +437,7 @@ def resolve_request_principal(
 
     cookie_tok = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
     if cookie_tok:
-        principal = verify_session_token(cookie_tok)
+        principal = verify_session_token(cookie_tok, revocation_store=revocation_store)
         if principal is not None:
             return principal, ""
         if tokens or is_public_deployment():

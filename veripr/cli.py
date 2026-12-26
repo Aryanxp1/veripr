@@ -802,9 +802,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(f"Local UI approval unlock code: {unlock_code}", file=sys.stderr, flush=True)
         mem = VeriPRMemoryStore(args.db)
         if not mem.list_approval_credentials("local", kind="webauthn"):
-            enr = mem.issue_enrollment_token("local", label="Startup passkey enrollment", ttl_seconds=600)
             print(
-                f"One-time WebAuthn enrollment token (expires {enr['expires_at']}): {enr['enrollment_token']}",
+                "No WebAuthn passkey enrolled yet for 'local'. "
+                "Run 'veripr auth issue-enrollment-token --owner local' in an interactive terminal "
+                "to start an owner-controlled enrollment ceremony.",
                 file=sys.stderr,
                 flush=True,
             )
@@ -982,9 +983,34 @@ def _cmd_auth(args: argparse.Namespace) -> int:
     action = getattr(args, "auth_cmd", None)
     if action == "issue-enrollment-token":
         owner = str(args.owner).strip()
-        ttl = int(args.ttl)
-        mem = VeriPRMemoryStore(args.db)
+        ttl = max(30, min(300, int(args.ttl)))
         target = str(getattr(args, "scope", "local"))
+        non_interactive_ack = bool(getattr(args, "non_interactive_ack_owner", False))
+        if not non_interactive_ack:
+            if not (sys.stdin.isatty() and sys.stderr.isatty()):
+                print(
+                    "Refused: issuing a WebAuthn enrollment token requires an interactive owner terminal "
+                    "(or explicit --non-interactive-ack-owner for automated admin provisioning).",
+                    file=sys.stderr,
+                )
+                return 2
+            expected_phrase = f"ENROLL {owner}"
+            print(
+                f"=== VeriPR Owner-Controlled WebAuthn Enrollment Ceremony ===\n"
+                f"Owner: {owner} | Scope: {target} | TTL: {ttl}s (single-use; supersedes prior unused tokens)\n"
+                f"Note: fmt='none' and self-attested packed passkeys prove UV=1 key possession, not hardware attestation.\n"
+                f"Type exactly '{expected_phrase}' to authorize token issuance:",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                answer = input().strip()
+            except EOFError:
+                answer = ""
+            if answer != expected_phrase:
+                print("Enrollment cancelled: confirmation phrase did not match.", file=sys.stderr)
+                return 2
+        mem = VeriPRMemoryStore(args.db)
         if target == "cloud":
             cp = ControlPlaneStore(mem.db_path)
             issued = cp.issue_enrollment_token(owner, label=args.label, ttl_seconds=ttl)
@@ -993,8 +1019,59 @@ def _cmd_auth(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(issued, indent=2))
         else:
-            print(f"One-time WebAuthn enrollment token ({target}, owner={owner}, expires {issued['expires_at']}):")
-            print(issued["enrollment_token"])
+            print(
+                f"One-time WebAuthn enrollment token ({target}, owner={owner}, expires {issued['expires_at']}):\n"
+                f"{issued['enrollment_token']}",
+                file=sys.stderr,
+                flush=True,
+            )
+        return 0
+    return 1
+
+
+def _cmd_db(args: argparse.Namespace) -> int:
+    from .paths import candidate_db_paths
+
+    action = getattr(args, "db_cmd", None)
+    if action == "backup":
+        mem = VeriPRMemoryStore(args.db)
+        dest = mem.backup_to(
+            args.dest,
+            write_sha256=True,
+            keep_last=args.keep,
+        )
+        sha_path = dest.with_name(dest.name + ".sha256")
+        sha_val = sha_path.read_text(encoding="utf-8").split()[0] if sha_path.is_file() else ""
+        payload = {
+            "ok": True,
+            "db_path": str(mem.db_path),
+            "backup_path": str(dest),
+            "sha256_file": str(sha_path),
+            "sha256": sha_val,
+            "keep_last": args.keep,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Backup verified and written to {dest} (sha256={sha_val})")
+        return 0
+    if action == "restore":
+        target_db = Path(args.db) if args.db else candidate_db_paths()[0]
+        try:
+            res = VeriPRMemoryStore.restore_db_file(
+                target_db,
+                args.source,
+                verify_only=bool(args.verify_only),
+                expected_sha256=str(args.sha256 or ""),
+            )
+        except Exception as exc:
+            print(f"Restore failed: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            mode = "verified" if res.get("verify_only") else "restored"
+            print(f"Database backup {mode}: {res.get('backup_path')} (integrity={res.get('integrity')})")
         return 0
     return 1
 
@@ -1011,9 +1088,27 @@ def main(argv: list[str] | None = None) -> int:
     p_enr.add_argument("--owner", default="local", help="Owner user_id the token is bound to")
     p_enr.add_argument("--scope", choices=["local", "cloud"], default="local")
     p_enr.add_argument("--label", default="CLI enrollment token")
-    p_enr.add_argument("--ttl", type=int, default=300, help="Lifetime in seconds (30-900)")
+    p_enr.add_argument("--ttl", type=int, default=180, help="Lifetime in seconds (30-300)")
+    p_enr.add_argument(
+        "--non-interactive-ack-owner",
+        action="store_true",
+        help="Explicitly bypass interactive TTY owner confirmation for automated admin provisioning",
+    )
     p_enr.add_argument("--json", action="store_true")
     p_auth.set_defaults(func=_cmd_auth)
+
+    p_db = sub.add_parser("db", help="Online SQLite WAL backup, verification, and restore operations")
+    db_sub = p_db.add_subparsers(dest="db_cmd", required=True)
+    p_db_bak = db_sub.add_parser("backup", help="Create a verified WAL-safe online backup with SHA-256 sidecar")
+    p_db_bak.add_argument("--dest", required=True, help="Destination backup .db file path")
+    p_db_bak.add_argument("--keep", type=int, default=None, help="Retain only the newest N .db backups in destination directory")
+    p_db_bak.add_argument("--json", action="store_true")
+    p_db_res = db_sub.add_parser("restore", help="Verify or restore a SQLite backup over the active DB")
+    p_db_res.add_argument("--from", dest="source", required=True, help="Source backup .db file path")
+    p_db_res.add_argument("--verify-only", action="store_true", help="Only verify checksum and PRAGMA integrity_check")
+    p_db_res.add_argument("--sha256", default="", help="Optional expected SHA-256 digest (defaults to .sha256 sidecar)")
+    p_db_res.add_argument("--json", action="store_true")
+    p_db.set_defaults(func=_cmd_db)
 
     p_doc = sub.add_parser("doctor", help="Check LLM, Future AGI tracing/evals, and environment status")
     p_doc.add_argument("--probe", action="store_true", help="Run live LLM completion + Future AGI Turing connectivity probe")

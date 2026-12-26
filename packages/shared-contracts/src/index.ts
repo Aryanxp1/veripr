@@ -69,6 +69,7 @@ export interface PairingStartResponse {
 
 export interface PairingCompleteRequest {
   pairing_code: string;
+  pairing_id?: string;
   capabilities: DeviceCapabilities;
   allowed_repos: string[];
   approval_public_key_pem?: string;

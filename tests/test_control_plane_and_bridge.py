@@ -497,3 +497,64 @@ def test_desktop_named_session_cookie_is_cross_site_and_outranks_sidecar_token(t
     assert runs.status_code == 200
     me = client.get("/api/health", headers={**desktop_headers, "Cookie": f"veripr_session={session}"})
     assert me.json()["user_id"] == "bob"
+
+
+def test_pairing_code_failed_attempt_lockout_and_global_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VERIPR_API_KEYS", "alice:tok_alice")
+    monkeypatch.setenv("VERIPR_RATE_LIMIT_AUTH", "100")
+    monkeypatch.setenv("VERIPR_RATE_LIMIT_PAIRING_GLOBAL", "6")
+    monkeypatch.delenv("VERIPR_DISABLE_RATE_LIMIT", raising=False)
+
+    db_path = tmp_path / "pair_lock.db"
+    client = TestClient(create_app(db_path=db_path))
+    hdr = {"Authorization": "Bearer tok_alice"}
+
+    # (a) 5 failed guesses against pairing_id permanently lock it out even when true code is supplied
+    p1 = client.post(
+        "/api/cloud/pairing/start",
+        headers=hdr,
+        json={"device_name": "Phone A", "platform": "android", "requested_scopes": ["runs:read"]},
+    ).json()
+    for i in range(5):
+        r = client.post(
+            "/api/cloud/pairing/complete",
+            json={"pairing_id": p1["pairing_id"], "pairing_code": f"BAD{i}XX", "capabilities": {}, "allowed_repos": []},
+        )
+        assert r.status_code == 400
+    r_locked = client.post(
+        "/api/cloud/pairing/complete",
+        json={"pairing_id": p1["pairing_id"], "pairing_code": p1["pairing_code"], "capabilities": {}, "allowed_repos": []},
+    )
+    assert r_locked.status_code == 400
+    assert "locked" in r_locked.json()["detail"].lower()
+
+    # (b) 7th failure hits the global SQLite pairing_fail cap -> HTTP 429
+    p2 = client.post(
+        "/api/cloud/pairing/start",
+        headers=hdr,
+        json={"device_name": "Phone B", "platform": "android", "requested_scopes": ["runs:read"]},
+    ).json()
+    r_global = client.post(
+        "/api/cloud/pairing/complete",
+        json={"pairing_id": p2["pairing_id"], "pairing_code": "ZZZZZZ", "capabilities": {}, "allowed_repos": []},
+    )
+    assert r_global.status_code == 429
+    assert "Retry-After" in r_global.headers
+
+    # (c) Store-level test: 5 invalid approval key payloads against matching pairing_code lock out session
+    cp = ControlPlaneStore(db_path)
+    p3 = cp.create_pairing_session(owner_id="alice", device_name="Phone C", platform="android", requested_scopes=["runs:read"])
+    for _ in range(5):
+        with pytest.raises(ValueError):
+            cp.complete_pairing(
+                pairing_code=p3.pairing_code,
+                capabilities=DeviceCapabilities(),
+                allowed_repos=[],
+                approval_public_key_pem="not-a-pem",
+            )
+    with pytest.raises(ValueError, match="locked"):
+        cp.complete_pairing(
+            pairing_code=p3.pairing_code,
+            capabilities=DeviceCapabilities(),
+            allowed_repos=[],
+        )

@@ -70,6 +70,7 @@ class PairingStartResponse(BaseModel):
 
 class PairingCompleteRequest(BaseModel):
     pairing_code: str = Field(..., min_length=4, max_length=32)
+    pairing_id: str = Field(default="", max_length=64)
     capabilities: DeviceCapabilities = Field(default_factory=DeviceCapabilities)
     allowed_repos: list[str] = Field(default_factory=list)
     approval_public_key_pem: str = Field(default="", max_length=4096)

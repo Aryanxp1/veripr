@@ -814,7 +814,7 @@ export default function StudioPage() {
   async function registerPasskeyCredential() {
     try {
       const enrollmentToken = window.prompt(
-        'Enter your one-time WebAuthn enrollment token (vpenr_...)\nMint one with: veripr auth issue-enrollment-token --owner <user>',
+        'Enter your one-time WebAuthn enrollment token (vpenr_...)\nMint one interactively with: veripr auth issue-enrollment-token --owner <user>\nNote: fmt:none / self-attested passkeys prove UV=1 key possession, not hardware attestation.',
         '',
       );
       if (!enrollmentToken || !enrollmentToken.trim()) {
@@ -842,7 +842,7 @@ export default function StudioPage() {
           ...reg,
         }),
       });
-      notify('WebAuthn passkey enrolled for step-up patch approvals.');
+      notify('WebAuthn passkey enrolled (UV=1). Unattested fmt:none / self-attested keys do not prove hardware attestation.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to enroll WebAuthn passkey.');
     }
@@ -2992,7 +2992,7 @@ export default function StudioPage() {
               </pre>
             )}
             <p style={{ fontSize: 12, color: '#9ca3af', margin: '8px 0' }}>
-              Verify your presence using your enrolled WebAuthn passkey (<code>UV=1</code>) or protected Desktop key. No approval code is echoed by the server.
+              Verify your presence using your enrolled WebAuthn passkey (<code>UV=1</code>; <code>fmt: none</code> / self-attested keys prove user verification, not hardware attestation). No approval code is echoed by the server.
             </p>
             <label className="vp-field-label" htmlFor="vp-approve-reason" style={{ marginTop: 10 }}>Reason (optional)</label>
             <input

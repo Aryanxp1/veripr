@@ -17,6 +17,7 @@ from .approval_auth import (
     approval_challenge_digest_b64url,
     b64url_encode,
     canonical_approval_message,
+    classify_attestation_assurance,
     load_public_key_pem,
     verify_device_key_proof,
     verify_webauthn_assertion,
@@ -551,6 +552,8 @@ class VeriPRMemoryStore:
             row = conn.execute("SELECT * FROM approval_credentials WHERE credential_id = ? AND owner_id = ?", (cid, owner_id)).fetchone()
             if row is None:
                 raise ValueError("Credential ID is already registered to another user.")
+        att_fmt = str(row["attestation_format"])
+        hw_ok = bool(row["hardware_attestation_verified"])
         return {
             "credential_id": str(row["credential_id"]),
             "owner_id": str(row["owner_id"]),
@@ -561,8 +564,9 @@ class VeriPRMemoryStore:
             "sign_count": int(row["sign_count"]),
             "device_id": str(row["device_id"]),
             "require_biometric": bool(row["require_biometric"]),
-            "attestation_format": str(row["attestation_format"]),
-            "hardware_attestation_verified": bool(row["hardware_attestation_verified"]),
+            "attestation_format": att_fmt,
+            "hardware_attestation_verified": hw_ok,
+            **classify_attestation_assurance(att_fmt, hw_ok),
             "created_at": str(row["created_at"]),
             "revoked_at": row["revoked_at"],
         }
@@ -603,6 +607,10 @@ class VeriPRMemoryStore:
                 "require_biometric": bool(r["require_biometric"]),
                 "attestation_format": str(r["attestation_format"]) if "attestation_format" in r.keys() else "none",
                 "hardware_attestation_verified": bool(r["hardware_attestation_verified"]) if "hardware_attestation_verified" in r.keys() else False,
+                **classify_attestation_assurance(
+                    str(r["attestation_format"]) if "attestation_format" in r.keys() else "none",
+                    bool(r["hardware_attestation_verified"]) if "hardware_attestation_verified" in r.keys() else False,
+                ),
                 "created_at": str(r["created_at"]),
                 "revoked_at": r["revoked_at"],
             }
@@ -614,17 +622,23 @@ class VeriPRMemoryStore:
         owner_id: str,
         *,
         label: str = "",
-        ttl_seconds: int = 300,
+        ttl_seconds: int = 180,
     ) -> dict[str, str]:
         owner = (owner_id or "").strip()
         if not owner:
             raise ValueError("owner_id is required to issue an enrollment token.")
         now = _utcnow()
-        expires = now + timedelta(seconds=max(30, min(900, int(ttl_seconds))))
+        expires = now + timedelta(seconds=max(30, min(300, int(ttl_seconds))))
         token_id = f"enr-{uuid.uuid4().hex[:12]}"
         secret = secrets.token_urlsafe(32)
         raw_token = f"vpenr_{token_id}.{secret}"
-        with self._session() as conn:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE approval_enrollment_tokens SET consumed_at = ? WHERE owner_id = ? AND consumed_at IS NULL",
+                (now.isoformat(), owner),
+            )
             conn.execute(
                 """
                 INSERT INTO approval_enrollment_tokens
@@ -633,6 +647,13 @@ class VeriPRMemoryStore:
                 """,
                 (token_id, _sha256_text(raw_token), owner, label[:120], expires.isoformat(), now.isoformat()),
             )
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
         return {
             "token_id": token_id,
             "enrollment_token": raw_token,
@@ -1290,8 +1311,22 @@ class VeriPRMemoryStore:
             "expires_at": str(row["expires_at"]),
         }, ""
 
-    def backup_to(self, dest_path: str | Path) -> Path:
-        """Create a consistent WAL-safe online SQLite backup and run PRAGMA integrity_check."""
+    @staticmethod
+    def _file_sha256(path: Path) -> str:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def backup_to(
+        self,
+        dest_path: str | Path,
+        *,
+        write_sha256: bool = True,
+        keep_last: int | None = None,
+    ) -> Path:
+        """Create a consistent WAL-safe online SQLite backup, verify integrity, optionally emit .sha256 and prune old backups."""
         dest = Path(dest_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         src_conn = self._connect()
@@ -1304,4 +1339,125 @@ class VeriPRMemoryStore:
         finally:
             dst_conn.close()
             src_conn.close()
+        if write_sha256:
+            digest = self._file_sha256(dest)
+            sha_file = dest.with_name(dest.name + ".sha256")
+            sha_file.write_text(f"{digest}  {dest.name}\n", encoding="utf-8")
+        if keep_last is not None and keep_last >= 1:
+            candidates = sorted(
+                (p for p in dest.parent.glob("*.db") if p.is_file()),
+                key=lambda p: (p.stat().st_mtime, p.name),
+                reverse=True,
+            )
+            for old in candidates[int(keep_last) :]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+                old_sha = old.with_name(old.name + ".sha256")
+                if old_sha.is_file():
+                    try:
+                        old_sha.unlink()
+                    except OSError:
+                        pass
         return dest
+
+    @classmethod
+    def restore_db_file(
+        cls,
+        target_db_path: str | Path,
+        backup_path: str | Path,
+        *,
+        verify_only: bool = False,
+        expected_sha256: str = "",
+    ) -> dict[str, object]:
+        """Verify backup checksum & integrity and restore safely over target_db_path (works even if live DB is corrupted)."""
+        import shutil
+
+        db_path = Path(target_db_path)
+        src = Path(backup_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"Backup file not found: {src}")
+        actual_sha = cls._file_sha256(src)
+        req_sha = (expected_sha256 or "").strip().lower()
+        sidecar = src.with_name(src.name + ".sha256")
+        checksum_verified = False
+        if not req_sha and sidecar.is_file():
+            first_line = sidecar.read_text(encoding="utf-8").strip().splitlines()
+            if first_line:
+                req_sha = first_line[0].split()[0].strip().lower()
+        if req_sha:
+            if not hmac.compare_digest(actual_sha, req_sha):
+                raise ValueError(f"Backup SHA-256 mismatch: expected {req_sha}, got {actual_sha}.")
+            checksum_verified = True
+
+        src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=5.0)
+        try:
+            check = src_conn.execute("PRAGMA integrity_check").fetchone()
+            if not check or str(check[0]).lower() != "ok":
+                raise RuntimeError(f"Backup integrity_check failed: {check}")
+            if verify_only:
+                return {
+                    "ok": True,
+                    "verify_only": True,
+                    "backup_path": str(src),
+                    "sha256": actual_sha,
+                    "checksum_verified": checksum_verified,
+                    "integrity": "ok",
+                }
+        finally:
+            src_conn.close()
+
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        pre_restore_bak = ""
+        if db_path.exists():
+            ts = _utcnow().strftime("%Y%m%dT%H%M%SZ")
+            bak_path = db_path.with_name(f"{db_path.name}.pre-restore-{ts}.bak")
+            shutil.copy2(str(db_path), str(bak_path))
+            pre_restore_bak = str(bak_path)
+        for suffix in ("-wal", "-shm"):
+            side = Path(str(db_path) + suffix)
+            if side.is_file():
+                try:
+                    side.unlink()
+                except OSError:
+                    pass
+        if db_path.exists():
+            try:
+                db_path.unlink()
+            except OSError:
+                pass
+        src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=5.0)
+        dst_conn = sqlite3.connect(str(db_path), timeout=5.0)
+        try:
+            src_conn.backup(dst_conn)
+            live_check = dst_conn.execute("PRAGMA integrity_check").fetchone()
+            if not live_check or str(live_check[0]).lower() != "ok":
+                raise RuntimeError(f"Restored DB integrity_check failed: {live_check}")
+        finally:
+            dst_conn.close()
+            src_conn.close()
+        return {
+            "ok": True,
+            "verify_only": False,
+            "backup_path": str(src),
+            "db_path": str(db_path),
+            "pre_restore_backup": pre_restore_bak,
+            "sha256": actual_sha,
+            "checksum_verified": checksum_verified,
+            "integrity": "ok",
+        }
+
+    def restore_from(
+        self,
+        backup_path: str | Path,
+        *,
+        verify_only: bool = False,
+        expected_sha256: str = "",
+    ) -> dict[str, object]:
+        return self.restore_db_file(
+            self.db_path,
+            backup_path,
+            verify_only=verify_only,
+            expected_sha256=expected_sha256,
+        )

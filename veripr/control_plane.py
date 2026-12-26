@@ -38,6 +38,7 @@ from .approval_auth import (
     approval_challenge_digest_b64url,
     b64url_encode,
     canonical_approval_message,
+    classify_attestation_assurance,
     load_public_key_pem,
     verify_device_key_proof,
     verify_webauthn_assertion,
@@ -229,6 +230,9 @@ class ControlPlaneStore:
                     device_name TEXT NOT NULL,
                     platform TEXT NOT NULL,
                     requested_scopes_json TEXT NOT NULL,
+                    failed_attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 5,
+                    locked_at TEXT,
                     expires_at TEXT NOT NULL,
                     consumed_at TEXT,
                     created_at TEXT NOT NULL
@@ -422,6 +426,14 @@ class ControlPlaneStore:
             ):
                 if cname not in cp_cred_cols:
                     conn.execute(f"ALTER TABLE cp_approval_credentials ADD COLUMN {cname} {cdef}")
+            cp_pair_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(cp_pairing_sessions)").fetchall()}
+            for cname, cdef in (
+                ("failed_attempts", "INTEGER NOT NULL DEFAULT 0"),
+                ("max_attempts", "INTEGER NOT NULL DEFAULT 5"),
+                ("locked_at", "TEXT"),
+            ):
+                if cname not in cp_pair_cols:
+                    conn.execute(f"ALTER TABLE cp_pairing_sessions ADD COLUMN {cname} {cdef}")
             cp_rc_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(cp_approval_registration_challenges)").fetchall()}
             if "enrollment_token_id" not in cp_rc_cols:
                 conn.execute("ALTER TABLE cp_approval_registration_challenges ADD COLUMN enrollment_token_id TEXT NOT NULL DEFAULT ''")
@@ -520,6 +532,7 @@ class ControlPlaneStore:
         self,
         *,
         pairing_code: str,
+        pairing_id: str = "",
         capabilities: DeviceCapabilities,
         allowed_repos: list[str],
         cloud_url: str = "",
@@ -529,25 +542,29 @@ class ControlPlaneStore:
         approval_key_label: str = "",
     ) -> PairingCompleteResponse:
         norm_code = (pairing_code or "").strip().upper()
+        norm_pid = (pairing_id or "").strip()
         key_pem = (approval_public_key_pem or "").strip()
-        detected_alg = ""
-        if key_pem:
-            _, detected_alg = load_public_key_pem(key_pem)
-            if approval_key_algorithm.strip() and approval_key_algorithm.strip() != detected_alg:
-                raise ValueError(
-                    f"approval_key_algorithm {approval_key_algorithm!r} does not match public key ({detected_alg})."
-                )
         now = _utcnow()
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT * FROM cp_pairing_sessions WHERE pairing_code = ?",
-                (norm_code,),
-            ).fetchone()
+            if norm_pid:
+                row = conn.execute(
+                    "SELECT * FROM cp_pairing_sessions WHERE pairing_id = ?",
+                    (norm_pid,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM cp_pairing_sessions WHERE pairing_code = ?",
+                    (norm_code,),
+                ).fetchone()
             if not row:
                 conn.rollback()
                 raise ValueError("Invalid pairing code.")
+            row_pid = str(row["pairing_id"])
+            if row["locked_at"]:
+                conn.rollback()
+                raise ValueError("Pairing session is locked due to too many failed attempts.")
             if row["consumed_at"]:
                 conn.rollback()
                 raise ValueError("Pairing code has already been used.")
@@ -555,17 +572,46 @@ class ControlPlaneStore:
             if expires < now:
                 conn.rollback()
                 raise ValueError("Pairing code has expired.")
+
+            def _record_pair_failure(reason: str) -> None:
+                fails = int(row["failed_attempts"] or 0) + 1
+                max_f = max(1, int(row["max_attempts"] or 5))
+                if fails >= max_f:
+                    conn.execute(
+                        "UPDATE cp_pairing_sessions SET failed_attempts = ?, locked_at = ? WHERE pairing_id = ?",
+                        (fails, now.isoformat(), row_pid),
+                    )
+                    conn.commit()
+                    raise ValueError(f"{reason} Pairing session locked after {fails} failed attempts.")
+                conn.execute(
+                    "UPDATE cp_pairing_sessions SET failed_attempts = ? WHERE pairing_id = ?",
+                    (fails, row_pid),
+                )
+                conn.commit()
+                raise ValueError(reason)
+
+            if not hmac.compare_digest(str(row["pairing_code"]).upper(), norm_code):
+                _record_pair_failure("Invalid pairing code.")
+
+            detected_alg = ""
+            if key_pem:
+                try:
+                    _, detected_alg = load_public_key_pem(key_pem)
+                except ValueError as exc:
+                    _record_pair_failure(str(exc))
+                if approval_key_algorithm.strip() and approval_key_algorithm.strip() != detected_alg:
+                    _record_pair_failure(
+                        f"approval_key_algorithm {approval_key_algorithm!r} does not match public key ({detected_alg})."
+                    )
             platform_val = str(row["platform"])
             if key_pem:
                 if platform_val in {"windows", "macos", "linux", "web"}:
-                    conn.rollback()
-                    raise ValueError(
+                    _record_pair_failure(
                         "Desktop and web clients cannot enroll device_key credentials during pairing; "
                         "use WebAuthn passkeys (UV=1) with a one-time enrollment token."
                     )
                 if not approval_require_biometric:
-                    conn.rollback()
-                    raise ValueError(
+                    _record_pair_failure(
                         "Mobile device approval keys must require biometric confirmation (approval_require_biometric=true)."
                     )
 
@@ -577,12 +623,12 @@ class ControlPlaneStore:
             owner_id = str(row["owner_id"])
 
             cur = conn.execute(
-                "UPDATE cp_pairing_sessions SET consumed_at = ? WHERE pairing_id = ? AND consumed_at IS NULL",
-                (now.isoformat(), str(row["pairing_id"])),
+                "UPDATE cp_pairing_sessions SET consumed_at = ? WHERE pairing_id = ? AND consumed_at IS NULL AND locked_at IS NULL",
+                (now.isoformat(), row_pid),
             )
             if cur.rowcount != 1:
                 conn.rollback()
-                raise ValueError("Pairing code has already been used.")
+                raise ValueError("Pairing code has already been used or locked.")
             conn.execute(
                 """
                 INSERT INTO cp_devices
@@ -608,7 +654,7 @@ class ControlPlaneStore:
                     """
                     INSERT INTO cp_approval_credentials
                         (credential_id, owner_id, kind, label, public_key_pem, algorithm, rp_id, sign_count, device_id, require_biometric, attestation_format, hardware_attestation_verified, created_at, revoked_at)
-                    VALUES (?, ?, 'device_key', ?, ?, ?, '', 0, ?, 1, 'device_key', 0, ?, NULL)
+                    VALUES (?, ?, 'device_key', ?, ?, ?, '', 0, ?, 1, 'mobile_secure_store_exportable', 0, ?, NULL)
                     """,
                     (
                         cred_id,
@@ -2042,6 +2088,8 @@ class ControlPlaneStore:
             ).fetchone()
             if row is None:
                 raise ValueError("Credential ID is already registered to another user.")
+        att_fmt = str(row["attestation_format"])
+        hw_ok = bool(row["hardware_attestation_verified"])
         return {
             "credential_id": str(row["credential_id"]),
             "owner_id": str(row["owner_id"]),
@@ -2052,8 +2100,9 @@ class ControlPlaneStore:
             "sign_count": int(row["sign_count"]),
             "device_id": str(row["device_id"]),
             "require_biometric": bool(row["require_biometric"]),
-            "attestation_format": str(row["attestation_format"]),
-            "hardware_attestation_verified": bool(row["hardware_attestation_verified"]),
+            "attestation_format": att_fmt,
+            "hardware_attestation_verified": hw_ok,
+            **classify_attestation_assurance(att_fmt, hw_ok),
             "created_at": str(row["created_at"]),
             "revoked_at": row["revoked_at"],
         }
@@ -2091,6 +2140,10 @@ class ControlPlaneStore:
                 "require_biometric": bool(r["require_biometric"]),
                 "attestation_format": str(r["attestation_format"]) if "attestation_format" in r.keys() else "none",
                 "hardware_attestation_verified": bool(r["hardware_attestation_verified"]) if "hardware_attestation_verified" in r.keys() else False,
+                **classify_attestation_assurance(
+                    str(r["attestation_format"]) if "attestation_format" in r.keys() else "none",
+                    bool(r["hardware_attestation_verified"]) if "hardware_attestation_verified" in r.keys() else False,
+                ),
                 "created_at": str(r["created_at"]),
                 "revoked_at": r["revoked_at"],
             }
@@ -2102,17 +2155,23 @@ class ControlPlaneStore:
         owner_id: str,
         *,
         label: str = "",
-        ttl_seconds: int = 300,
+        ttl_seconds: int = 180,
     ) -> dict[str, str]:
         owner = (owner_id or "").strip()
         if not owner:
             raise ValueError("owner_id is required to issue a cloud enrollment token.")
         now = _utcnow()
-        expires = now + timedelta(seconds=max(30, min(900, int(ttl_seconds))))
+        expires = now + timedelta(seconds=max(30, min(300, int(ttl_seconds))))
         token_id = f"cpenr-{uuid.uuid4().hex[:12]}"
         secret = secrets.token_urlsafe(32)
         raw_token = f"vpenr_{token_id}.{secret}"
-        with self._session() as conn:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE cp_approval_enrollment_tokens SET consumed_at = ? WHERE owner_id = ? AND consumed_at IS NULL",
+                (now.isoformat(), owner),
+            )
             conn.execute(
                 """
                 INSERT INTO cp_approval_enrollment_tokens
@@ -2121,6 +2180,13 @@ class ControlPlaneStore:
                 """,
                 (token_id, _hash_token(raw_token), owner, label[:120], expires.isoformat(), now.isoformat()),
             )
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
         return {
             "token_id": token_id,
             "enrollment_token": raw_token,

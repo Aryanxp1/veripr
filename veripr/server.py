@@ -65,6 +65,8 @@ from .security import (
     InMemoryRateLimiter,
     SESSION_COOKIE_NAME,
     SQLiteRateLimiter,
+    SQLiteSessionRevocationStore,
+    _int_env,
     auth_is_required,
     channel_id_for_principal,
     classify_rate_limit_bucket,
@@ -296,6 +298,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     device_bridge = LocalDeviceBridge(memory, secret_store)
     limiter = InMemoryRateLimiter()
     persistent_limiter = SQLiteRateLimiter(memory.db_path)
+    session_revocations = SQLiteSessionRevocationStore(memory.db_path)
     tdb_cache_lock = threading.Lock()
     tdb_status_cache: dict[str, Any] = {"url": "", "ts": 0.0, "data": None}
 
@@ -318,6 +321,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app.state.device_bridge = device_bridge
     app.state.remote_worker = remote_worker
     app.state.persistent_limiter = persistent_limiter
+    app.state.session_revocations = session_revocations
     local_ui_unlock_code = (
         ""
         if (public_deploy or configured_user_tokens())
@@ -462,7 +466,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         principal: AuthPrincipal | None = None
         if path.startswith("/api/"):
             principal, auth_msg = resolve_request_principal(
-                request, device_token_resolver=_resolve_device_token
+                request,
+                device_token_resolver=_resolve_device_token,
+                revocation_store=session_revocations,
             )
             request.state.principal = principal
             is_public_route = (method, path) in _PUBLIC_API_ALLOWLIST or method == "OPTIONS"
@@ -690,7 +696,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/auth/logout")
     def auth_logout(request: Request) -> JSONResponse:
-        revoke_session_token(request.cookies.get(SESSION_COOKIE_NAME) or "")
+        revoke_session_token(
+            request.cookies.get(SESSION_COOKIE_NAME) or "",
+            revocation_store=session_revocations,
+        )
         resp = JSONResponse({"ok": True})
         flags = _session_cookie_flags(request)
         resp.delete_cookie(
@@ -1648,6 +1657,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         try:
             resp = control_plane.complete_pairing(
                 pairing_code=req.pairing_code,
+                pairing_id=req.pairing_id,
                 capabilities=req.capabilities,
                 allowed_repos=req.allowed_repos,
                 cloud_url=cloud_url,
@@ -1658,6 +1668,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             )
             return resp.model_dump()
         except ValueError as exc:
+            global_lim = _int_env("VERIPR_RATE_LIMIT_PAIRING_GLOBAL", 30)
+            allowed, _, retry_after = persistent_limiter.check("global:pairing_fail", "pairing_fail", global_lim, 60.0)
+            if not allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Global pairing failure rate limit exceeded. Retry after {retry_after}s.",
+                    headers={"Retry-After": str(retry_after)},
+                ) from exc
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/cloud/devices")

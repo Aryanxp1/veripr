@@ -17,6 +17,47 @@ _WEBAUTHN_FLAG_AT = 0x40
 ALLOWED_CONFIRMATION_METHODS = frozenset({"biometric", "hardware_key"})
 
 
+def classify_attestation_assurance(
+    attestation_format: str,
+    hardware_attestation_verified: bool,
+) -> dict[str, object]:
+    """Honestly classify what an enrolled credential proves without claiming unverified hardware assurance."""
+    fmt = (attestation_format or "none").strip().lower()
+    hw_verified = bool(hardware_attestation_verified)
+    if hw_verified:
+        return {
+            "attestation_trust_level": "hardware_attested",
+            "hardware_assurance_claimed": True,
+            "attestation_disclosure": "Authenticator attestation certificate chain verified.",
+        }
+    if fmt == "packed_self":
+        return {
+            "attestation_trust_level": "self_attested_key_only",
+            "hardware_assurance_claimed": False,
+            "attestation_disclosure": (
+                "Self-attested packed WebAuthn key (no x5c hardware certificate chain). "
+                "Proves possession of the enrolled key with UV=1, not hardware authenticity."
+            ),
+        }
+    if fmt in {"device_key", "mobile_secure_store_exportable"}:
+        return {
+            "attestation_trust_level": "mobile_secure_store_exportable",
+            "hardware_assurance_claimed": False,
+            "attestation_disclosure": (
+                "Mobile JS-managed Ed25519 key stored in OS SecureStore with biometric prompt gating. "
+                "Not a non-exportable StrongBox or Secure Enclave hardware key."
+            ),
+        }
+    return {
+        "attestation_trust_level": "unattested_none",
+        "hardware_assurance_claimed": False,
+        "attestation_disclosure": (
+            "WebAuthn fmt='none' credential without authenticator attestation. "
+            "Proves possession of the enrolled key with UV=1, not hardware authenticity."
+        ),
+    }
+
+
 def b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -348,6 +389,7 @@ def verify_webauthn_registration(
         supplied = b64url_encode(b64_decode_any(credential_id_b64))
         if supplied != out_cred_id:
             raise ValueError("WebAuthn credential_id mismatch against attestationObject.")
+    assurance = classify_attestation_assurance(attestation_format, False)
     return {
         "credential_id": out_cred_id,
         "public_key_pem": _public_key_to_pem(pub),
@@ -356,6 +398,7 @@ def verify_webauthn_registration(
         "rp_id": expected_rp_id,
         "attestation_format": attestation_format,
         "hardware_attestation_verified": False,
+        **assurance,
     }
 
 

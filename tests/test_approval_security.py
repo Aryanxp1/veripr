@@ -503,7 +503,11 @@ def test_cli_and_mcp_cannot_manufacture_approval_and_cli_issues_enrollment_token
     reloaded = store.get_run(run.run_id)
     assert reloaded is not None and reloaded.findings[0].human_decision == "pending"
 
-    assert cli_main(["--db", str(db_path), "auth", "issue-enrollment-token", "--owner", "local", "--json"]) == 0
+    # Without interactive TTY or explicit --non-interactive-ack-owner, token issuance fails closed.
+    assert cli_main(["--db", str(db_path), "auth", "issue-enrollment-token", "--owner", "local", "--json"]) == 2
+    assert cli_main(
+        ["--db", str(db_path), "auth", "issue-enrollment-token", "--owner", "local", "--non-interactive-ack-owner", "--json"]
+    ) == 0
     out = capsys.readouterr().out
     assert "vpenr_" in out
 
@@ -522,3 +526,137 @@ def test_cli_and_mcp_cannot_manufacture_approval_and_cli_issues_enrollment_token
         "params": {"name": "veripr_apply_patch", "arguments": {"run_id": run.run_id, "finding_id": "f-1"}},
     })
     assert res_app is not None and res_app["result"]["isError"] is True
+
+
+def test_serve_does_not_auto_mint_enrollment_token_and_ceremony_supersedes_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+    import sqlite3
+    from unittest.mock import patch
+
+    _, db_path, store, _ = _seed_verified_run(tmp_path)
+    monkeypatch.delenv("VERIPR_API_KEYS", raising=False)
+    monkeypatch.delenv("VERIPR_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("VERIPR_PUBLIC_DEPLOY", raising=False)
+    monkeypatch.setenv("VERIPR_DB_PATH", str(db_path))
+
+    with (
+        patch("veripr.web_bundle.ensure_frontend_bundle"),
+        patch("veripr.cli._probe_veripr_health", return_value=False),
+        patch("veripr.cli._is_port_free", return_value=True),
+        patch("uvicorn.run"),
+    ):
+        rc = cli_main(["--db", str(db_path), "serve", "--host", "127.0.0.1", "--port", "18799", "--no-open"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "vpenr_" not in captured.out
+    assert "vpenr_" not in captured.err
+    assert "issue-enrollment-token" in captured.err
+    conn = sqlite3.connect(str(db_path))
+    try:
+        cnt = conn.execute("SELECT COUNT(*) FROM approval_enrollment_tokens").fetchone()[0]
+    finally:
+        conn.close()
+    assert cnt == 0
+
+    # Interactive TTY ceremony: wrong phrase fails closed; exact phrase succeeds and supersedes prior token
+    class _FakeTTY(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    tok1 = store.issue_enrollment_token("local", label="first", ttl_seconds=180)
+    monkeypatch.setattr("sys.stdin", _FakeTTY("wrong\n"))
+    monkeypatch.setattr("sys.stderr", _FakeTTY())
+    with patch("builtins.input", return_value="WRONG"):
+        assert cli_main(["--db", str(db_path), "auth", "issue-enrollment-token", "--owner", "local"]) == 2
+    assert store.validate_enrollment_token(tok1["enrollment_token"], "local")[0] is not None
+
+    with patch("builtins.input", return_value="ENROLL local"):
+        assert cli_main(["--db", str(db_path), "auth", "issue-enrollment-token", "--owner", "local", "--json"]) == 0
+    import json as _json
+
+    tok2 = _json.loads(capsys.readouterr().out)
+    assert store.validate_enrollment_token(tok1["enrollment_token"], "local")[0] is None
+    assert store.validate_enrollment_token(tok2["enrollment_token"], "local")[0] is not None
+
+
+def test_attestation_trust_levels_and_unsupported_formats_rejected() -> None:
+    import base64
+    import hashlib
+    import json as _json
+    import struct
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from veripr.approval_auth import b64url_encode, classify_attestation_assurance
+
+    assert classify_attestation_assurance("none", False)["attestation_trust_level"] == "unattested_none"
+    assert classify_attestation_assurance("none", False)["hardware_assurance_claimed"] is False
+    assert classify_attestation_assurance("packed_self", False)["attestation_trust_level"] == "self_attested_key_only"
+    assert classify_attestation_assurance("packed_self", False)["hardware_assurance_claimed"] is False
+    assert classify_attestation_assurance("mobile_secure_store_exportable", False)["hardware_assurance_claimed"] is False
+    assert classify_attestation_assurance("packed", True)["attestation_trust_level"] == "hardware_attested"
+
+    auth = FakeWebAuthnAuthenticator(rp_id="127.0.0.1", origin="http://127.0.0.1:8787")
+    chal = b64url_encode(b"x" * 32)
+    origin = "http://127.0.0.1:8787"
+    rp_id = "127.0.0.1"
+    reg_opts = {"challenge_id": "wreg-1", "challenge": chal}
+
+    reg_none = auth.registration_payload(reg_opts, fmt="none")
+    out_none = verify_webauthn_registration(
+        client_data_json_b64=reg_none["client_data_json_b64"],
+        expected_challenge_b64url=chal,
+        expected_rp_id=rp_id,
+        allowed_origins={origin},
+        attestation_object_b64=reg_none["attestation_object_b64"],
+    )
+    assert out_none["attestation_format"] == "none"
+    assert out_none["attestation_trust_level"] == "unattested_none"
+    assert out_none["hardware_attestation_verified"] is False
+    assert out_none["hardware_assurance_claimed"] is False
+
+    reg_packed = auth.registration_payload(reg_opts, fmt="packed")
+    out_packed = verify_webauthn_registration(
+        client_data_json_b64=reg_packed["client_data_json_b64"],
+        expected_challenge_b64url=chal,
+        expected_rp_id=rp_id,
+        allowed_origins={origin},
+        attestation_object_b64=reg_packed["attestation_object_b64"],
+    )
+    assert out_packed["attestation_format"] == "packed_self"
+    assert out_packed["attestation_trust_level"] == "self_attested_key_only"
+    assert out_packed["hardware_attestation_verified"] is False
+    assert out_packed["hardware_assurance_claimed"] is False
+
+    # Reject unsupported attestation formats (tpm, apple, fido-u2f, android-key) & packed x5c
+    from tests._step_up_helpers import _cbor_encode, _cbor_uint
+
+    def _cbor_enc_with_list(obj: object) -> bytes:
+        if isinstance(obj, list):
+            return _cbor_uint(4, len(obj)) + b"".join(_cbor_enc_with_list(x) for x in obj)
+        if isinstance(obj, dict):
+            return _cbor_uint(5, len(obj)) + b"".join(_cbor_enc_with_list(k) + _cbor_enc_with_list(v) for k, v in obj.items())
+        return _cbor_encode(obj)
+
+    base_auth_data = hashlib.sha256(rp_id.encode()).digest() + bytes([0x45]) + struct.pack(">I", 0) + b"\x00" * 16 + struct.pack(">H", 4) + b"abcd"
+    priv = ec.generate_private_key(ec.SECP256R1())
+    nums = priv.public_key().public_numbers()
+    cose = _cbor_encode({1: 2, 3: -7, -1: 1, -2: nums.x.to_bytes(32, "big"), -3: nums.y.to_bytes(32, "big")})
+    cdata = base64.b64encode(_json.dumps({"type": "webauthn.create", "challenge": chal, "origin": origin}).encode()).decode()
+    for bad_fmt, bad_stmt in [
+        ("tpm", {}),
+        ("apple", {}),
+        ("fido-u2f", {}),
+        ("android-key", {}),
+        ("packed", {"alg": -7, "sig": b"sig", "x5c": [b"cert"]}),
+    ]:
+        bad_att = base64.b64encode(_cbor_enc_with_list({"fmt": bad_fmt, "attStmt": bad_stmt, "authData": base_auth_data + cose})).decode()
+        with pytest.raises(ValueError):
+            verify_webauthn_registration(
+                client_data_json_b64=cdata,
+                expected_challenge_b64url=chal,
+                expected_rp_id=rp_id,
+                allowed_origins={origin},
+                attestation_object_b64=bad_att,
+            )
