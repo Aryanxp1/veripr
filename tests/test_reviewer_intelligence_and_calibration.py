@@ -144,7 +144,10 @@ def test_calibration_metrics_and_dev_only_isotonic_profile() -> None:
     assert disk_prof["sample_count"] >= 3
 
 
-def test_benchmark_emits_calibration_and_evidence_tiers(tmp_path: Path) -> None:
+def test_benchmark_emits_calibration_and_evidence_tiers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FI_API_KEY", raising=False)
+    monkeypatch.delenv("FI_SECRET_KEY", raising=False)
+    monkeypatch.setenv("TRAJECTDB_OTLP_ENABLED", "0")
     diff_path = tmp_path / "mini.diff"
     diff_text = (
         "diff --git a/app.py b/app.py\n"
