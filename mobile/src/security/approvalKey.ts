@@ -10,6 +10,46 @@ const ED25519_SPKI_PREFIX = new Uint8Array([
   0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ]);
 
+export interface MobileApprovalKeySecurityProfile {
+  storageTier: 'os_secure_store_exportable_js';
+  algorithm: 'EdDSA';
+  hardwareBacked: false;
+  nonExportable: false;
+  biometricPromptEnforced: true;
+  platformLimitations: string[];
+}
+
+export const MOBILE_APPROVAL_KEY_SECURITY_PROFILE: MobileApprovalKeySecurityProfile = {
+  storageTier: 'os_secure_store_exportable_js',
+  algorithm: 'EdDSA',
+  hardwareBacked: false,
+  nonExportable: false,
+  biometricPromptEnforced: true,
+  platformLimitations: [
+    'expo-secure-store stores encrypted bytes retrieved into JavaScript memory for @noble/ed25519 signing.',
+    'Keys are not hardware-bound non-exportable StrongBox (Android) or Secure Enclave (iOS) signing keys.',
+    'A compromised app process or rooted/jailbroken device with active biometric unlock could extract the key material.',
+  ],
+};
+
+export function getMobileApprovalKeySecurityProfile(): MobileApprovalKeySecurityProfile {
+  return {
+    ...MOBILE_APPROVAL_KEY_SECURITY_PROFILE,
+    platformLimitations: [...MOBILE_APPROVAL_KEY_SECURITY_PROFILE.platformLimitations],
+  };
+}
+
+function secureStoreOptions(promptMessage: string): SecureStore.SecureStoreOptions {
+  const opts: SecureStore.SecureStoreOptions = {
+    requireAuthentication: true,
+    authenticationPrompt: promptMessage,
+  };
+  if (typeof SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY !== 'undefined') {
+    opts.keychainAccessible = SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY;
+  }
+  return opts;
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   let out = '';
@@ -81,18 +121,25 @@ export async function requireBiometricHardware(): Promise<void> {
 export async function generateAndStoreBiometricApprovalKey(): Promise<{
   publicKeyPem: string;
   algorithm: 'EdDSA';
+  securityProfile: MobileApprovalKeySecurityProfile;
 }> {
   await requireBiometricHardware();
   const priv = ed.utils.randomPrivateKey();
-  const pub = ed.getPublicKey(priv);
-  await SecureStore.setItemAsync(APPROVAL_PRIV_KEY_SLOT, bytesToHex(priv), {
-    requireAuthentication: true,
-    authenticationPrompt: 'Protect your VeriPR approval signing key',
-  });
-  return {
-    publicKeyPem: ed25519PublicKeyToPem(pub),
-    algorithm: 'EdDSA',
-  };
+  try {
+    const pub = ed.getPublicKey(priv);
+    await SecureStore.setItemAsync(
+      APPROVAL_PRIV_KEY_SLOT,
+      bytesToHex(priv),
+      secureStoreOptions('Protect your VeriPR approval signing key'),
+    );
+    return {
+      publicKeyPem: ed25519PublicKeyToPem(pub),
+      algorithm: 'EdDSA',
+      securityProfile: getMobileApprovalKeySecurityProfile(),
+    };
+  } finally {
+    priv.fill(0);
+  }
 }
 
 export async function signApprovalWithBiometric(
@@ -115,19 +162,24 @@ export async function signApprovalWithBiometric(
   if (!auth.success) {
     throw new Error('Biometric confirmation failed or was cancelled; patch approval refused.');
   }
-  const privHex = await SecureStore.getItemAsync(APPROVAL_PRIV_KEY_SLOT, {
-    requireAuthentication: true,
-    authenticationPrompt: promptMessage,
-  });
+  const privHex = await SecureStore.getItemAsync(
+    APPROVAL_PRIV_KEY_SLOT,
+    secureStoreOptions(promptMessage),
+  );
   if (!privHex) {
     throw new Error('Device approval signing key not found in secure storage; re-pair this device.');
   }
-  const sig = ed.sign(utf8Bytes(canonicalMessage), hexToBytes(privHex));
-  return {
-    proof_type: 'device_key',
-    credential_id: credentialId,
-    signature_b64: bytesToB64url(sig),
-    user_presence_confirmed: true,
-    confirmation_method: 'biometric',
-  };
+  const privBytes = hexToBytes(privHex);
+  try {
+    const sig = ed.sign(utf8Bytes(canonicalMessage), privBytes);
+    return {
+      proof_type: 'device_key',
+      credential_id: credentialId,
+      signature_b64: bytesToB64url(sig),
+      user_presence_confirmed: true,
+      confirmation_method: 'biometric',
+    };
+  } finally {
+    privBytes.fill(0);
+  }
 }

@@ -5,12 +5,20 @@ jest.mock('expo-local-authentication', () => ({
   authenticateAsync: jest.fn(async () => ({ success: false })),
 }));
 jest.mock('expo-secure-store', () => ({
+  WHEN_PASSCODE_SET_THIS_DEVICE_ONLY: 2,
   setItemAsync: jest.fn(async () => undefined),
   getItemAsync: jest.fn(async () => null),
 }));
 
+import * as LocalAuthentication from 'expo-local-authentication';
+import * as SecureStore from 'expo-secure-store';
 import { canApplyPatch, parsePairingInput, VeriPRCloudClient } from '../src/api/client';
-import { ed25519PublicKeyToPem, requireBiometricHardware } from '../src/security/approvalKey';
+import {
+  ed25519PublicKeyToPem,
+  generateAndStoreBiometricApprovalKey,
+  getMobileApprovalKeySecurityProfile,
+  requireBiometricHardware,
+} from '../src/security/approvalKey';
 import type { SyncedFindingSummary } from '../src/types/contracts';
 
 function makeFinding(overrides: Partial<SyncedFindingSummary> = {}): SyncedFindingSummary {
@@ -126,5 +134,28 @@ describe('VeriPR mobile client & fail-closed guards', () => {
     expect(pem).toContain('-----END PUBLIC KEY-----');
     expect(() => ed25519PublicKeyToPem(new Uint8Array(16))).toThrow(/32 bytes/i);
     await expect(requireBiometricHardware()).rejects.toThrow(/biometric/i);
+  });
+
+  test('security profile honestly discloses non-hardware JS-side SecureStore signing and enforces keychain options', async () => {
+    const profile = getMobileApprovalKeySecurityProfile();
+    expect(profile.storageTier).toBe('os_secure_store_exportable_js');
+    expect(profile.hardwareBacked).toBe(false);
+    expect(profile.nonExportable).toBe(false);
+    expect(profile.biometricPromptEnforced).toBe(true);
+    expect(profile.platformLimitations.length).toBeGreaterThanOrEqual(2);
+
+    (LocalAuthentication.hasHardwareAsync as jest.Mock).mockResolvedValueOnce(true);
+    (LocalAuthentication.isEnrolledAsync as jest.Mock).mockResolvedValueOnce(true);
+    const generated = await generateAndStoreBiometricApprovalKey();
+    expect(generated.algorithm).toBe('EdDSA');
+    expect(generated.securityProfile.hardwareBacked).toBe(false);
+    expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
+      'veripr_approval_ed25519_priv_hex',
+      expect.stringMatching(/^[0-9a-f]{64}$/),
+      expect.objectContaining({
+        requireAuthentication: true,
+        keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY,
+      }),
+    );
   });
 });

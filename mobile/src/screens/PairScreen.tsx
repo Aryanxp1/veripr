@@ -82,6 +82,9 @@ export default function PairScreen({
         <Text style={styles.sub}>
           Pair with your VeriPR Cloud Control Plane using a single-use code generated in Studio → Setup &amp; Pairing.
         </Text>
+        <Text style={styles.sub}>
+          Approval key notice: mobile approval keys use biometric-gated OS SecureStore (expo-secure-store) with JS-side Ed25519 signing — not non-exportable StrongBox or Secure Enclave hardware keys.
+        </Text>
 
         <Text style={styles.label}>CLOUD CONTROL PLANE URL</Text>
         <TextInput

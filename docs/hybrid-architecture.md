@@ -108,6 +108,7 @@ npx expo export --platform android
 ## 6. Honest Limitations
 - **Windows desktop code signing:** Local/CI installers are unsigned unless signing certificates (`TAURI_SIGNING_PRIVATE_KEY` / EV cert) are supplied (Windows SmartScreen will prompt on first launch).
 - **Android APK signing:** Release CI builds a debug-signed sideloadable `.apk` (`assembleDebug`) for testing/judges; Google Play distribution requires a production release keystore (`EAS Build` or CI secrets).
+- **Mobile approval keys:** Currently use biometric-gated `expo-secure-store` (`WHEN_PASSCODE_SET_THIS_DEVICE_ONLY`) with JS-side Ed25519 signing — **not** non-exportable StrongBox or Secure Enclave hardware keys. See [`mobile-approval-security.md`](mobile-approval-security.md).
 - **Push notifications:** Real Expo Push API dispatch (`https://exp.host/--/api/v2/push/send`) activates only when `VERIPR_ENABLE_EXPO_PUSH=1`; otherwise notifications persist in SQLite for in-app polling/WebSocket delivery without claiming push succeeded.
 - **Remote PR worker sandboxing:** Public cloud deployments (`VERIPR_PUBLIC_DEPLOY=1`) keep host patch mutations and sandbox execution disabled (`403`) unless dedicated isolated worker infrastructure is provisioned.
 - **macOS / Linux desktop builds:** Tauri 2 shell targets Windows (`x86_64-pc-windows-msvc`) in release CI; macOS/Linux bundles require platform runners.
