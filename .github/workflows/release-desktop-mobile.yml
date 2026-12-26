@@ -8,6 +8,11 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
+
+env:
+  PYTHONHASHSEED: "0"
 
 jobs:
   windows-desktop:
@@ -122,6 +127,10 @@ jobs:
     needs: [windows-desktop, mobile-android-apk, vscode-extension]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
           name: veripr-windows-installer
@@ -138,13 +147,15 @@ jobs:
         with:
           name: veripr-vscode-extension
           path: release-assets/vscode
-      - name: Verify archive integrity and SHA256 checksums
+      - name: Normalize archives, generate SLSA provenance, and verify SHA256 checksums
         run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           mkdir -p release-upload
           find release-assets/windows -type f -name "*.exe" -exec cp {} release-upload/ \;
           find release-assets/mobile-apk -type f -name "*.apk" -exec cp {} release-upload/ \;
           find release-assets/vscode -type f -name "*.vsix" -exec cp {} release-upload/ \;
           (cd release-assets/mobile && zip -rq ../../release-upload/veripr-mobile-android-bundle.zip .)
+          python scripts/generate_release_provenance.py release-upload --normalize-zips --out release-upload/veripr-build-provenance.json
           for f in release-upload/*.apk release-upload/*.vsix release-upload/*.zip; do
             unzip -tq "$f"
           done
@@ -168,6 +179,10 @@ jobs:
       - name: Verify checksums before publishing
         run: |
           (cd release-upload && sha256sum -c SHA256SUMS.txt)
+      - name: Attest build provenance (SLSA / GitHub OIDC)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-upload/*
       - name: Upload assets to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

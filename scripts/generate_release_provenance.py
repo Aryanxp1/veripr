@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+_DEFAULT_SOURCE_DATE_EPOCH = 1735689600  # 2025-01-01T00:00:00Z fallback when git epoch unavailable
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _detect_git_epoch(repo_root: Path) -> int:
+    env_val = (os.getenv("SOURCE_DATE_EPOCH") or "").strip()
+    if env_val.isdigit():
+        return int(env_val)
+    try:
+        out = subprocess.check_output(
+            ["git", "log", "-1", "--format=%ct"],
+            cwd=str(repo_root),
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if out.isdigit():
+            return int(out)
+    except Exception:
+        pass
+    return _DEFAULT_SOURCE_DATE_EPOCH
+
+
+def _detect_git_sha(repo_root: Path) -> str:
+    env_sha = (os.getenv("GITHUB_SHA") or "").strip()
+    if env_sha:
+        return env_sha
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_root),
+            text=True,
+            timeout=5,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except Exception:
+        return "unknown"
+
+
+def _signing_status_for_artifact(filename: str) -> str:
+    low = filename.lower()
+    if low.endswith(".apk") and "debug" in low:
+        return "debug-signed"
+    if low.endswith(".apk"):
+        return "unsigned_or_external_keystore"
+    if low.endswith(".exe"):
+        return "unsigned"
+    if low.endswith(".vsix"):
+        return "unsigned"
+    if low.endswith(".zip"):
+        return "unsigned_archive"
+    return "unknown"
+
+
+def normalize_zip_timestamps(zip_path: Path, epoch: int = _DEFAULT_SOURCE_DATE_EPOCH) -> None:
+    """Rewrite a .zip/.vsix archive with sorted entry order and deterministic timestamps."""
+    dt = datetime.fromtimestamp(max(315532800, int(epoch)), tz=timezone.utc)
+    zip_dt = (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
+    tmp_path = zip_path.with_suffix(zip_path.suffix + ".repro.tmp")
+    with zipfile.ZipFile(zip_path, "r") as zin, zipfile.ZipFile(
+        tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+    ) as zout:
+        for info in sorted(zin.infolist(), key=lambda i: i.filename):
+            data = zin.read(info.filename)
+            new_info = zipfile.ZipInfo(filename=info.filename, date_time=zip_dt)
+            new_info.external_attr = info.external_attr
+            new_info.compress_type = zipfile.ZIP_DEFLATED
+            zout.writestr(new_info, data)
+    shutil.move(str(tmp_path), str(zip_path))
+
+
+def generate_provenance(
+    artifacts_dir: Path,
+    *,
+    output_path: Path,
+    repo_root: Path | None = None,
+    repository: str = "",
+    ref: str = "",
+    workflow_run_id: str = "",
+    normalize_zips: bool = False,
+) -> dict[str, object]:
+    root = repo_root or Path(__file__).resolve().parent.parent
+    epoch = _detect_git_epoch(root)
+    commit_sha = _detect_git_sha(root)
+    subjects: list[dict[str, object]] = []
+    artifact_metadata: list[dict[str, object]] = []
+
+    files = sorted(
+        p
+        for p in artifacts_dir.iterdir()
+        if p.is_file() and p.name not in {output_path.name, "SHA256SUMS.txt"}
+    )
+    if normalize_zips:
+        for p in files:
+            if p.suffix.lower() in {".zip", ".vsix"}:
+                normalize_zip_timestamps(p, epoch=epoch)
+
+    for p in files:
+        digest = _sha256_file(p)
+        size = p.stat().st_size
+        subjects.append({
+            "name": p.name,
+            "digest": {"sha256": digest},
+        })
+        artifact_metadata.append({
+            "name": p.name,
+            "bytes": size,
+            "sha256": digest,
+            "signing_status": _signing_status_for_artifact(p.name),
+            "verified_signature": False,
+        })
+
+    doc: dict[str, object] = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "subject": subjects,
+        "predicate": {
+            "buildDefinition": {
+                "buildType": "https://github.com/Aryanxp1/veripr/release-desktop-mobile/v1",
+                "externalParameters": {
+                    "repository": repository or os.getenv("GITHUB_REPOSITORY") or "Aryanxp1/veripr",
+                    "ref": ref or os.getenv("GITHUB_REF") or "",
+                    "commit_sha": commit_sha,
+                    "source_date_epoch": epoch,
+                    "pythonhashseed": os.getenv("PYTHONHASHSEED") or "0",
+                },
+                "resolvedDependencies": [
+                    {
+                        "uri": f"git+https://github.com/{repository or os.getenv('GITHUB_REPOSITORY') or 'Aryanxp1/veripr'}",
+                        "digest": {"gitCommit": commit_sha},
+                    }
+                ],
+            },
+            "runDetails": {
+                "builder": {
+                    "id": os.getenv("GITHUB_WORKFLOW_REF") or "local-dev",
+                    "version": {
+                        "os": platform.platform(),
+                        "python": sys.version.split()[0],
+                    },
+                },
+                "metadata": {
+                    "invocationId": workflow_run_id or os.getenv("GITHUB_RUN_ID") or "local",
+                    "finishedOn": datetime.now(timezone.utc).isoformat(),
+                },
+            },
+            "veriprArtifacts": artifact_metadata,
+            "signingDisclosure": (
+                "No Authenticode (Windows) or Play Store release keystore (Android) signing infrastructure "
+                "is configured. Windows executables are unsigned (SmartScreen prompts expected); Android APK "
+                "is debug-signed for sideloading only. Do not treat checksums as publisher code signatures."
+            ),
+        },
+    }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    return doc
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Generate SLSA v1.0 build provenance JSON for VeriPR release assets.")
+    ap.add_argument("artifacts_dir", help="Directory containing built release artifacts.")
+    ap.add_argument("--out", default="", help="Output path (defaults to <artifacts_dir>/veripr-build-provenance.json).")
+    ap.add_argument("--normalize-zips", action="store_true", help="Normalize .zip/.vsix timestamps to SOURCE_DATE_EPOCH.")
+    args = ap.parse_args()
+    art_dir = Path(args.artifacts_dir)
+    if not art_dir.is_dir():
+        print(f"Artifacts directory not found: {art_dir}", file=sys.stderr)
+        return 1
+    out = Path(args.out) if args.out else (art_dir / "veripr-build-provenance.json")
+    doc = generate_provenance(art_dir, output_path=out, normalize_zips=args.normalize_zips)
+    print(f"Wrote {out} ({len(doc['subject'])} subject(s)).")  # type: ignore[arg-type]
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
