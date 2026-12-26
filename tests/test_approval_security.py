@@ -660,3 +660,151 @@ def test_attestation_trust_levels_and_unsupported_formats_rejected() -> None:
                 allowed_origins={origin},
                 attestation_object_b64=bad_att,
             )
+
+
+def test_webauthn_packed_x5c_hardware_attestation_and_policy_enforcement(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+    import hashlib
+    import json as _json
+    import struct
+    import uuid
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    from tests._step_up_helpers import _cbor_encode, _cbor_uint
+    from veripr.approval_auth import b64url_encode
+
+    def _cbor_enc_with_list(obj: object) -> bytes:
+        if isinstance(obj, list):
+            return _cbor_uint(4, len(obj)) + b"".join(_cbor_enc_with_list(x) for x in obj)
+        if isinstance(obj, dict):
+            return _cbor_uint(5, len(obj)) + b"".join(_cbor_enc_with_list(k) + _cbor_enc_with_list(v) for k, v in obj.items())
+        return _cbor_encode(obj)
+
+    now = datetime.now(timezone.utc)
+    aaguid = uuid.UUID("12345678-1234-5678-1234-567812345678")
+    fido_oid = x509.ObjectIdentifier("1.3.6.1.4.1.45724.1.1.4")
+
+    def _make_cert(subj_cn, pub, issuer_name, issuer_priv, *, is_ca: bool, days_before: int = 1, days_after: int = 30, aaguid_bytes: bytes | None = None):
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subj_cn)]))
+            .issuer_name(issuer_name)
+            .public_key(pub)
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=days_before))
+            .not_valid_after(now + timedelta(days=days_after))
+            .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
+        )
+        if aaguid_bytes is not None:
+            builder = builder.add_extension(x509.UnrecognizedExtension(fido_oid, b"\x04\x10" + aaguid_bytes), critical=False)
+        return builder.sign(issuer_priv, hashes.SHA256())
+
+    # Build Root CA -> Intermediate CA -> Leaf attestation cert
+    root_priv = ec.generate_private_key(ec.SECP256R1())
+    root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "VeriPR Test Root CA")])
+    root_cert = _make_cert("VeriPR Test Root CA", root_priv.public_key(), root_name, root_priv, is_ca=True)
+    root_pem = root_cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+    inter_priv = ec.generate_private_key(ec.SECP256R1())
+    inter_cert = _make_cert("VeriPR Test Inter CA", inter_priv.public_key(), root_cert.subject, root_priv, is_ca=True)
+
+    leaf_priv = ec.generate_private_key(ec.SECP256R1())
+    leaf_cert = _make_cert("VeriPR Test Token Leaf", leaf_priv.public_key(), inter_cert.subject, inter_priv, is_ca=False, aaguid_bytes=aaguid.bytes)
+
+    untrusted_root_priv = ec.generate_private_key(ec.SECP256R1())
+    untrusted_root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Evil Root")])
+    untrusted_root_cert = _make_cert("Evil Root", untrusted_root_priv.public_key(), untrusted_root_name, untrusted_root_priv, is_ca=True)
+    evil_leaf = _make_cert("Evil Leaf", leaf_priv.public_key(), untrusted_root_cert.subject, untrusted_root_priv, is_ca=False, aaguid_bytes=aaguid.bytes)
+
+    expired_leaf = _make_cert("Expired Leaf", leaf_priv.public_key(), inter_cert.subject, inter_priv, is_ca=False, days_before=10, days_after=-1, aaguid_bytes=aaguid.bytes)
+    ca_leaf = _make_cert("CA Leaf", leaf_priv.public_key(), inter_cert.subject, inter_priv, is_ca=True, aaguid_bytes=aaguid.bytes)
+    wrong_aaguid_leaf = _make_cert("Wrong AAGUID", leaf_priv.public_key(), inter_cert.subject, inter_priv, is_ca=False, aaguid_bytes=b"\x99" * 16)
+
+    rp_id = "127.0.0.1"
+    origin = "http://127.0.0.1:8787"
+    chal = b64url_encode(b"z" * 32)
+    cred_priv = ec.generate_private_key(ec.SECP256R1())
+    nums = cred_priv.public_key().public_numbers()
+    cose = _cbor_encode({1: 2, 3: -7, -1: 1, -2: nums.x.to_bytes(32, "big"), -3: nums.y.to_bytes(32, "big")})
+    auth_data = (
+        hashlib.sha256(rp_id.encode()).digest()
+        + bytes([0x45])
+        + struct.pack(">I", 1)
+        + aaguid.bytes
+        + struct.pack(">H", 8)
+        + b"cred1234"
+        + cose
+    )
+    client_data_bytes = _json.dumps({"type": "webauthn.create", "challenge": chal, "origin": origin}).encode()
+    client_data_b64 = base64.b64encode(client_data_bytes).decode()
+    signed = auth_data + hashlib.sha256(client_data_bytes).digest()
+    good_sig = leaf_priv.sign(signed, ec.ECDSA(hashes.SHA256()))
+    bad_sig = bytes([good_sig[0] ^ 0xFF]) + good_sig[1:]
+
+    def _att(x5c_certs, sig=good_sig):
+        der_list = [c.public_bytes(serialization.Encoding.DER) for c in x5c_certs]
+        return base64.b64encode(_cbor_enc_with_list({"fmt": "packed", "attStmt": {"alg": -7, "sig": sig, "x5c": der_list}, "authData": auth_data})).decode()
+
+    # 1. Valid Root -> Inter -> Leaf with matching AAGUID succeeds
+    res = verify_webauthn_registration(
+        client_data_json_b64=client_data_b64,
+        expected_challenge_b64url=chal,
+        expected_rp_id=rp_id,
+        allowed_origins={origin},
+        attestation_object_b64=_att([leaf_cert, inter_cert]),
+        trusted_roots_pem=root_pem,
+    )
+    assert res["attestation_format"] == "packed_x5c"
+    assert res["hardware_attestation_verified"] is True
+    assert res["attestation_trust_level"] == "hardware_attested"
+    assert res["hardware_assurance_claimed"] is True
+    assert res["aaguid"] == str(aaguid)
+
+    # 2. Missing trusted roots, untrusted chain, expired leaf, CA leaf, wrong AAGUID, bad sig all fail closed
+    for label, certs, sig, roots in [
+        ("missing_roots", [leaf_cert, inter_cert], good_sig, ""),
+        ("untrusted_root", [evil_leaf, untrusted_root_cert], good_sig, root_pem),
+        ("expired_leaf", [expired_leaf, inter_cert], good_sig, root_pem),
+        ("ca_leaf", [ca_leaf, inter_cert], good_sig, root_pem),
+        ("wrong_aaguid", [wrong_aaguid_leaf, inter_cert], good_sig, root_pem),
+        ("tampered_sig", [leaf_cert, inter_cert], bad_sig, root_pem),
+    ]:
+        monkeypatch.delenv("VERIPR_WEBAUTHN_ATTESTATION_ROOTS_PEM", raising=False)
+        with pytest.raises(ValueError, match=r".+"):
+            verify_webauthn_registration(
+                client_data_json_b64=client_data_b64,
+                expected_challenge_b64url=chal,
+                expected_rp_id=rp_id,
+                allowed_origins={origin},
+                attestation_object_b64=_att(certs, sig=sig),
+                trusted_roots_pem=roots,
+            ), f"expected rejection for {label}"
+
+    # 3. Require-hardware policy rejects fmt: none and packed_self, allows valid packed_x5c
+    monkeypatch.setenv("VERIPR_WEBAUTHN_REQUIRE_HARDWARE_ATTESTATION", "1")
+    fake = FakeWebAuthnAuthenticator(rp_id=rp_id, origin=origin)
+    for bad_fmt in ("none", "packed"):
+        reg = fake.registration_payload({"challenge_id": "wreg-hw", "challenge": chal}, fmt=bad_fmt)
+        with pytest.raises(ValueError, match="Hardware-attested"):
+            verify_webauthn_registration(
+                client_data_json_b64=reg["client_data_json_b64"],
+                expected_challenge_b64url=chal,
+                expected_rp_id=rp_id,
+                allowed_origins={origin},
+                attestation_object_b64=reg["attestation_object_b64"],
+                trusted_roots_pem=root_pem,
+            )
+    hw_ok = verify_webauthn_registration(
+        client_data_json_b64=client_data_b64,
+        expected_challenge_b64url=chal,
+        expected_rp_id=rp_id,
+        allowed_origins={origin},
+        attestation_object_b64=_att([leaf_cert, inter_cert]),
+        trusted_roots_pem=root_pem,
+    )
+    assert hw_ok["hardware_attestation_verified"] is True

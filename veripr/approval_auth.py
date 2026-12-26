@@ -3,9 +3,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import struct
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
@@ -13,6 +18,8 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 _WEBAUTHN_FLAG_UP = 0x01
 _WEBAUTHN_FLAG_UV = 0x04
 _WEBAUTHN_FLAG_AT = 0x40
+_FIDO_AAGUID_OID = x509.ObjectIdentifier("1.3.6.1.4.1.45724.1.1.4")
+_MAX_X5C_CHAIN_LEN = 8
 
 ALLOWED_CONFIRMATION_METHODS = frozenset({"biometric", "hardware_key"})
 
@@ -306,6 +313,131 @@ def _parse_auth_data(auth_data: bytes, *, expected_rp_id: str, require_at: bool 
     return flags, sign_count, auth_data[37:], 37
 
 
+def load_trusted_attestation_roots(roots_pem_or_path: str = "") -> list[x509.Certificate]:
+    """Load trusted X.509 attestation root CAs from an argument or VERIPR_WEBAUTHN_ATTESTATION_ROOTS_PEM (PEM text or file path)."""
+    raw = (roots_pem_or_path or os.getenv("VERIPR_WEBAUTHN_ATTESTATION_ROOTS_PEM") or "").strip()
+    if not raw:
+        return []
+    pem_bytes: bytes
+    if "-----BEGIN CERTIFICATE-----" in raw:
+        pem_bytes = raw.encode("utf-8")
+    else:
+        p = Path(raw)
+        if not p.is_file():
+            raise ValueError(f"Trusted WebAuthn attestation roots file not found: {raw}")
+        pem_bytes = p.read_bytes()
+    certs = x509.load_pem_x509_certificates(pem_bytes)
+    if not certs:
+        raise ValueError("No valid X.509 certificates found in trusted attestation roots.")
+    return certs
+
+
+def _cert_is_ca(cert: x509.Certificate) -> bool:
+    try:
+        bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+        return bool(bc.ca)
+    except x509.ExtensionNotFound:
+        return False
+
+
+def _verify_packed_x5c_attestation(
+    *,
+    x5c_raw: Any,
+    stmt_alg: Any,
+    stmt_sig: Any,
+    auth_data: bytes,
+    client_data_bytes: bytes,
+    aaguid_bytes: bytes,
+    trusted_roots: list[x509.Certificate],
+) -> tuple[str, str]:
+    """Verify a WebAuthn packed x5c X.509 attestation chain against configured trusted root CAs."""
+    if not trusted_roots:
+        raise ValueError(
+            "WebAuthn packed x5c attestation requires VERIPR_WEBAUTHN_ATTESTATION_ROOTS_PEM to be configured."
+        )
+    if not isinstance(x5c_raw, list) or not (1 <= len(x5c_raw) <= _MAX_X5C_CHAIN_LEN):
+        raise ValueError("WebAuthn packed x5c must be a non-empty list of 1..8 DER certificates.")
+    if not isinstance(stmt_sig, bytes) or not stmt_sig:
+        raise ValueError("Invalid packed x5c attestation signature.")
+
+    now = datetime.now(timezone.utc)
+    chain: list[x509.Certificate] = []
+    for item in x5c_raw:
+        if not isinstance(item, bytes) or not item:
+            raise ValueError("Each entry in packed x5c must be non-empty DER bytes.")
+        try:
+            cert = x509.load_der_x509_certificate(item)
+        except Exception as exc:
+            raise ValueError(f"Invalid DER certificate in packed x5c: {exc}") from exc
+        if not (cert.not_valid_before_utc <= now <= cert.not_valid_after_utc):
+            raise ValueError("Certificate in WebAuthn packed x5c chain is expired or not yet valid.")
+        chain.append(cert)
+
+    leaf = chain[0]
+    if _cert_is_ca(leaf):
+        raise ValueError("WebAuthn attestation leaf certificate must not have BasicConstraints ca=True.")
+
+    for inter in chain[1:]:
+        if not _cert_is_ca(inter):
+            raise ValueError("Intermediate certificate in packed x5c chain must have BasicConstraints ca=True.")
+
+    try:
+        aaguid_ext = leaf.extensions.get_extension_for_oid(_FIDO_AAGUID_OID).value
+        ext_bytes = getattr(aaguid_ext, "value", b"")
+        expected_der = b"\x04\x10" + aaguid_bytes
+        if ext_bytes != expected_der:
+            raise ValueError("WebAuthn attestation leaf AAGUID extension does not match authenticatorData AAGUID.")
+    except x509.ExtensionNotFound:
+        pass
+
+    root_fps = {r.fingerprint(hashes.SHA256()) for r in trusted_roots}
+    if leaf.fingerprint(hashes.SHA256()) in root_fps:
+        raise ValueError("WebAuthn attestation leaf certificate cannot be a root CA certificate.")
+
+    for idx in range(len(chain) - 1):
+        try:
+            chain[idx].verify_directly_issued_by(chain[idx + 1])
+        except Exception as exc:
+            raise ValueError(f"WebAuthn packed x5c chain signature invalid at depth {idx}: {exc}") from exc
+
+    top = chain[-1]
+    anchored_root: x509.Certificate | None = None
+    for root in trusted_roots:
+        if not _cert_is_ca(root):
+            continue
+        if not (root.not_valid_before_utc <= now <= root.not_valid_after_utc):
+            continue
+        try:
+            top.verify_directly_issued_by(root)
+            anchored_root = root
+            break
+        except Exception:
+            continue
+    if anchored_root is None:
+        raise ValueError("WebAuthn packed x5c chain does not terminate in a valid configured trusted root CA.")
+
+    leaf_pub = leaf.public_key()
+    alg_map: dict[int, str] = {-7: "ES256", -8: "EdDSA", -257: "RS256"}
+    eff_alg = alg_map.get(int(stmt_alg)) if isinstance(stmt_alg, int) else None
+    if eff_alg is None:
+        raise ValueError(f"Unsupported packed x5c attestation alg: {stmt_alg!r}.")
+    if eff_alg == "ES256" and not (isinstance(leaf_pub, ec.EllipticCurvePublicKey) and isinstance(leaf_pub.curve, ec.SECP256R1)):
+        raise ValueError("Attestation leaf key type does not match alg ES256.")
+    if eff_alg == "EdDSA" and not isinstance(leaf_pub, ed25519.Ed25519PublicKey):
+        raise ValueError("Attestation leaf key type does not match alg EdDSA.")
+    if eff_alg == "RS256" and not isinstance(leaf_pub, rsa.RSAPublicKey):
+        raise ValueError("Attestation leaf key type does not match alg RS256.")
+
+    signed_data = auth_data + hashlib.sha256(client_data_bytes).digest()
+    try:
+        _verify_raw_signature(leaf_pub, eff_alg, signed_data, stmt_sig)
+    except InvalidSignature as exc:
+        raise ValueError("Invalid packed x5c attestation signature.") from exc
+
+    aaguid_str = str(uuid.UUID(bytes=aaguid_bytes)) if len(aaguid_bytes) == 16 else ""
+    return "packed_x5c", aaguid_str
+
+
 def verify_webauthn_registration(
     *,
     client_data_json_b64: str,
@@ -314,14 +446,18 @@ def verify_webauthn_registration(
     allowed_origins: set[str] | None,
     attestation_object_b64: str,
     credential_id_b64: str = "",
+    trusted_roots_pem: str = "",
+    require_hardware_attestation: bool = False,
 ) -> dict[str, Any]:
     """
     Validate a WebAuthn registration response strictly from attestationObject.
     Requires UP=1, UV=1, AT=1, exact rpIdHash, allowed origin, crossOrigin!=true,
     strict CBOR (no trailing bytes), and consistent credential ID/COSE key.
 
-    Honestly reports `hardware_attestation_verified=False` for `fmt: "none"` and
-    self-attested `fmt: "packed"` (neither proves hardware authenticity).
+    Verifies `fmt: "packed"` with `x5c` against trusted root CAs when configured
+    (setting `hardware_attestation_verified=True` only on full chain + signature
+    verification). Honestly reports `hardware_attestation_verified=False` for
+    `fmt: "none"` and self-attested `fmt: "packed"`.
     """
     if not (attestation_object_b64 or "").strip():
         raise ValueError("WebAuthn registration requires attestation_object_b64; caller-supplied public keys are forbidden.")
@@ -363,41 +499,64 @@ def verify_webauthn_registration(
         raise ValueError("Invalid COSE public key in attestationObject.")
     pub, alg = cose_key_to_public_key(cose_key)
 
+    aaguid_bytes = rest[:16]
+    hw_attested = False
+    aaguid_str = str(uuid.UUID(bytes=aaguid_bytes))
     if fmt == "none":
         if att_stmt:
             raise ValueError("WebAuthn fmt='none' must have an empty attStmt.")
         attestation_format = "none"
     elif fmt == "packed":
-        if "x5c" in att_stmt or "ecdaaKeyId" in att_stmt:
-            raise ValueError("Only self-attested packed WebAuthn registration (no x5c/ecdaaKeyId) is currently supported.")
-        stmt_alg = att_stmt.get("alg")
-        stmt_sig = att_stmt.get("sig")
-        expected_cose_alg = {"ES256": -7, "EdDSA": -8, "RS256": -257}.get(alg)
-        if stmt_alg != expected_cose_alg or not isinstance(stmt_sig, bytes) or not stmt_sig:
-            raise ValueError("Invalid packed self-attestation statement alg or sig.")
-        signed_data = auth_data + hashlib.sha256(client_data_bytes).digest()
-        try:
-            _verify_raw_signature(pub, alg, signed_data, stmt_sig)
-        except InvalidSignature as exc:
-            raise ValueError("Invalid packed self-attestation signature.") from exc
-        attestation_format = "packed_self"
+        if "ecdaaKeyId" in att_stmt:
+            raise ValueError("WebAuthn packed ecdaaKeyId attestation is not supported.")
+        if "x5c" in att_stmt:
+            trusted_roots = load_trusted_attestation_roots(trusted_roots_pem)
+            attestation_format, aaguid_str = _verify_packed_x5c_attestation(
+                x5c_raw=att_stmt.get("x5c"),
+                stmt_alg=att_stmt.get("alg"),
+                stmt_sig=att_stmt.get("sig"),
+                auth_data=auth_data,
+                client_data_bytes=client_data_bytes,
+                aaguid_bytes=aaguid_bytes,
+                trusted_roots=trusted_roots,
+            )
+            hw_attested = True
+        else:
+            stmt_alg = att_stmt.get("alg")
+            stmt_sig = att_stmt.get("sig")
+            expected_cose_alg = {"ES256": -7, "EdDSA": -8, "RS256": -257}.get(alg)
+            if stmt_alg != expected_cose_alg or not isinstance(stmt_sig, bytes) or not stmt_sig:
+                raise ValueError("Invalid packed self-attestation statement alg or sig.")
+            signed_data = auth_data + hashlib.sha256(client_data_bytes).digest()
+            try:
+                _verify_raw_signature(pub, alg, signed_data, stmt_sig)
+            except InvalidSignature as exc:
+                raise ValueError("Invalid packed self-attestation signature.") from exc
+            attestation_format = "packed_self"
     else:
         raise ValueError(f"Unsupported WebAuthn attestation format: {fmt!r}.")
+
+    must_have_hw = bool(require_hardware_attestation) or os.getenv("VERIPR_WEBAUTHN_REQUIRE_HARDWARE_ATTESTATION") == "1"
+    if must_have_hw and not hw_attested:
+        raise ValueError(
+            "Hardware-attested WebAuthn credential (packed x5c anchored to trusted root CAs) is required by policy."
+        )
 
     out_cred_id = b64url_encode(cred_id_bytes)
     if credential_id_b64.strip():
         supplied = b64url_encode(b64_decode_any(credential_id_b64))
         if supplied != out_cred_id:
             raise ValueError("WebAuthn credential_id mismatch against attestationObject.")
-    assurance = classify_attestation_assurance(attestation_format, False)
+    assurance = classify_attestation_assurance(attestation_format, hw_attested)
     return {
         "credential_id": out_cred_id,
         "public_key_pem": _public_key_to_pem(pub),
         "algorithm": alg,
         "sign_count": sign_count,
         "rp_id": expected_rp_id,
+        "aaguid": aaguid_str,
         "attestation_format": attestation_format,
-        "hardware_attestation_verified": False,
+        "hardware_attestation_verified": hw_attested,
         **assurance,
     }
 

@@ -2262,7 +2262,7 @@ class ControlPlaneStore:
                 {"type": "public-key", "alg": -257},
             ],
             "authenticatorSelection": {"userVerification": "required"},
-            "attestation": "none",
+            "attestation": "direct" if (os.getenv("VERIPR_WEBAUTHN_ATTESTATION_ROOTS_PEM") or "").strip() else "none",
             "timeout": int(ttl_seconds * 1000),
             "expires_at": expires.isoformat(),
         }

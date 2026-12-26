@@ -236,6 +236,9 @@ def test_agent_catches_all_hallucination_classes_and_records_traces(tmp_path: Pa
 
 
 def test_benchmark_runner_and_cloud_fallback(monkeypatch) -> None:
+    monkeypatch.delenv("FI_API_KEY", raising=False)
+    monkeypatch.delenv("FI_SECRET_KEY", raising=False)
+    monkeypatch.setenv("TRAJECTDB_OTLP_ENABLED", "0")
     from veripr.benchmark import run_benchmark
 
     report = run_benchmark()
