@@ -42,3 +42,4 @@ veripr = ["web/*.html", "web/*.svg", "web/*.txt", "web/assets/*", "web/static/*"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
