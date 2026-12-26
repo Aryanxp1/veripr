@@ -955,18 +955,19 @@ class VeriPRAgent:
                             + "\n".join(f"- `{p}`" for p in unseeded_paths)
                         )
                 impact_section = ""
-                try:
-                    impact_text = extract_changed_symbol_impact(repo_dir, diff_files, max_chars=2600)
-                    if impact_text.strip():
-                        impact_rec = ledger.record(
-                            "dependency_impact",
-                            target_label,
-                            "AST changed-symbol callers, callees, and related tests",
-                            impact_text,
-                        )
-                        impact_section = f"\n\n### Dependency & Behavioral Impact Map [[{impact_rec.obs_id}]]\n{impact_text}"
-                except Exception:
-                    impact_section = ""
+                if self.preseed_diff_hunks:
+                    try:
+                        impact_text = extract_changed_symbol_impact(repo_dir, diff_files, max_chars=2600)
+                        if impact_text.strip():
+                            impact_rec = ledger.record(
+                                "dependency_impact",
+                                target_label,
+                                "AST changed-symbol callers, callees, and related tests",
+                                impact_text,
+                            )
+                            impact_section = f"\n\n### Dependency & Behavioral Impact Map [[{impact_rec.obs_id}]]\n{impact_text}"
+                    except Exception:
+                        impact_section = ""
                 extra_focus = f"\n\n### Review Focus Override\n{prompt_override.strip()}" if prompt_override else ""
                 round_hint = (
                     f"You have {self.max_rounds} rounds. Review the pre-seeded `[[obs-xxxxxx]]` diff observations directly, "
