@@ -97,6 +97,7 @@ class VeriPRMemoryStore:
                 CREATE TABLE IF NOT EXISTS review_runs (
                     run_id TEXT PRIMARY KEY,
                     owner_id TEXT NOT NULL DEFAULT 'local',
+                    trace_id TEXT NOT NULL DEFAULT '',
                     repo_path TEXT NOT NULL,
                     target_label TEXT NOT NULL,
                     created_at TEXT NOT NULL,
@@ -121,10 +122,26 @@ class VeriPRMemoryStore:
             run_cols = {row["name"] for row in conn.execute("PRAGMA table_info(review_runs)").fetchall()}
             if "owner_id" not in run_cols:
                 conn.execute("ALTER TABLE review_runs ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
+            if "trace_id" not in run_cols:
+                conn.execute("ALTER TABLE review_runs ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''")
+            missing_tids = conn.execute(
+                "SELECT run_id, payload_json FROM review_runs WHERE trace_id = ''"
+            ).fetchall()
+            if missing_tids:
+                from .trajectory import canonical_trace_id
+
+                for row in missing_tids:
+                    try:
+                        raw_tid = json.loads(row["payload_json"]).get("trace_id")
+                    except Exception:
+                        raw_tid = None
+                    tid = canonical_trace_id(raw_tid, row["run_id"])
+                    conn.execute("UPDATE review_runs SET trace_id = ? WHERE run_id = ?", (tid, row["run_id"]))
             fb_cols = {row["name"] for row in conn.execute("PRAGMA table_info(repo_feedback)").fetchall()}
             if "owner_id" not in fb_cols:
                 conn.execute("ALTER TABLE repo_feedback ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_owner ON review_runs(owner_id, created_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_trace_id ON review_runs(trace_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_feedback_owner ON repo_feedback(owner_id, repo_path)")
             conn.executescript(
                 """
@@ -262,14 +279,17 @@ class VeriPRMemoryStore:
         return "workspace"
 
     def save_run(self, run: ReviewRun) -> None:
+        from .trajectory import canonical_trace_id
+
         owner = (run.owner_id or "local").strip() or "local"
+        tid = canonical_trace_id(run.trace_id, run.run_id)
         with self._session() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO review_runs (run_id, owner_id, repo_path, target_label, created_at, model, payload_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO review_runs (run_id, owner_id, trace_id, repo_path, target_label, created_at, model, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (run.run_id, owner, run.repo_path, run.target_label, run.created_at, run.model, run.model_dump_json()),
+                (run.run_id, owner, tid, run.repo_path, run.target_label, run.created_at, run.model, run.model_dump_json()),
             )
 
     def get_run(self, run_id: str, *, owner_id: str | None = None) -> ReviewRun | None:
@@ -293,16 +313,15 @@ class VeriPRMemoryStore:
 
     def owns_trace(self, trace_id: str, owner_id: str) -> bool:
         """True only if every run using this trace_id belongs to owner_id."""
-        from .trajectory import canonical_trace_id
-
+        clean = (trace_id or "").strip().lower()
+        if not clean:
+            return False
         with self._session() as conn:
-            rows = conn.execute("SELECT run_id, owner_id, payload_json FROM review_runs").fetchall()
-        owners = {
-            owner
-            for run_id, owner, data in rows
-            if canonical_trace_id(json.loads(data).get("trace_id"), run_id) == trace_id
-        }
-        return owners == {owner_id}
+            rows = conn.execute(
+                "SELECT DISTINCT owner_id FROM review_runs WHERE trace_id = ?",
+                (clean,),
+            ).fetchall()
+        return {row["owner_id"] for row in rows} == {owner_id}
 
     def list_runs(self, limit: int = 25, *, owner_id: str | None = None) -> list[dict[str, object]]:
         with self._session() as conn:
