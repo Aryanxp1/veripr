@@ -28,6 +28,10 @@ services:
         value: /var/data/veripr
       - key: VERIPR_DB_PATH
         value: /var/data/veripr/veripr.db
+      - key: VERIPR_AUTO_BACKUP_INTERVAL_SECS
+        value: "86400"
+      - key: VERIPR_BACKUP_KEEP
+        value: "7"
       - key: TRAJECTDB_DATA_DIR
         value: /var/data/veripr/trajectdb_data
       - key: VERIPR_API_KEYS

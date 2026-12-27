@@ -96,7 +96,7 @@ def _signing_status_for_artifact(filename: str) -> str:
         return "debug-signed"
     if low.endswith(".apk"):
         return "unsigned_or_external_keystore"
-    if low.endswith(".exe"):
+    if low.endswith(".exe") or low.endswith(".dmg") or low.endswith(".deb") or low.endswith(".appimage"):
         return "unsigned"
     if low.endswith(".vsix"):
         return "unsigned"
@@ -249,9 +249,10 @@ def generate_provenance(
             },
             "veriprArtifacts": artifact_metadata,
             "signingDisclosure": (
-                "No Authenticode (Windows) or Play Store release keystore (Android) signing infrastructure "
-                "is configured. Windows executables are unsigned (SmartScreen prompts expected); Android APK "
-                "is debug-signed for sideloading only. Do not treat checksums as publisher code signatures."
+                "No Authenticode (Windows), Apple Developer ID / notarization (macOS), GPG package signing "
+                "(Linux), or Play Store release keystore (Android) signing infrastructure is configured. "
+                "Desktop installers (.exe/.dmg/.deb/.AppImage) are unsigned (OS warnings expected); "
+                "Android APK is debug-signed for sideloading only. Do not treat checksums as publisher code signatures."
             ),
         },
     }

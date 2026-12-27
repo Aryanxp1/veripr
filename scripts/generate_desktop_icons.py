@@ -87,15 +87,26 @@ def _encode_ico(png_entries: list[tuple[int, bytes]]) -> bytes:
     return header + bytes(dir_entries) + bytes(payload)
 
 
+def _encode_icns(png256: bytes, png512: bytes) -> bytes:
+    """Build a minimal macOS .icns container embedding 256x256 (ic08) and 512x512 (ic09) PNG chunks."""
+    c256 = b"ic08" + struct.pack(">I", 8 + len(png256)) + png256
+    c512 = b"ic09" + struct.pack(">I", 8 + len(png512)) + png512
+    body = c256 + c512
+    return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
 def main() -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     png32 = _encode_png(32, _render_icon_rgba(32))
     png128 = _encode_png(128, _render_icon_rgba(128))
     png256 = _encode_png(256, _render_icon_rgba(256))
+    png512 = _encode_png(512, _render_icon_rgba(512))
     (OUT_DIR / "32x32.png").write_bytes(png32)
     (OUT_DIR / "128x128.png").write_bytes(png128)
     (OUT_DIR / "128x128@2x.png").write_bytes(png256)
+    (OUT_DIR / "icon.png").write_bytes(png512)
     (OUT_DIR / "icon.ico").write_bytes(_encode_ico([(32, png32), (128, png128), (256, png256)]))
+    (OUT_DIR / "icon.icns").write_bytes(_encode_icns(png256, png512))
     print(f"Generated Tauri icons in {OUT_DIR}")
     return 0
 
