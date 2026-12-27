@@ -64,10 +64,10 @@ const HighlightsSection: React.FC = () => {
 
   const stats = [
     { value: '4-Layer', label: 'VERIFICATION PIPELINE', caption: 'Ledger · Anchor · Eval · Sandbox', static: true },
-    { value: '100%', label: 'HALLUCINATION TRAP', caption: '8 / 8 caught in veripr eval' },
+    { value: '100%', label: 'HALLUCINATION TRAP', caption: '12 / 12 traps blocked (veripr eval)' },
     { value: '0%', label: 'FALSE POSITIVES LEAKED', caption: 'Down from 50% naive baseline', static: true },
     { value: '100%', label: 'TRACEAI OTEL SPANS', caption: 'Full tool & eval provenance' },
-    { value: 'HITL', label: 'SANDBOX PATCH GATE', caption: 'Worktree verify + human sign-off', static: true },
+    { value: 'HITL', label: 'SANDBOX PATCH GATE', caption: 'Docker --network=none + WebAuthn UV', static: true },
   ];
 
   return (

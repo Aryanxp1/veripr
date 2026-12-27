@@ -80,7 +80,7 @@ const UseCasesSection: React.FC = () => {
   const useCases = [
     {
       title: 'Software Engineers',
-      desc: 'Run local workspace, staged, or GitHub PR reviews with verbatim code anchors, isolated worktree patch verification, and safe apply.',
+      desc: 'Run local workspace, staged, or GitHub PR reviews with verbatim code anchors, network-disabled Docker patch verification, and safe apply.',
     },
     {
       title: 'Enterprise Platform Teams',

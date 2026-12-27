@@ -35,8 +35,8 @@ const features = [
   },
   {
     icon: icon6,
-    title: 'Worktree Sandbox & HITL Patch Gate',
-    desc: 'Routes custom .veripr/rules/*.md guidelines via globs and security sniffing, verifies patches inside an isolated git worktree sandbox, and enforces explicit human approval before apply or GitHub PR posting.',
+    title: 'Docker Sandbox & WebAuthn Patch Gate',
+    desc: 'Routes custom .veripr/rules/*.md guidelines via globs and security sniffing, verifies patches inside a hardened --network=none secret-free Docker container (Python, JS/TS, Go, Rust), and enforces WebAuthn (UV=1) human approval before apply or GitHub PR posting.',
   },
 ];
 

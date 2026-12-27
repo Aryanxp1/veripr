@@ -62,7 +62,11 @@ veripr doctor --probe
 veripr trajectdb start
 \`\`\`
 
-## 4. Run Your First Grounded Review or Counterfactual Demo
+## 4. Launch Studio (1-Click) or Run CLI Review
+
+Double-click \`start.bat\` (Windows), run \`./start.sh\` (macOS/Linux), or run \`python start.py\` — VeriPR auto-wires \`.venv\`, auto-starts the local TrajectDB engine when installed (\`--no-trajectdb\` to opt out), and opens \`http://127.0.0.1:8787/studio\`.
+
+Packaged \`v0.4.1\` desktop installers (\`.exe\`, \`.dmg\`, \`.deb\`) are also available on [GitHub Releases](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1).
 
 \`\`\`bash
 # Review local uncommitted workspace changes or a GitHub repo/PR
@@ -72,7 +76,7 @@ veripr review --repo /path/to/repo --mode auto
 veripr trajectdb demo
 
 # Launch VeriPR Studio & Observatory (http://127.0.0.1:8787/studio & /observatory)
-veripr serve
+veripr serve --open
 \`\`\`
 `,
   },
@@ -80,12 +84,14 @@ veripr serve
     slug: 'installation',
     title: 'Installation',
     markdown: `
-VeriPR requires Python 3.11+ and Git on your \`PATH\`.
+VeriPR requires Python 3.11+ (CI tests 3.11 and 3.12), Git on your \`PATH\`, and Docker Desktop for isolated \`--network=none\` patch verification.
 
 ## Editable Development Install
 
 \`\`\`bash
-pip install -e ".[dev]"
+pip install -e ".[dev,trajectdb]"
+# Print ready-to-paste MCP config for Cursor, Claude Code, VS Code, Codex, or Antigravity
+veripr mcp config --client cursor
 \`\`\`
 
 ## Included Stack
@@ -132,13 +138,14 @@ Store custom review policies in \`.veripr/rules.json\` and Markdown rule files u
     slug: 'cli-reference',
     title: 'CLI Reference',
     markdown: `
-VeriPR exposes five primary subcommands through the \`veripr\` CLI.
+Key subcommands exposed through the \`veripr\` CLI:
 
-## veripr doctor
+## Environment & Diagnostics
 
-Inspects Python version, LLM credentials, base URL, Future AGI keys, and OpenTelemetry registration status.
+- \`veripr doctor --probe\` — inspects version, LLM credentials, Future AGI keys, Docker daemon, WebAuthn attestation roots/CRLs, storage mode, and TrajectDB health.
+- \`veripr config set --preset gemini VERIPR_API_KEY=<key>\` — writes provider presets.
 
-## veripr review
+## Reviewing & Scanning
 
 \`\`\`bash
 veripr review --repo /path/to/repo --mode workspace
@@ -146,29 +153,35 @@ veripr review --repo /path/to/repo --mode staged
 veripr review --repo /path/to/repo --mode range --base main --head HEAD
 veripr review --repo /path/to/repo --mode commit --commit HEAD~1
 veripr review --repo /path/to/repo --pr owner/repo#123
+veripr scan --repo /path/to/repo
 \`\`\`
 
-Pass \`--json\` to print the full structured \`ReviewRun\` payload, or \`--min-faithfulness 0.50\` to tighten the evaluation threshold.
+Pass \`--json\` for structured \`ReviewRun\` output, or \`--sarif veripr.sarif --fail-on high\` for CI gating.
 
-## veripr eval
+## Evaluation, Hooks & MCP
 
-Runs the built-in hallucination & faithfulness benchmark suite (\`benchmarks/pr_eval_dataset.json\`) and prints naive vs VeriPR leakage stats.
+- \`veripr eval\` — runs the 24-candidate deterministic gate suite (\`12/12 TP, 0/12 FP\`).
+- \`veripr install-hook --repo . --fail-on high\` — installs the local \`pre-commit\` hook.
+- \`veripr mcp\` / \`veripr mcp config --client cursor\` — starts the stdio MCP server or prints agent configs.
 
-## veripr apply-patch
+## Sandboxed Patch Verification & WebAuthn-Gated Apply
 
 \`\`\`bash
-veripr apply-patch <run_id> <finding_id> --approve
+veripr verify-patch <run_id> <finding_id>
+veripr apply-patch <run_id> <finding_id> --approval-token <vpra_...>
+veripr auth issue-enrollment-token --owner local
 \`\`\`
 
-Validates the patch via \`git apply --check\` and applies it strictly only after human approval.
+Scripted approvals (\`veripr decide --decision approved\` and \`veripr apply-patch --approve\`) are **refused with exit code \`2\`**. Applying a patch requires both passing Docker \`--network=none\` verification and a short-lived, single-use WebAuthn (\`UV=1\`) \`vpra_...\` approval token minted through a trusted UI ceremony.
 
-## veripr serve
+## TrajectDB, Backups & Studio Server
 
 \`\`\`bash
-veripr serve --host 127.0.0.1 --port 8787
+veripr trajectdb start | sync | demo | query "SHOW TREE" | branch <run_id> --from-step 0 --rule security_api.md
+veripr --db <path> db backup --dest <backup.db> --keep 7
+veripr --db <path> db restore --from <backup.db> [--verify-only]
+veripr serve --host 127.0.0.1 --port 8787 --open   # add --no-trajectdb to skip engine auto-start
 \`\`\`
-
-Starts the VeriPR Web Portal & Studio backend on localhost with Host-header DNS-rebinding defense.
 `,
   },
   architecture: {
@@ -298,8 +311,8 @@ The VeriPR Studio delivers the complete grounded review workflow inside your bro
 
 ## Capabilities
 
-- **Repositories & Sessions:** Browse grouped repositories, inspect **Rules & Memory**, run the **1-Click Vulnerable PR Demo**, or review any local path or GitHub repo/PR URL.
-- **Review Tab:** Inspect Coverage & Anti-Hallucination counts, Token & Eval stats, Severity / Category / Gate filters (\`Verified\` vs \`Quarantined Hallucinations\`), LCS **Line Diff**, **Verify in Sandbox** (detached \`git worktree\` + \`py_compile\` / \`pytest\`), and HITL approval controls.
+- **Stitch Triage Queue Focus Workbench:** 3-column workspace with **Review Inbox**, prioritized **Verified Findings** (\`J\`/\`K\` stepping) + **Quarantined** blocked hallucinations, **View Full File Diff** toggle, collapsible **PR Walkthrough** card, and live SSE **Cancel** control for in-flight reviews.
+- **Verification & KV-Cache Telemetry:** Inspect Coverage & Anti-Hallucination counts, Token & Eval stats (\`turing\` / \`local fallback\` / \`unverified\`), **\`KV Cache Hit\`** and **\`Prefix Breaks\`** tiles, **Verify in Docker Sandbox** (hardened \`--network=none\` secret-free container for Python, JS/TS, Go, and Rust), and **WebAuthn (\`UV=1\`)** step-up approval gating **Apply Patch**.
 - **Analysis & Traces Tab:** Click any \`[[obs-xxxxxx]]\` citation chip to jump directly to the exact tool output in the Evidence Ledger and inspect every Future AGI OpenTelemetry span waterfall bar.
 - **Trajectory Explorer & Observatory:** Run live SQL/ATQL queries and genuine counterfactual branches in Studio or at \`/observatory\`.
 - **Interactive Red-Team Lab (\`/benchmark\`):** Test arbitrary code & candidate claims live against \`POST /api/gate/probe\` across all 4 verification layers.
@@ -346,11 +359,12 @@ Both \`veripr/server.py\` and \`veripr/observatory_proxy.py\` enforce:
 - \`X-Content-Type-Options: nosniff\`, \`X-Frame-Options: DENY\`, \`Referrer-Policy: no-referrer\`, \`Permissions-Policy\`, and strict \`Content-Security-Policy\`.
 - Optional \`VERIPR_ACCESS_TOKEN\` Bearer / \`X-VeriPR-Token\` gate for public cloud deployments, plus automatic local-filesystem isolation on Render.
 
-## Secret Blocking, Single-Target Patches & Read-Only SQL
+## WebAuthn Step-Up Approval, Revocation & Fail-Closed Sandbox
 
-- \`is_sensitive_repo_path\` blocks \`.env\`, \`.env.*\`, \`*.pem\`, \`*.key\`, SSH keys, and \`.git/*\` from repository scans and LLM tools.
-- \`validate_patch_targets\` ensures every sandboxed or applied patch touches exactly one non-sensitive file matching the finding target.
-- \`/api/v1/*\` Observatory proxy restricts endpoints to a strict allowlist and validates \`POST /api/v1/query\` through \`validate_readonly_sql\` (blocking SQL comments and mutating/export verbs).
+- **WebAuthn (\`UV=1\`) Human Presence:** No plaintext desktop PEM keys or \`os_dialog\` fallbacks. WebAuthn enrollment strictly verifies CBOR attestation (no caller-supplied \`public_key_pem\`) and requires an owner-controlled, one-time, expiring enrollment token (\`veripr auth issue-enrollment-token --owner <user>\`). Optional X.509 hardware attestation verifies \`packed\` \`x5c\`, \`fido-u2f\`, \`apple\`, and \`android-key\` chains with issuer-signed CRL revocation checking (\`VERIPR_WEBAUTHN_ATTESTATION_CRL_PEM\`).
+- **Persistent Session Revocation & Pairing Lockout:** Logged-out session cookie SHA-256 digests persist in SQLite (\`revoked_sessions\`) across restarts. Pairing codes lock out after \`5\` failed attempts.
+- **Docker-Only Secret-Free Sandbox:** Runs tests strictly inside \`--rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges:true\` with strict patch-path and symlink validation (never \`git apply --unsafe-paths\`).
+- **Secret Blocking, Single-Target Patches & Owner-Scoped TrajectDB Reads:** \`is_sensitive_repo_path\` blocks \`.env\`, \`*.pem\`, \`*.key\`, SSH keys, and \`.git/*\`. \`validate_patch_targets\` enforces single-target non-sensitive patches. Non-admin authenticated users may read only their own trace \`tree\`/\`timeline\` (\`GET /api/v1/traces/<32hex>/(tree|timeline)\` via indexed \`owns_trace()\`, non-device auth, fail-closed on shared/cross-owner traces), \`GET /api/trajectories/{run_id}/cache\`, and trace-pinned \`POST /api/trajectories/{run_id}/preset\`; all other \`/api/v1/*\` and global \`/api/trajectdb/*\` endpoints remain admin-only on public/multi-tenant deployments. \`POST /api/v1/query\` is validated through \`validate_readonly_sql\`.
 `,
   },
 };

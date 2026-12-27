@@ -31,14 +31,14 @@ export const editions: BenchmarkEdition[] = [
     id: 'v0.1-gate-ablation',
     title: 'Verification Gate Ablation Suite (Pre-Labelled Candidates)',
     subtitle:
-      'Measures VeriPR’s 4-layer verification gate across 12 multi-language PR scenarios (24 pre-labelled candidates: 12 true bugs + 12 hallucination/contradiction traps in Python, TypeScript, and Go). For full LLM bug-discovery accuracy, see the Live End-to-End 6-PR Benchmark below.',
+      'Measures VeriPR’s 4-layer verification gate across 12 multi-language PR scenarios (24 pre-labelled candidates: 12 true bugs + 12 hallucination/contradiction traps in Python, TypeScript, and Go). For full LLM bug-discovery accuracy, see the Real 24 Public PR Benchmark & Paired Offline Docker Proofs below.',
     references: 24,
     rows: [
       {
         model: 'VeriPR Full 4-Layer Gate',
         provider: 'Quote Anchor + Ledger + Future AGI Turing Evals + Symbol/Omission Traps',
         source: 'VeriPR',
-        "source_version": "v0.3.1 (local, turing)",
+        "source_version": "v0.4.1 (local, turing)",
         f1: 100.0,
         precision: 100.0,
         recall: 100.0,
@@ -52,7 +52,7 @@ export const editions: BenchmarkEdition[] = [
         model: 'Anchoring + Ledger (No Eval Gate)',
         provider: 'Deterministic Grounding + Citation Verification Only',
         source: 'VeriPR',
-        "source_version": "v0.3.1 (no ai-evaluation)",
+        "source_version": "v0.4.1 (no ai-evaluation)",
         f1: 77.42,
         precision: 63.16,
         recall: 100.0,
