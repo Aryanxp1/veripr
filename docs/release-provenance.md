@@ -8,6 +8,8 @@ VeriPR publishes build checksums (`SHA256SUMS.txt`) and an in-toto / SLSA v1.0 p
 |---|---|---|
 | `VeriPR_<ver>_x64-setup.exe` | **Unsigned** | Windows Defender SmartScreen will prompt on install. Authenticode EV/OV certificate infrastructure is not configured. |
 | `veripr-desktop.exe` | **Unsigned** | Same as above; checksums establish artifact integrity against CI output, **not** publisher code-signing identity. |
+| `VeriPR_<ver>_aarch64.dmg` | **Unsigned** | macOS Apple Silicon DMG; Apple Developer ID / notarization is not configured (Gatekeeper warnings expected). |
+| `veripr_<ver>_amd64.deb` | **Unsigned** | Linux x86_64 Debian package; GPG repository/package signing is not configured. |
 | `veripr-mobile-<ver>-android-debug.apk` | **Debug-signed** | Signed with Gradle's ephemeral Android debug keystore for sideloading only — **not** suitable for Play Store distribution. |
 | `veripr-mobile-android-bundle.zip` | **Unsigned archive** | Timestamp-normalized JS/Hermes bundle archive for auditing. |
 | `veripr-vscode-<ver>.vsix` | **Unsigned archive** | Timestamp-normalized extension package for local/Cursor install. |
@@ -20,24 +22,24 @@ To sign release tags locally with GPG or SSH:
 
 ```bash
 # Option A: GPG-signed tag
-git tag -s v0.3.0 -m "VeriPR v0.3.0"
-git verify-tag v0.3.0
+git tag -s v0.4.1 -m "VeriPR v0.4.1"
+git verify-tag v0.4.1
 
 # Option B: SSH-signed tag (OpenSSH 8.2+)
 git config gpg.format ssh
 git config user.signingkey ~/.ssh/id_ed25519.pub
-git tag -s v0.3.0 -m "VeriPR v0.3.0"
-git verify-tag v0.3.0
+git tag -s v0.4.1 -m "VeriPR v0.4.1"
+git verify-tag v0.4.1
 ```
 
 ## GitHub Actions SLSA Provenance & Attestation
 
 On every `v*` tag push, [`.github/workflows/release-desktop-mobile.yml`](../.github/workflows/release-desktop-mobile.yml):
-1. Exports `SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)` in **every** build job (`windows-desktop`, `mobile-android-apk`, `vscode-extension`, `verify-checksums`) and `PYTHONHASHSEED=0`.
+1. Exports `SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)` in **every** build job (`windows-desktop`, `macos-desktop`, `linux-desktop`, `mobile-android-apk`, `vscode-extension`, `verify-checksums`) and `PYTHONHASHSEED=0`.
 2. Normalizes `.zip`/`.vsix` member ordering and timestamps via [`scripts/generate_release_provenance.py`](../scripts/generate_release_provenance.py) with `--require-clean` (fails on dirty tree or unknown git SHA).
 3. Records SHA-256 digests of reproducible build inputs (`pyproject.toml`, `frontend/package-lock.json`, `mobile/package-lock.json`, `vscode-extension/package-lock.json`, `desktop/src-tauri/Cargo.toml`, and `.github/workflows/release-desktop-mobile.yml`) plus `git_dirty` inside `externalParameters`.
 4. Verifies archive integrity (`unzip -tq`), writes `SHA256SUMS.txt` using `LC_ALL=C` deterministic sorting (excluding `SHA256SUMS.txt`), validates `sha256sum -c`, and enforces 1-to-1 subject/digest parity with `--verify-checksums release-upload/SHA256SUMS.txt`.
-5. Uses `actions/attest-build-provenance@v2` (OIDC `id-token: write` + `attestations: write`) on tagged releases to produce GitHub Artifact Attestations verifiable via:
+5. Uses `actions/attest-build-provenance@v4.2.2` (SHA-pinned, OIDC `id-token: write` + `attestations: write`) on tagged releases to produce GitHub Artifact Attestations verifiable via:
 
 ```bash
 gh attestation verify <downloaded-artifact> --repo Aryanxp1/veripr

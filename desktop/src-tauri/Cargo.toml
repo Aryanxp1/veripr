@@ -1,6 +1,6 @@
 [package]
 name = "veripr-desktop"
-version = "0.4.0"
+version = "0.4.1"
 description = "VeriPR Cross-Platform Desktop (Tauri 2 + PyInstaller Sidecar)"
 authors = ["Aryan Vishwakarma"]
 edition = "2021"

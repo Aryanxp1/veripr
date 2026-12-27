@@ -98,7 +98,7 @@ npx expo export --platform android
 ```
 
 ### Release CI
-`.github/workflows/release-desktop-mobile.yml` builds the Windows MSVC Tauri 2 + PyInstaller NSIS installer on `windows-latest`, builds and tests the Android debug APK + bundle on `ubuntu-latest`, packages the VS Code/Cursor `.vsix`, runs `verify-checksums` (`SHA256SUMS.txt` + archive verification) on every `workflow_dispatch` and `v*` tag, and on `v*` tags attaches `VeriPR_0.4.0_x64-setup.exe`, `veripr-mobile-0.4.0-android-debug.apk`, `veripr-vscode-0.4.0.vsix`, `veripr-mobile-android-bundle.zip`, `veripr-build-provenance.json`, and `SHA256SUMS.txt` to the GitHub Release.
+`.github/workflows/release-desktop-mobile.yml` builds the Windows MSVC Tauri 2 NSIS installer (`windows-latest`), macOS ARM64 `.dmg` (`macos-latest`), Linux x86_64 `.deb` (`ubuntu-latest`), Android debug APK + bundle (`ubuntu-latest`), and VS Code/Cursor `.vsix` (`ubuntu-latest`), runs `verify-checksums` (`SHA256SUMS.txt` + archive verification + SLSA provenance) on every `workflow_dispatch` and `v*` tag, attaches `VeriPR_0.4.1_x64-setup.exe`, `veripr-desktop.exe`, `VeriPR_0.4.1_aarch64.dmg`, `veripr_0.4.1_amd64.deb`, `veripr-mobile-0.4.1-android-debug.apk`, `veripr-vscode-0.4.1.vsix`, `veripr-mobile-android-bundle.zip`, `veripr-build-provenance.json`, and `SHA256SUMS.txt` to the GitHub Release, and optionally publishes the `.vsix` to VS Code Marketplace / Open VSX when `VSCE_PAT` / `OVSX_PAT` secrets are configured.
 
 ## 5. Deployment Persistence & Single-Instance Scope
 - **SQLite WAL + in-memory WebSocket hub:** The cloud control plane runs cleanly on a single `uvicorn` worker (`--workers 1`). Do **not** scale to multiple workers/replicas while `DeviceConnectionHub` is in-memory and storage is SQLite.
@@ -106,9 +106,8 @@ npx expo export --platform android
 - **When to upgrade:** Migrate to Postgres (state) + Redis pub/sub (WS fan-out) only when multi-replica horizontal scaling or high concurrent tenant write throughput is required.
 
 ## 6. Honest Limitations
-- **Windows desktop code signing:** Local/CI installers are unsigned unless signing certificates (`TAURI_SIGNING_PRIVATE_KEY` / EV cert) are supplied (Windows SmartScreen will prompt on first launch).
+- **Cross-platform desktop code signing:** Windows (`.exe`), macOS ARM64 (`.dmg`), and Linux (`.deb`) installers build in release CI but are **unsigned** unless signing certificates (Authenticode / Apple Developer ID + notarization / Linux GPG) are supplied (OS security warnings expected on first launch).
 - **Android APK signing:** Release CI builds a debug-signed sideloadable `.apk` (`assembleDebug`) for testing/judges; Google Play distribution requires a production release keystore (`EAS Build` or CI secrets).
-- **Mobile approval keys:** Currently use biometric-gated `expo-secure-store` (`WHEN_PASSCODE_SET_THIS_DEVICE_ONLY`) with JS-side Ed25519 signing — **not** non-exportable StrongBox or Secure Enclave hardware keys. See [`mobile-approval-security.md`](mobile-approval-security.md).
+- **Mobile approval keys:** Default shipped builds use biometric-gated `expo-secure-store` (`WHEN_PASSCODE_SET_THIS_DEVICE_ONLY`) with JS-side Ed25519 signing — **not** non-exportable StrongBox or Secure Enclave hardware keys. Reference Kotlin/Swift native keystore module sources are staged under `mobile/modules/veripr-hardware-keystore/` behind an optional JS bridge (not yet autolinked until physical-device verification). See [`mobile-approval-security.md`](mobile-approval-security.md).
 - **Push notifications:** Real Expo Push API dispatch (`https://exp.host/--/api/v2/push/send`) activates only when `VERIPR_ENABLE_EXPO_PUSH=1`; otherwise notifications persist in SQLite for in-app polling/WebSocket delivery without claiming push succeeded.
 - **Remote PR worker sandboxing:** Public cloud deployments (`VERIPR_PUBLIC_DEPLOY=1`) keep host patch mutations and sandbox execution disabled (`403`) unless dedicated isolated worker infrastructure is provisioned.
-- **macOS / Linux desktop builds:** Tauri 2 shell targets Windows (`x86_64-pc-windows-msvc`) in release CI; macOS/Linux bundles require platform runners.

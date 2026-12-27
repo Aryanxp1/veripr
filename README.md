@@ -5,7 +5,7 @@
 ### Grounded PR Review & Fail-Closed Docker-Sandboxed Patch Agent
 
 [![VeriPR CI](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml/badge.svg)](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml)
-[![Release v0.4.0](https://img.shields.io/badge/Release-v0.4.0-0EA5E9)](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.0)
+[![Release v0.4.1](https://img.shields.io/badge/Release-v0.4.1-0EA5E9)](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Future AGI](https://img.shields.io/badge/Future%20AGI-TraceAI%20%2B%20Turing%20Evals-2BDE5E)](docs/future-agi-trace-study.md)
 [![TrajectDB](https://img.shields.io/badge/TrajectDB-OTLP%20%2B%20ATQL%20%2B%20Branching-E11D48)](#trajectdb-integration-problem-usage--implementation)
@@ -30,7 +30,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ## Demo
 
-- **Releases:** Latest published release is [`v0.4.0`](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.0) with `SHA256SUMS.txt` and `veripr-build-provenance.json` (Windows NSIS installer `VeriPR_0.4.0_x64-setup.exe`, macOS ARM64 `VeriPR_0.4.0_aarch64.dmg`, Linux `veripr_0.4.0_amd64.deb`, VS Code/Cursor `veripr-vscode-0.4.0.vsix`, debug-signed Android APK `veripr-mobile-0.4.0-android-debug.apk`, and Android JS bundle `veripr-mobile-android-bundle.zip`; ships append-only KV-cache prefix preservation + Studio tiles, multi-language dependency context & offline Docker runners for Python/JS/TS/Go/Rust, owner-scoped multi-tenant TrajectDB analytics endpoints, `fido-u2f` + `apple` anonymous WebAuthn hardware attestation alongside `packed` `x5c`, automated scheduled SQLite backups on persistent deploys, and optional VS Code Marketplace/Open VSX publishing — desktop installers `.exe`/`.dmg`/`.deb` are unsigned and OS warnings are expected; Android APK is debug-signed for sideloading).
+- **Releases:** Latest published release is [`v0.4.1`](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1) with `SHA256SUMS.txt` and `veripr-build-provenance.json` (Windows NSIS installer `VeriPR_0.4.1_x64-setup.exe`, `veripr-desktop.exe`, macOS ARM64 `VeriPR_0.4.1_aarch64.dmg`, Linux `veripr_0.4.1_amd64.deb`, VS Code/Cursor `veripr-vscode-0.4.1.vsix`, debug-signed Android APK `veripr-mobile-0.4.1-android-debug.apk`, and Android JS bundle `veripr-mobile-android-bundle.zip`; ships append-only KV-cache prefix preservation + Studio tiles, multi-language dependency context & offline Docker runners for Python/JS/TS/Go/Rust, owner-scoped multi-tenant TrajectDB analytics, WebAuthn hardware attestation for `packed` `x5c`, `fido-u2f`, `apple`, and `android-key` plus issuer-signed X.509 CRL revocation checking, optional mobile native hardware keystore bridge sources, upgraded `veripr doctor` diagnostics, automated scheduled SQLite backups on persistent deploys, and optional VS Code Marketplace/Open VSX publishing — desktop installers `.exe`/`.dmg`/`.deb` are unsigned and OS warnings are expected; Android APK is debug-signed for sideloading).
 - **2m15s walkthrough video:** [`docs/demo-video.mp4`](docs/demo-video.mp4) (1280×720 H.264, generated from live captures)
 - **2–3 minute judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
 - **Local Web Routes:** `/studio` (PR Review Workbench), `/observatory` (TrajectDB Waterfall & SQL/ATQL), `/benchmark` (24-PR Eval & Docker Proofs)
@@ -42,7 +42,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ### Option 1 — Download the Windows Desktop App (Zero Setup)
 
-Download `VeriPR_0.4.0_x64-setup.exe` (Windows), `VeriPR_0.4.0_aarch64.dmg` (macOS Apple Silicon), or `veripr_0.4.0_amd64.deb` (Linux) from [**Releases → `v0.4.0`**](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.0). Each bundles the React Studio UI and a loopback-only (`127.0.0.1`) Python sidecar with a built-in first-run setup wizard.
+Download `VeriPR_0.4.1_x64-setup.exe` (Windows), `VeriPR_0.4.1_aarch64.dmg` (macOS Apple Silicon), or `veripr_0.4.1_amd64.deb` (Linux) from [**Releases → `v0.4.1`**](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1). Each bundles the React Studio UI and a loopback-only (`127.0.0.1`) Python sidecar with a built-in first-run setup wizard.
 
 ### Option 2 — One-Click Local Studio from Source (Recommended for Judges)
 
@@ -96,7 +96,7 @@ veripr serve --open
 The same grounded, fail-closed engine plugs directly into where you already code and merge — no separate tab required:
 
 ### 1. GitHub Action (`action.yml`) + `pre-commit` Hooks
-Automatically diffs the full multi-commit PR SHA range (3-dot `merge-base(base, head)..head`, auto-fetching missing SHAs on shallow checkouts), writes a GitHub Job Step Summary (`--step-summary`), uploads SARIF 2.1.0 to Code Scanning, and posts verified findings as PR comments (`--ci-verified`). *(Ships in [`v0.4.0`](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.0).)*
+Automatically diffs the full multi-commit PR SHA range (3-dot `merge-base(base, head)..head`, auto-fetching missing SHAs on shallow checkouts), writes a GitHub Job Step Summary (`--step-summary`), uploads SARIF 2.1.0 to Code Scanning, and posts verified findings as PR comments (`--ci-verified`). *(Ships in [`v0.4.1`](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1).)*
 
 ```yaml
 # .github/workflows/veripr.yml
@@ -112,7 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: Aryanxp1/veripr@v0.4.0
+      - uses: Aryanxp1/veripr@v0.4.1
         with:
           api-key: ${{ secrets.VERIPR_API_KEY }}
           fi-api-key: ${{ secrets.FI_API_KEY }}
@@ -141,7 +141,7 @@ Shows verified findings as inline squigglies, a **Sidebar Findings Tree** (with 
 
 ```bash
 cd vscode-extension && npm ci && npm run compile && npm test
-# Install packaged veripr-vscode-0.4.0.vsix via Extensions → "Install from VSIX..."
+# Install packaged veripr-vscode-0.4.1.vsix via Extensions → "Install from VSIX..."
 ```
 
 > Full inputs/outputs, MCP tool annotations, resources, prompts, and VS Code setup: [`docs/integrations.md`](docs/integrations.md).
@@ -266,7 +266,7 @@ Evaluated across **3 independent runs of 24 real merged public GitHub PRs** chec
 - **Higher recall, F1, and held-out generalization on `gemini-3.5-flash-lite`:** Across all 3 runs (including Run 3's daily quota exhaustion), VeriPR beat Plain Baseline on adjudicated recall (`27.78%` vs `9.72%`; `36.11%` vs `15.0%` on succeeded cases only), F1 (`39.44%` vs `16.95%`), held-out recall (`22.22%` vs `0.0%`), and `pass@3` (`12/24` vs `3/24`) with **`28` live `turing` evals** (`0` unverified). On the 2 error-free runs (`48/48` cases), VeriPR hit **`9.0 ± 1.41/24`** (`8/24` R1, `10/24` R2) with **`86.11%` precision** and **`52.02%` F1** vs Baseline's **`3.0 ± 0.0/24`** (`75.0%` precision, `21.43%` F1).
 - **Real costs, variance, false alarms, and prior-model reversal kept visible:** VeriPR uses **`3.54×` more tokens** (`3.75×` estimated cost) due to multi-round repo tool calls, emitted more false alarms across all 3 runs (`1.67` vs `0.67`/run, dragging 3-run mean precision to `74.07%` vs `83.33%` — Run 3's 50% precision on 6 succeeded cases pulled the mean down), hit `consistent_bugs_found` of `2/24` across all 3 runs (impacted by Run 3 quota exhaustion), and on the earlier single-run [`gemini-3.1-flash-lite` archive](benchmarks/public_pr_results_archive_0ce001f.json), Plain Baseline **out-recalled** VeriPR (`12/24` vs `6/24`, `$0.0163` vs `$0.0416`) while emitting `2×` more false alarms (`4` vs `2`). Strict grounding also still drops valid bugs that Plain Baseline catches (`DataDog #21294`: `0/3` VeriPR vs `3/3` Baseline; `dateutil #30`: `1/2` vs `2/2` on completed attempts).
 - **Real PR-review recall vs deterministic gate ablation (separate metrics):** Deterministic anti-hallucination gate checks (`veripr eval`) achieve `12/12 TP, 0/12 FP`, which tests grounding/citation/eval quarantine logic only — **not** real-world bug recall. On real public PRs (`gemini-3.5-flash-lite`), the latest locked 2×24 run (`benchmarks/public_pr_results.json`, 100% coverage) measured `25.0% ± 5.9%` recall (`33.34%` dev / `16.66%` held-out; `93.75%` precision; `3×` token cost vs plain baseline), and a fresh independent 2×10 set (`benchmarks/fresh_eval_results.json`) measured `25.0% ± 7.07%` recall (`100.0%` precision, `0` FA).
-- **Hardware WebAuthn attestation (optional):** Configure `VERIPR_WEBAUTHN_ATTESTATION_ROOTS_PEM` (PEM text or file path) to verify `packed` `x5c` X.509 attestation chains (and AAGUID extension `1.3.6.1.4.1.45724.1.1.4`), and set `VERIPR_WEBAUTHN_REQUIRE_HARDWARE_ATTESTATION=1` to reject `fmt: none` / self-attested keys. Unattested credentials always report `hardware_attestation_verified: false`.
+- **Hardware WebAuthn attestation & CRL revocation (optional):** Configure `VERIPR_WEBAUTHN_ATTESTATION_ROOTS_PEM` (PEM text or file path) to verify X.509 attestation chains for **`packed` `x5c`** (FIDO AAGUID `1.3.6.1.4.1.45724.1.1.4`), **`fido-u2f`**, **`apple`** (`OID 1.2.840.113635.100.8.2`), and **`android-key`** (`OID 1.3.6.1.4.1.11129.2.1.17`, verifying challenge, rejecting `allApplications [600]`, requiring TEE `origin=0` & `purpose=SIGN`). Set `VERIPR_WEBAUTHN_ATTESTATION_CRL_PEM` for issuer-signed X.509 CRL revocation checks, and `VERIPR_WEBAUTHN_REQUIRE_HARDWARE_ATTESTATION=1` to reject unattested `none` / `packed_self` keys. Inspect active status via `veripr doctor`. Unattested credentials always report `hardware_attestation_verified: false`.
 - **Persistent session revocation & pairing lockout:** Logged-out session cookie SHA-256 digests persist in SQLite (`revoked_sessions`) across restarts (`SQLiteSessionRevocationStore`). Pairing sessions lock out after `5` failed attempts alongside IP and global pairing failure rate limits. `veripr serve` never auto-mints or prints WebAuthn enrollment tokens; mint them interactively via `veripr auth issue-enrollment-token --owner <user>` (TTY confirmation `ENROLL <user>`). Mobile SecureStore key trade-offs: [`docs/mobile-approval-security.md`](docs/mobile-approval-security.md).
 - **Backup & restore:** `veripr --db <path> db backup --dest <backup.db> --keep 7` and `veripr --db <path> db restore --from <backup.db> [--verify-only]` (WAL-safe online backup, `.sha256` sidecar, `PRAGMA integrity_check`).
 - **Paired buggy-vs-fixed offline Docker tests ([`benchmarks/original_tests_results.json`](benchmarks/original_tests_results.json), overlaid live in `BenchmarkPage`):** Executed live in CI/Docker under `--network=none` using identical pinned images and commands (`0` unbuilt images, `0` checkout failures): **`fail->pass: 4`**, **`fail->fail: 1`** (`werkzeug #660`), **`unsupported: 10`**, **`no_regression_tests: 4`**, **`skipped_missing_deps: 4`**, **`skipped_timeout: 1`**. When the local Docker daemon is offline, live Docker regression tests skip locally and run in GitHub Actions CI (`backend-tests` matrix on Python `3.11` & `3.12`, `windows-security-tests` running DPAPI on `windows-latest`, and `desktop-rust-check` on `ubuntu-latest`, all pinned to verified Node 24 commit SHAs):
@@ -299,7 +299,7 @@ veripr eval --public-prs --checkout-repos --runs 3 --workers 2 --save-report
 
 VeriPR runs as a hybrid desktop + cloud control plane + mobile product around the **same agent engine** (zero duplicated review logic — see [`docs/hybrid-architecture.md`](docs/hybrid-architecture.md)):
 
-- **Windows Desktop (`desktop/` + `veripr/sidecar_main.py`):** Tauri 2 shell bundling the React portal and a loopback-only (`127.0.0.1`) PyInstaller sidecar protected by an ephemeral `X-VeriPR-Token`, Windows DPAPI secret storage, dependency detection, and a first-run Setup & Device Pairing wizard.
+- **Cross-Platform Desktop (`desktop/` + `veripr/sidecar_main.py`):** Tauri 2 shell bundling the React portal and a loopback-only (`127.0.0.1`) PyInstaller sidecar protected by an ephemeral `X-VeriPR-Token`, Windows DPAPI secret storage, dependency detection, and a first-run Setup & Device Pairing wizard. Release CI builds Windows `.exe`, macOS ARM64 `.dmg`, and Linux `.deb` (all unsigned).
 - **Cloud Control Plane (`veripr/control_plane.py`, `veripr/device_bridge.py`, `veripr/remote_worker.py`):** Device pairing with single-use codes and SHA-256 hashed tokens, outbound-only WSS bridge (no arbitrary shell execution; `allowed_repos` enforced; remote `apply_patch` hard-locks `allow_unverified_override=False`), isolated ephemeral GitHub PR worker, and Expo push notifications.
 - **Mobile Companion (`mobile/`):** Expo React Native app (Android-first, iOS-compatible) with `expo-secure-store`, device pairing, job launch/progress, findings with explicit `turing` / `local fallback` / `unverified` check labels, evidence excerpts, Approve/Reject, Docker verify, and fail-closed gated Apply Patch.
 
