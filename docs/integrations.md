@@ -34,7 +34,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: Aryanxp1/veripr@v0.4.0 # ships action.yml and .pre-commit-hooks.yaml
+      - uses: Aryanxp1/veripr@v0.4.1 # ships action.yml and .pre-commit-hooks.yaml
         with:
           api-key: ${{ secrets.VERIPR_API_KEY }}
           fi-api-key: ${{ secrets.FI_API_KEY }}
@@ -86,7 +86,7 @@ Add VeriPR to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/Aryanxp1/veripr
-    rev: v0.4.0 # ships .pre-commit-hooks.yaml
+    rev: v0.4.1 # ships .pre-commit-hooks.yaml
     hooks:
       - id: veripr-staged # fails on verified high/critical findings
       # or stricter opt-in:
@@ -226,7 +226,7 @@ npm ci
 npm run compile
 npm test
 
-# Package locally into veripr-vscode-0.4.0.vsix (requires @vscode/vsce):
+# Package locally into veripr-vscode-0.4.1.vsix (requires @vscode/vsce):
 # npx @vscode/vsce package
 # Then in VS Code / Cursor: Extensions -> ... -> "Install from VSIX..."
 ```
