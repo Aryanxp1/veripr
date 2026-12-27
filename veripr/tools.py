@@ -370,7 +370,7 @@ def openai_tool_definitions() -> list[dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": "trace_symbol_impact",
-                "description": "Trace callers, direct callees, and related pytest files for a changed Python symbol.",
+                "description": "Trace callers, direct callees, and related test files for a changed symbol (Python, JS/TS, Go, Rust).",
                 "parameters": {
                     "type": "object",
                     "required": ["path", "symbol"],

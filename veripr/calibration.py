@@ -170,6 +170,96 @@ def fit_dev_calibrator(
     }
 
 
+def fit_calibration_profile_from_reports(
+    report_paths: list[str | Path],
+    *,
+    num_bins: int = 4,
+) -> dict[str, Any]:
+    """
+    Build a dev-only calibration profile strictly from `split == "dev"` emitted findings
+    across historical benchmark JSON reports. Any `held_out`, `fresh_eval`, or unlabeled
+    cases are explicitly excluded and counted.
+    """
+    dev_rows: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, str, str]] = set()
+    source_reports: list[str] = []
+    excluded_non_dev_cases = 0
+    real_confidence_count = 0
+    faithfulness_proxy_count = 0
+
+    for raw_path in report_paths:
+        path = Path(raw_path)
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        source_reports.append(path.name)
+        runs = data.get("per_run_results")
+        if not isinstance(runs, list) or not runs:
+            runs = [{"case_results": data.get("case_results") or []}]
+
+        for run_obj in runs:
+            for cr in (run_obj.get("case_results") or []):
+                if not isinstance(cr, dict):
+                    continue
+                if cr.get("split") != "dev":
+                    excluded_non_dev_cases += 1
+                    continue
+                case_id = str(cr.get("id") or "")
+                emitted = (cr.get("veripr") or {}).get("emitted") or []
+                for idx, e in enumerate(emitted):
+                    if not isinstance(e, dict):
+                        continue
+                    fid = str(e.get("id") or f"idx_{idx}")
+                    snippet = str(e.get("existing_code") or "").strip()
+                    dedup_key = (path.name, case_id, fid, snippet)
+                    if dedup_key in seen_keys:
+                        continue
+                    seen_keys.add(dedup_key)
+
+                    has_real_conf = e.get("confidence") is not None
+                    if has_real_conf:
+                        conf_val = float(e["confidence"])
+                        real_confidence_count += 1
+                    else:
+                        conf_val = float(e.get("faithfulness") if e.get("faithfulness") is not None else 0.5)
+                        faithfulness_proxy_count += 1
+
+                    matched = e.get("matched_adjudicated_bug")
+                    if matched is None:
+                        matched = e.get("matched_known_bug")
+                    label = 1 if bool(matched) else 0
+                    tier = str(e.get("evidence_tier") or "plausible_risk")
+                    dev_rows.append({
+                        "confidence": _clamp01(conf_val),
+                        "evidence_tier": tier,
+                        "label": label,
+                    })
+
+    fit_source = (
+        "locked_dev_split_only_mixed_confidence_and_faithfulness_proxy"
+        if (real_confidence_count > 0 and faithfulness_proxy_count > 0)
+        else (
+            "locked_dev_split_only_real_confidence"
+            if real_confidence_count > 0
+            else "locked_dev_split_only_faithfulness_proxy"
+        )
+    )
+    profile = fit_dev_calibrator(dev_rows, num_bins=num_bins, fit_source=fit_source)
+    profile["source_reports"] = source_reports
+    profile["excluded_non_dev_cases"] = excluded_non_dev_cases
+    profile["real_confidence_count"] = real_confidence_count
+    profile["faithfulness_proxy_count"] = faithfulness_proxy_count
+    profile["notes"] = (
+        f"Fitted strictly on {len(dev_rows)} dev-split emitted finding(s) "
+        f"({real_confidence_count} real confidence, {faithfulness_proxy_count} faithfulness proxy) "
+        f"from {len(source_reports)} report(s); excluded {excluded_non_dev_cases} non-dev case record(s)."
+    )
+    return profile
+
+
 def load_calibration_profile(path: str | Path | None = None) -> dict[str, Any] | None:
     target = Path(path) if path else _DEFAULT_CALIBRATION_PROFILE
     if not target.is_file():

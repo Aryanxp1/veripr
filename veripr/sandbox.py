@@ -15,6 +15,8 @@ from .models import Finding, SandboxVerificationResult
 
 _DEFAULT_PYTHON_IMAGE = "python:3.12-slim"
 _DEFAULT_NODE_IMAGE = "node:20-slim"
+_DEFAULT_GO_IMAGE = "golang:1.22-alpine"
+_DEFAULT_RUST_IMAGE = "rust:1.82-slim"
 _SAFE_DOCKER_ENV_KEYS = (
     "PATH",
     "DOCKER_HOST",
@@ -98,6 +100,34 @@ def _find_targeted_tests(staged_dir: Path, target_rel: str) -> list[str]:
     if matched:
         return matched
     if len(all_tests) <= 5:
+        return all_tests
+    return []
+
+
+def _find_targeted_js_tests(staged_dir: Path, target_rel: str) -> list[str]:
+    stem = Path(target_rel).stem.lower()
+    patterns = ("*.test.js", "*.test.mjs", "*.test.cjs", "*.spec.js", "*.spec.mjs")
+    found: set[str] = set()
+    parent = (staged_dir / Path(target_rel)).parent
+    search_roots = [parent]
+    tests_dir = staged_dir / "tests"
+    if tests_dir.is_dir():
+        search_roots.append(tests_dir)
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        for pat in patterns:
+            for p in root.rglob(pat):
+                rel = p.relative_to(staged_dir).as_posix()
+                if not _is_fixture_path(rel):
+                    found.add(rel)
+    all_tests = sorted(found)
+    if not all_tests:
+        return []
+    matched = [t for t in all_tests if stem and stem not in ("index", "main") and stem in Path(t).name.lower()]
+    if matched:
+        return matched[:6]
+    if len(all_tests) <= 4:
         return all_tests
     return []
 
@@ -455,7 +485,91 @@ def verify_patch_in_sandbox(
                     ["node", "--check", container_target],
                 )
             )
-            checks_skipped.append("unit_tests (JS test runner not configured in offline container)")
+            js_tests = _find_targeted_js_tests(staged_dir, target_rel)
+            if js_tests:
+                container_checks.append(
+                    (
+                        "tests",
+                        f"docker({image}): node --test {' '.join(js_tests)}",
+                        ["node", "--test", *[posixpath.join("/workspace", t) for t in js_tests]],
+                    )
+                )
+            else:
+                checks_skipped.append("unit_tests (no matching *.test.js/*.spec.js found)")
+        elif suffix == ".go" and staged_target.is_file():
+            image = (os.getenv("VERIPR_SANDBOX_GO_IMAGE") or _DEFAULT_GO_IMAGE).strip()
+            pkg_rel = Path(target_rel).parent.as_posix()
+            pkg_spec = "." if pkg_rel in ("", ".") else f"./{pkg_rel}"
+            container_checks.append(
+                (
+                    "syntax",
+                    f"docker({image}): go vet {pkg_spec}",
+                    [
+                        "env",
+                        "GOPROXY=off",
+                        "GOCACHE=/tmp/go-build",
+                        "GOPATH=/tmp/gopath",
+                        "go",
+                        "vet",
+                        pkg_spec,
+                    ],
+                )
+            )
+            pkg_dir = staged_dir / Path(pkg_rel) if pkg_rel not in ("", ".") else staged_dir
+            if any(pkg_dir.glob("*_test.go")):
+                container_checks.append(
+                    (
+                        "tests",
+                        f"docker({image}): go test -count=1 {pkg_spec}",
+                        [
+                            "env",
+                            "GOPROXY=off",
+                            "GOCACHE=/tmp/go-build",
+                            "GOPATH=/tmp/gopath",
+                            "go",
+                            "test",
+                            "-count=1",
+                            pkg_spec,
+                        ],
+                    )
+                )
+            else:
+                checks_skipped.append(f"unit_tests (no *_test.go in {pkg_spec})")
+        elif suffix == ".rs" and staged_target.is_file():
+            image = (os.getenv("VERIPR_SANDBOX_RUST_IMAGE") or _DEFAULT_RUST_IMAGE).strip()
+            if (staged_dir / "Cargo.toml").is_file():
+                container_checks.append(
+                    (
+                        "syntax",
+                        f"docker({image}): cargo check --offline",
+                        [
+                            "env",
+                            "CARGO_HOME=/tmp/cargo",
+                            "CARGO_TARGET_DIR=/tmp/target",
+                            "cargo",
+                            "check",
+                            "--offline",
+                        ],
+                    )
+                )
+                checks_skipped.append("unit_tests (cargo test skipped in patch-check sandbox)")
+            else:
+                container_checks.append(
+                    (
+                        "syntax",
+                        f"docker({image}): rustc --emit=metadata {target_rel}",
+                        [
+                            "rustc",
+                            "--crate-type",
+                            "lib",
+                            "--emit=metadata",
+                            "-o",
+                            "/tmp/check.rmeta",
+                            container_target,
+                        ],
+                    )
+                )
+                checks_skipped.append("unit_tests (standalone .rs syntax check only)")
         else:
             return SandboxVerificationResult(
                 ran=False,

@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
-  "fit_source": "locked_dev_split_archives_using_faithfulness_proxy",
-  "sample_count": 16,
-  "global_prior": 0.7778,
+  "fit_source": "locked_dev_split_only_mixed_confidence_and_faithfulness_proxy",
+  "sample_count": 20,
+  "global_prior": 0.8636,
   "raw_dev_metrics": {
-    "count": 16,
-    "positive_rate": 0.8125,
-    "brier_score": 0.1618,
-    "ece": 0.176,
-    "precision": 0.8462,
-    "recall": 0.8462,
-    "f1": 0.8462,
-    "fpr": 0.6667,
+    "count": 20,
+    "positive_rate": 0.9,
+    "brier_score": 0.1186,
+    "ece": 0.1506,
+    "precision": 0.8889,
+    "recall": 0.8889,
+    "f1": 0.8889,
+    "fpr": 1.0,
     "bins": [
       {
         "range": "0.25-0.50",
-        "count": 3,
-        "avg_confidence": 0.4787,
-        "empirical_accuracy": 0.6667
+        "count": 2,
+        "avg_confidence": 0.4697,
+        "empirical_accuracy": 1.0
       },
       {
         "range": "0.50-0.75",
@@ -27,34 +27,51 @@
       },
       {
         "range": "0.75-1.00",
-        "count": 6,
-        "avg_confidence": 0.9232,
-        "empirical_accuracy": 0.8333
+        "count": 11,
+        "avg_confidence": 0.9308,
+        "empirical_accuracy": 0.9091
       }
     ]
   },
   "isotonic_bins": [
     {
       "lo": 0.25,
-      "hi": 0.5,
-      "count": 3,
-      "positives": 2,
-      "calibrated_prob": 0.6
+      "hi": 0.75,
+      "count": 9,
+      "positives": 8,
+      "calibrated_prob": 0.8182
     },
     {
-      "lo": 0.5,
+      "lo": 0.75,
       "hi": 1.0,
-      "count": 13,
-      "positives": 11,
-      "calibrated_prob": 0.8
+      "count": 11,
+      "positives": 10,
+      "calibrated_prob": 0.8462
     }
   ],
   "tier_priors": {
+    "confirmed_bug": {
+      "count": 3,
+      "positives": 3,
+      "calibrated_prob": 0.8
+    },
     "plausible_risk": {
-      "count": 16,
-      "positives": 13,
-      "calibrated_prob": 0.7778
+      "count": 17,
+      "positives": 15,
+      "calibrated_prob": 0.8421
     }
   },
-  "notes": "Fitted strictly on 16 dev-split emitted findings (13 TP, 3 FP) from 5 historical archive files (0ce001f, 10f52f9, 4236202, afb03fe, e5a1f55). Zero held_out cases touched. Archives used faithfulness as confidence proxy because LLM self-reported confidence was not recorded before v0.2.x."
+  "source_reports": [
+    "public_pr_results.json",
+    "public_pr_results_archive_0ce001f.json",
+    "public_pr_results_archive_10f52f9.json",
+    "public_pr_results_archive_4236202.json",
+    "public_pr_results_archive_afb03fe.json",
+    "public_pr_results_archive_e5a1f55.json",
+    "public_pr_results_before.json"
+  ],
+  "excluded_non_dev_cases": 108,
+  "real_confidence_count": 5,
+  "faithfulness_proxy_count": 15,
+  "notes": "Fitted strictly on 20 dev-split emitted finding(s) (5 real confidence, 15 faithfulness proxy) from 7 report(s); excluded 108 non-dev case record(s)."
 }
