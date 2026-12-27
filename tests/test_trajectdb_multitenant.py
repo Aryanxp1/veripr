@@ -55,12 +55,12 @@ def test_trajectdb_sync_query_and_v1_are_admin_only_on_public_and_multitenant(
     admin = {"Authorization": "Bearer tok_admin"}
 
     # Alice and Bob cannot sync, query SQL, start TrajectDB, or access /api/v1/* proxy
-    for hdrs in (alice, bob):
+    for hdrs, other in ((alice, "b" * 32), (bob, "a" * 32)):
         assert client.post("/api/trajectdb/sync", headers=hdrs).status_code == 403
         assert client.post("/api/trajectdb/query", headers=hdrs, json={"sql": "SELECT COUNT(*) FROM spans"}).status_code == 403
         assert client.post("/api/trajectdb/start", headers=hdrs).status_code == 403
         assert client.get("/api/v1/stats", headers=hdrs).status_code == 403
-        assert client.get(f"/api/v1/traces/{'b' * 32}/timeline", headers=hdrs).status_code == 403
+        assert client.get(f"/api/v1/traces/{other}/timeline", headers=hdrs).status_code == 403
         assert client.post("/api/v1/query", headers=hdrs, json={"query": "SELECT 1"}).status_code == 403
 
     # Cross-user timeline and diff endpoints return 404 (no IDOR)

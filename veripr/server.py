@@ -94,6 +94,7 @@ _WEB_DIR = Path(__file__).resolve().parent / "web"
 _ASSETS_DIR = _WEB_DIR / "assets"
 _STATIC_DIR = _WEB_DIR / "static"
 
+_OWNER_TRACE_RE = re.compile(r"^traces/([0-9a-f]{32})/(tree|timeline)$")
 _OBS_GET_EXACT = {"stats", "autocomplete", "branches", "health"}
 _OBS_GET_TRACE_RE = re.compile(r"^traces/[A-Za-z0-9._-]+/(tree|cache|timeline)$")
 _OBS_POST_EXACT = {"branches/diff", "experiments/diff", "search/hybrid", "failures/cluster"}
@@ -1608,7 +1609,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.api_route("/api/v1/{subpath:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
     async def proxy_trajectdb_v1(subpath: str, request: Request):
         clean_sub = subpath.strip("/")
-        _require_trajectdb_admin(request, f"{request.method.upper()} /api/v1/{clean_sub}")
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        match = _OWNER_TRACE_RE.match(clean_sub)
+        owns = bool(
+            request.method == "GET"
+            and principal is not None
+            and principal.auth_method != "device"
+            and match
+            and memory.owns_trace(match.group(1), principal.user_id)
+        )
+        if not owns:
+            _require_trajectdb_admin(request, f"{request.method.upper()} /api/v1/{clean_sub}")
         if ".." in clean_sub.split("/"):
             raise HTTPException(status_code=403, detail="Path traversal is forbidden.")
 
