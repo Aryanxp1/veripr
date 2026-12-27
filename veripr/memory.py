@@ -291,6 +291,19 @@ class VeriPRMemoryStore:
             run.owner_id = row["owner_id"] or "local"
         return run
 
+    def owns_trace(self, trace_id: str, owner_id: str) -> bool:
+        """True only if every run using this trace_id belongs to owner_id."""
+        from .trajectory import canonical_trace_id
+
+        with self._session() as conn:
+            rows = conn.execute("SELECT run_id, owner_id, payload_json FROM review_runs").fetchall()
+        owners = {
+            owner
+            for run_id, owner, data in rows
+            if canonical_trace_id(json.loads(data).get("trace_id"), run_id) == trace_id
+        }
+        return owners == {owner_id}
+
     def list_runs(self, limit: int = 25, *, owner_id: str | None = None) -> list[dict[str, object]]:
         with self._session() as conn:
             if owner_id is not None:
