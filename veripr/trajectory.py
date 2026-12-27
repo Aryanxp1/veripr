@@ -389,8 +389,8 @@ class VeriPRTrajectLayer:
             "start_ns": base_ns,
             "end_ns": base_ns + dur_ns,
             "status": "OK",
-            "input_tokens": int(run.metrics.total_tokens or 0),
-            "output_tokens": 0,
+            "input_tokens": int(run.metrics.prompt_tokens or run.metrics.total_tokens or 0),
+            "output_tokens": int(run.metrics.completion_tokens or 0),
             "output_text": (run.summary_markdown or "")[:2000],
             "attributes": {
                 "run_id": run.run_id,
@@ -409,6 +409,9 @@ class VeriPRTrajectLayer:
                 "quarantined_total": max(0, run.metrics.total_candidates - run.metrics.verified_count),
                 "avg_faithfulness": run.metrics.avg_faithfulness,
                 "avg_groundedness": run.metrics.avg_groundedness,
+                "cached_prompt_tokens": int(run.metrics.cached_prompt_tokens or 0),
+                "cache_prefix_breaks": int(run.metrics.cache_prefix_breaks or 0),
+                "prompt_cache_hit_ratio": float(run.metrics.prompt_cache_hit_ratio or 0.0),
                 "rules_matched": json.dumps(run.rules_matched),
                 "obs_ids": [o.obs_id for o in run.observations],
             },
@@ -441,7 +444,16 @@ class VeriPRTrajectLayer:
                     "start_ns": cursor_ns,
                     "end_ns": cursor_ns + cp_ns,
                     "status": "ERROR" if cp.status == "ERROR" else "OK",
-                    "input_tokens": int(cp.tokens or 0),
+                    "input_tokens": (
+                        int(cp.attributes.get("prompt_tokens", cp.tokens or 0))
+                        if cp.kind == "LLM"
+                        else int(cp.tokens or 0)
+                    ),
+                    "output_tokens": (
+                        int(cp.attributes.get("completion_tokens", 0))
+                        if cp.kind == "LLM"
+                        else 0
+                    ),
                     "output_text": cp.label,
                     "attributes": {
                         "run_id": run.run_id,
@@ -451,6 +463,10 @@ class VeriPRTrajectLayer:
                         **{k: v for k, v in cp.attributes.items() if isinstance(v, (str, int, float, bool, list))},
                     },
                 }
+                if cp.kind == "LLM" and cp.messages_snapshot:
+                    sp_dict["input_text"] = json.dumps(
+                        cp.messages_snapshot, sort_keys=True, ensure_ascii=False, default=str
+                    )[:24000]
                 if parent_trace and run.branch_from_step is not None and sp_dict["step_index"] >= run.branch_from_step:
                     sp_dict["forked_from_trace"] = parent_trace
                     sp_dict["forked_from_step"] = int(run.branch_from_step)

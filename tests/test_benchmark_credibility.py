@@ -171,10 +171,19 @@ def test_equivalent_pr_context_and_message_window_compaction() -> None:
         {"role": "assistant", "content": "", "tool_calls": [{"id": "2"}]},
         {"role": "tool", "tool_call_id": "2", "content": "[[obs-000002]]\n" + ("B" * 2000)},
     ]
-    win = _build_llm_messages_window(msgs, max_old_tool_chars=200)
-    assert "compacted; full excerpt retained in ledger" in win[3]["content"]
+    win = _build_llm_messages_window(msgs, max_total_chars=100_000, keep_recent_messages=2)
+    assert win == msgs
     assert win[3]["content"].startswith("[[obs-000001]]")
+    assert len(win[3]["content"]) > 1500
     assert len(win[5]["content"]) > 1500
+
+    overflow_win = _build_llm_messages_window(msgs, max_total_chars=800, keep_recent_messages=2)
+    assert overflow_win[0] == msgs[0]
+    assert overflow_win[1] == msgs[1]
+    assert overflow_win[2]["role"] == "user"
+    assert "Context overflow bridge" in overflow_win[2]["content"]
+    assert "obs-000001" in overflow_win[2]["content"]
+    assert overflow_win[3]["role"] == "assistant"
     assert len(msgs[3]["content"]) > 1500
 
 
@@ -269,21 +278,22 @@ def test_full_symbol_corpus_and_prose_symbol_ratio_and_preseed_compaction(monkey
     v_dt = evaluate_finding(dt_finding, dt_df, "[obs-000001] " + dt_df.new_content, dt_anc, citation_valid=True)
     assert v_dt.passed is True
 
-    # _build_llm_messages_window keeps pre-seeded diff full on round 1, compacts on round 2+
+    # _build_llm_messages_window preserves the pre-seeded diff prefix identically across rounds
     user_content = (
         "Repo\n\n### Pre-Seeded Diff Observations\n[[obs-000001]]\n"
         + ("+line\n" * 600)
         + "\n\nYou have 5 rounds."
     )
     r1_msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": user_content}]
-    assert len(_build_llm_messages_window(r1_msgs, max_old_preseed_chars=500)[1]["content"]) == len(user_content)
+    assert _build_llm_messages_window(r1_msgs) == r1_msgs
     r2_msgs = [
         *r1_msgs,
         {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
         {"role": "tool", "tool_call_id": "1", "content": "ok"},
     ]
-    r2_win = _build_llm_messages_window(r2_msgs, max_old_preseed_chars=500)
-    assert "pre-seeded diff compacted after round 1" in r2_win[1]["content"]
+    r2_win = _build_llm_messages_window(r2_msgs)
+    assert r2_win == r2_msgs
+    assert r2_win[1]["content"] == user_content
     assert "obs-000001" in r2_win[1]["content"]
     assert "You have 5 rounds." in r2_win[1]["content"]
 

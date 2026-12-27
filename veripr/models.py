@@ -234,6 +234,9 @@ class ReviewMetrics(BaseModel):
     llm_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_prompt_tokens: int = 0
+    cache_prefix_breaks: int = 0
+    prompt_cache_hit_ratio: float = 0.0
     total_tokens: int = 0
     estimated_cost_usd: float = 0.0
     duration_ms: float = 0.0

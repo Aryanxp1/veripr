@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
@@ -69,16 +70,52 @@ _PUBLISHED_RATES_PER_1M: dict[str, tuple[float, float]] = {
 }
 
 
-def estimate_llm_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Estimate USD cost from published per-1M token rates (fallback $0.10/$0.40)."""
+def estimate_llm_cost_usd(
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    cached_prompt_tokens: int = 0,
+) -> float:
+    """Estimate USD cost from published per-1M token rates (75% discount on cached prompt reads)."""
     norm = (model or "").strip().lower()
     in_rate, out_rate = (0.10, 0.40)
     for prefix, rates in _PUBLISHED_RATES_PER_1M.items():
         if prefix in norm:
             in_rate, out_rate = rates
             break
-    cost = (max(0, prompt_tokens) * in_rate + max(0, completion_tokens) * out_rate) / 1_000_000.0
+    safe_prompt = max(0, int(prompt_tokens))
+    safe_cached = min(safe_prompt, max(0, int(cached_prompt_tokens)))
+    uncached_prompt = safe_prompt - safe_cached
+    cached_in_rate = in_rate * 0.25
+    cost = (
+        uncached_prompt * in_rate
+        + safe_cached * cached_in_rate
+        + max(0, int(completion_tokens)) * out_rate
+    ) / 1_000_000.0
     return round(cost, 6)
+
+
+def _extract_cached_prompt_tokens(usage: Any) -> int:
+    if usage is None:
+        return 0
+    details = getattr(usage, "prompt_tokens_details", None)
+    if details is not None:
+        cached = getattr(details, "cached_tokens", None)
+        if cached is None and isinstance(details, dict):
+            cached = details.get("cached_tokens")
+        if cached is not None:
+            try:
+                return max(0, int(cached))
+            except (TypeError, ValueError):
+                pass
+    for attr in ("cache_read_input_tokens", "cached_tokens"):
+        val = getattr(usage, attr, None)
+        if val is not None:
+            try:
+                return max(0, int(val))
+            except (TypeError, ValueError):
+                pass
+    return 0
 
 
 def _usage_counts(usage: Any) -> tuple[int, int, int]:
@@ -88,6 +125,12 @@ def _usage_counts(usage: Any) -> tuple[int, int, int]:
     completion = int(getattr(usage, "completion_tokens", 0) or 0)
     total = int(getattr(usage, "total_tokens", 0) or 0) or (prompt + completion)
     return prompt, completion, total
+
+
+def _usage_details(usage: Any) -> tuple[int, int, int, int]:
+    prompt, completion, total = _usage_counts(usage)
+    cached = min(prompt, _extract_cached_prompt_tokens(usage))
+    return prompt, completion, total, cached
 
 
 def _sanitize_messages_for_gemini(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -385,15 +428,16 @@ class OpenAIChatBackend:
 
 _SYSTEM_PROMPT = """You are VeriPR, a grounded code-review agent focused on real behavioral regressions.
 
-Rules:
-1. Review any pre-seeded `[[obs-xxxxxx]]` diff hunks AND the `Dependency & Behavioral Impact Map` (callers, callees, related tests). Call `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, `inspect_python_symbols`, or `trace_symbol_impact` only when needed to inspect unseeded files or verify downstream contracts.
-2. Think regression-test-first: before submitting a finding, identify the exact `behavioral_contract` affected and, when feasible, supply a minimal self-contained pytest `regression_test_code` that fails on the buggy code and passes once fixed.
-3. Every `submit_finding` call MUST cite real observation IDs from this run in `citations` (one ID per list item, e.g. `["obs-000001"]`) and copy `existing_code` verbatim from the diff or file.
-4. Set `evidence_tier` honestly (`confirmed_bug` only for concrete contract violations/crashes, `plausible_risk` for likely edge-case bugs, `speculative` for weaker hypotheses) and `confidence` (0.0–1.0).
-5. Only wrap identifiers that literally appear in the observed code in backticks (`name`); mention suggested external libraries or replacements in plain text or inside `suggestion_code`.
-6. Prioritize concrete bugs, regressions, crashes, security flaws, concurrency races, and memory leaks over style comments. Check explicitly for: invalid/deprecated API keyword arguments or missing methods, non-hashable/None/iterator/generator edge cases, caching decorators retaining `self` on instance methods, shell/quoting/loop mistakes, exception/type mismatches, and concurrency races.
-7. Respect repository memory and team rules.
-8. Finish promptly with `task_done`, citing `[[obs-xxxxxx]]` for factual claims."""
+### Hunk-by-Hunk Behavioral Regression Audit
+1. Inspect every changed production hunk in the pre-seeded `[[obs-xxxxxx]]` diff observations AND the `Dependency & Behavioral Impact Map` (callers, callees, related tests, and behavioral risk signals). Call `inspect_diff_hunks`, `read_repo_file`, `search_codebase`, `inspect_python_symbols`, or `trace_symbol_impact` whenever a hunk is truncated, lacks surrounding function context, or affects downstream callers.
+2. Audit input, type, and boundary edge cases: `None`, non-numeric strings, unhashable objects in sets/dicts, single-pass iterators/generators consumed twice, empty collections, OS/platform limits (e.g. Windows worker caps, paths, newlines), and tensor/array shape mismatches.
+3. Audit removed or narrowed guards, exception handlers, fallbacks, and concurrency checks (e.g. TOCTOU races, missing retries, dropped lock/error handling).
+4. Audit API/protocol/delimiter/escaping contracts, shared-state mutation inside loops, caching decorators retaining `self` on instance methods, deprecated/invalid keyword arguments or methods, and security/redaction bugs.
+5. Think regression-test-first: for every concrete bug or plausible regression, identify the exact `behavioral_contract` violated and, when feasible, supply a minimal self-contained regression test (`regression_test_code`) that fails on the buggy code and passes once fixed.
+6. Every `submit_finding` call MUST cite real observation IDs from this run in `citations` (one ID per list item, e.g. `["obs-000001"]`) and copy `existing_code` verbatim from the diff or file.
+7. Set `evidence_tier` honestly (`confirmed_bug` only for concrete contract violations/crashes, `plausible_risk` for likely edge-case bugs, `speculative` for weaker hypotheses) and `confidence` (0.0–1.0).
+8. Only wrap identifiers that literally appear in the observed code in backticks (`name`); mention suggested external libraries or replacements in plain text or inside `suggestion_code`.
+9. Respect repository memory and team rules. Only call `task_done` after auditing all changed production hunks, citing `[[obs-xxxxxx]]` for factual claims."""
 
 _RELOCATE_PROMPT = """You are a precise code location assistant. Given the unified diff and a review finding whose snippet could not be anchored verbatim, output ONLY a fenced code block containing the exact verbatim code lines from the diff or file that the finding refers to."""
 
@@ -467,61 +511,69 @@ def _normalize_citation_ids(raw_cites: Any) -> list[str]:
     return result
 
 
+def _serialized_messages_len(messages: list[dict[str, Any]]) -> int:
+    return len(json.dumps(messages, sort_keys=True, ensure_ascii=False, default=str))
+
+
 def _build_llm_messages_window(
     messages: list[dict[str, Any]],
-    max_old_tool_chars: int = 900,
-    max_old_preseed_chars: int = 12000,
+    *,
+    max_total_chars: int = 96000,
+    keep_recent_messages: int = 6,
 ) -> list[dict[str, Any]]:
-    """Compact earlier tool outputs and round-1 pre-seeded diffs to cut prompt tokens without mutating the ledger."""
-    last_assistant_idx = -1
-    for idx in range(len(messages) - 1, -1, -1):
-        if messages[idx].get("role") == "assistant":
-            last_assistant_idx = idx
-            break
-    marker = "\n\n### Pre-Seeded Diff Observations\n"
-    window: list[dict[str, Any]] = []
-    for idx, msg in enumerate(messages):
-        if msg.get("role") == "tool" and idx < last_assistant_idx:
-            content = str(msg.get("content") or "")
-            if len(content) > max_old_tool_chars:
-                copied = dict(msg)
-                copied["content"] = (
-                    content[:max_old_tool_chars]
-                    + "\n...[compacted; full excerpt retained in ledger]"
-                )
-                window.append(copied)
-                continue
-        if (
-            msg.get("role") == "user"
-            and last_assistant_idx >= 1
-            and idx < last_assistant_idx
-        ):
-            content = str(msg.get("content") or "")
-            pos = content.find(marker)
-            if pos >= 0:
-                body_start = pos + len(marker)
-                # Preserve any trailing section headers (e.g. Unseeded Large Files / Review Focus Override / round hint)
-                next_sec = content.find("\n\n### ", body_start)
-                if next_sec < 0:
-                    next_sec = content.find("\n\nYou have ", body_start)
-                body_end = next_sec if next_sec >= 0 else len(content)
-                preseed_body = content[body_start:body_end]
-                if len(preseed_body) > max_old_preseed_chars:
-                    obs_tags = _OBS_ID_TOKEN_RE.findall(preseed_body)
-                    tag_note = (
-                        f" (obs: {', '.join(dict.fromkeys(obs_tags))})" if obs_tags else ""
-                    )
-                    copied = dict(msg)
-                    copied["content"] = (
-                        content[:body_start]
-                        + preseed_body[:max_old_preseed_chars]
-                        + f"\n...[pre-seeded diff compacted after round 1{tag_note}; full hunks retained in ledger and via inspect_diff_hunks]"
-                        + content[body_end:]
-                    )
-                    window.append(copied)
-                    continue
-        window.append(msg)
-    return window
+    """
+    Strictly append-only / prefix-preserving message window for KV prompt-cache reuse.
+    Never mutates messages[0], messages[1], or earlier tool turns while within budget.
+    Only when total serialized size exceeds `max_total_chars` are overflow middle turns
+    folded into a single bridge summary while keeping the system/initial prefix intact
+    and without splitting assistant tool_calls from their matching tool responses.
+    """
+    if _serialized_messages_len(messages) <= max_total_chars or len(messages) <= 2 + keep_recent_messages:
+        return list(messages)
+
+    prefix = list(messages[:2])
+    tail_start = max(2, len(messages) - max(1, keep_recent_messages))
+    # Avoid splitting an assistant tool_calls message from its subsequent tool responses
+    while tail_start > 2 and messages[tail_start].get("role") == "tool":
+        tail_start -= 1
+    if tail_start <= 2:
+        return list(messages)
+
+    middle = messages[2:tail_start]
+    tail = list(messages[tail_start:])
+    if not middle:
+        return list(messages)
+
+    obs_tags: list[str] = []
+    tool_events: list[str] = []
+    for m in middle:
+        content = str(m.get("content") or "")
+        for tok in _OBS_ID_TOKEN_RE.findall(content):
+            if tok not in obs_tags:
+                obs_tags.append(tok)
+        if m.get("role") == "tool":
+            first_line = content.splitlines()[0][:120] if content else ""
+            if first_line:
+                tool_events.append(first_line)
+        elif m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
+            names = [
+                str((tc.get("function") or {}).get("name") or "")
+                for tc in m["tool_calls"]
+                if isinstance(tc, dict)
+            ]
+            names = [n for n in names if n]
+            if names:
+                tool_events.append(f"called {', '.join(names)}")
+
+    summary_lines = [
+        f"[Context overflow bridge: folded {len(middle)} earlier message(s) to preserve prompt budget.]"
+    ]
+    if obs_tags:
+        summary_lines.append("Observed ledger IDs: " + ", ".join(obs_tags[:40]))
+    if tool_events:
+        summary_lines.append("Summary: " + " | ".join(tool_events[:12]))
+    bridge = {"role": "user", "content": "\n".join(summary_lines)}
+    return [*prefix, bridge, *tail]
 
 
 def _compact_messages(messages: list[dict[str, Any]], max_content_chars: int = 16000) -> list[dict[str, Any]]:
@@ -817,6 +869,9 @@ class VeriPRAgent:
         llm_calls = 0
         prompt_tokens = 0
         completion_tokens = 0
+        cached_prompt_tokens = 0
+        cache_prefix_breaks = 0
+        prev_sent_messages: list[dict[str, Any]] | None = None
         total_tokens = 0
         checkpoints: list[TrajectoryStepCheckpoint] = list(preserved_checkpoints or [])
         next_step_idx = (checkpoints[-1].step_index + 1) if checkpoints else 0
@@ -926,7 +981,7 @@ class VeriPRAgent:
                         )
                         preseeded_blocks.append(f"[[{rec.obs_id}]]\n{chunk_text}")
                 elif self.preseed_diff_hunks:
-                    inline_budget = 8000
+                    inline_budget = 14000
                     for df in diff_files:
                         if df.is_binary:
                             continue
@@ -970,11 +1025,11 @@ class VeriPRAgent:
                         impact_section = ""
                 extra_focus = f"\n\n### Review Focus Override\n{prompt_override.strip()}" if prompt_override else ""
                 round_hint = (
-                    f"You have {self.max_rounds} rounds. Review the pre-seeded `[[obs-xxxxxx]]` diff observations directly, "
-                    "call `read_repo_file` or `search_codebase` only when needed to verify a concrete issue, "
-                    "submit confirmed issues via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` promptly (aim for 1-3 rounds)."
+                    f"You have {self.max_rounds} rounds. Audit every changed production hunk in the pre-seeded `[[obs-xxxxxx]]` diff observations "
+                    "and the `Dependency & Behavioral Impact Map`; call `read_repo_file`, `search_codebase`, or `trace_symbol_impact` whenever surrounding context or callers are needed. "
+                    "Submit every concrete bug or plausible regression via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` only after auditing all changed hunks."
                     if preseeded_blocks
-                    else f"You have {self.max_rounds} tool-calling rounds. In round 1, batch `inspect_diff_hunks` calls for ALL listed changed files together in parallel, submit any confirmed issues via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` as soon as done (aim for 2-4 rounds total)."
+                    else f"You have {self.max_rounds} tool-calling rounds. In round 1, batch `inspect_diff_hunks` calls for ALL listed changed files together in parallel, read surrounding context as needed, submit every concrete bug or plausible regression via `submit_finding` citing `[[obs-xxxxxx]]`, and call `task_done` only after auditing all changed hunks."
                 )
                 messages = [
                     {"role": "system", "content": _SYSTEM_PROMPT},
@@ -1031,21 +1086,50 @@ class VeriPRAgent:
                     )
 
                 round_started = time.perf_counter()
+                round_prompt_tokens = 0
+                round_completion_tokens = 0
+                round_cached_tokens = 0
                 round_tokens = 0
-                with trace_span("llm.agent_round", {"round": round_idx + 1, "grace": is_grace, "model": self.model}):
+                sent_messages = _build_llm_messages_window(messages)
+                prefix_preserved = True
+                if prev_sent_messages is not None:
+                    prev_len = len(prev_sent_messages)
+                    if len(sent_messages) < prev_len:
+                        prefix_preserved = False
+                    else:
+                        prefix_preserved = (
+                            json.dumps(sent_messages[:prev_len], sort_keys=True, ensure_ascii=False, default=str)
+                            == json.dumps(prev_sent_messages, sort_keys=True, ensure_ascii=False, default=str)
+                        )
+                    if not prefix_preserved:
+                        cache_prefix_breaks += 1
+                sent_canonical = json.dumps(sent_messages, sort_keys=True, ensure_ascii=False, default=str)
+                prefix_hash = hashlib.sha256(sent_canonical.encode("utf-8")).hexdigest()[:16]
+                prev_sent_messages = sent_messages
+                with trace_span(
+                    "llm.agent_round",
+                    {
+                        "round": round_idx + 1,
+                        "grace": is_grace,
+                        "model": self.model,
+                        "prefix_preserved": prefix_preserved,
+                        "prefix_hash": prefix_hash,
+                    },
+                ):
                     _emit({"stage": "round", "round": round_idx + 1, "grace": is_grace})
                     resp = self.backend.create_completion(
                         model=self.model,
-                        messages=_build_llm_messages_window(messages),
+                        messages=sent_messages,
                         tools=active_tools,
                     )
                     llm_calls += 1
                     _raise_if_cancelled(should_stop)
                     usage = getattr(resp, "usage", None)
                     if usage is not None:
-                        p_tok, c_tok, round_tokens = _usage_counts(usage)
-                        prompt_tokens += p_tok
-                        completion_tokens += c_tok
+                        round_prompt_tokens, round_completion_tokens, round_tokens, round_cached_tokens = _usage_details(usage)
+                        prompt_tokens += round_prompt_tokens
+                        completion_tokens += round_completion_tokens
+                        cached_prompt_tokens += round_cached_tokens
                         total_tokens += round_tokens
 
                 msg = resp.choices[0].message
@@ -1092,7 +1176,16 @@ class VeriPRAgent:
                             messages_snapshot=last_valid_messages,
                             tokens=round_tokens,
                             duration_ms=round_dur_ms,
-                            attributes={"round": round_idx + 1, "next_round": round_idx + 1, "tool_calls": 0},
+                            attributes={
+                                "round": round_idx + 1,
+                                "next_round": round_idx + 1,
+                                "tool_calls": 0,
+                                "prompt_tokens": round_prompt_tokens,
+                                "completion_tokens": round_completion_tokens,
+                                "cached_tokens": round_cached_tokens,
+                                "prefix_preserved": prefix_preserved,
+                                "prefix_hash": prefix_hash,
+                            },
                         )
                     )
                     next_step_idx += 1
@@ -1120,6 +1213,11 @@ class VeriPRAgent:
                             "round": round_idx + 1,
                             "next_round": round_idx + 1,
                             "tool_calls": len(tool_calls),
+                            "prompt_tokens": round_prompt_tokens,
+                            "completion_tokens": round_completion_tokens,
+                            "cached_tokens": round_cached_tokens,
+                            "prefix_preserved": prefix_preserved,
+                            "prefix_hash": prefix_hash,
                         },
                     )
                 )
@@ -1204,7 +1302,12 @@ class VeriPRAgent:
                             done = True
                         else:
                             out = f"Error: unknown tool {name}"
-                    messages.append({"role": "tool", "tool_call_id": tc.id, "content": out})
+                    bounded_out = (
+                        out
+                        if len(out) <= 4800
+                        else out[:4800] + "\n...[bounded at insertion; full excerpt retained in ledger]"
+                    )
+                    messages.append({"role": "tool", "tool_call_id": tc.id, "content": bounded_out})
                     obs_after = ledger.all_records()
                     new_obs_id = obs_after[-1].obs_id if len(obs_after) > obs_before else ""
                     new_obs_ok = obs_after[-1].ok if len(obs_after) > obs_before else True
@@ -1481,8 +1584,16 @@ class VeriPRAgent:
                 llm_calls=llm_calls,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
+                cached_prompt_tokens=cached_prompt_tokens,
+                cache_prefix_breaks=cache_prefix_breaks,
+                prompt_cache_hit_ratio=round(cached_prompt_tokens / prompt_tokens, 4) if prompt_tokens > 0 else 0.0,
                 total_tokens=total_tokens,
-                estimated_cost_usd=estimate_llm_cost_usd(self.model, prompt_tokens, completion_tokens),
+                estimated_cost_usd=estimate_llm_cost_usd(
+                    self.model,
+                    prompt_tokens,
+                    completion_tokens,
+                    cached_prompt_tokens=cached_prompt_tokens,
+                ),
                 duration_ms=round((time.perf_counter() - started) * 1000, 2),
             )
             root_span.set_attribute("veripr.verified_count", metrics.verified_count)
@@ -1491,6 +1602,9 @@ class VeriPRAgent:
             root_span.set_attribute("veripr.fact_check_status", fact_check_status)
             root_span.set_attribute("veripr.prompt_tokens", metrics.prompt_tokens)
             root_span.set_attribute("veripr.completion_tokens", metrics.completion_tokens)
+            root_span.set_attribute("veripr.cached_prompt_tokens", metrics.cached_prompt_tokens)
+            root_span.set_attribute("veripr.cache_prefix_breaks", metrics.cache_prefix_breaks)
+            root_span.set_attribute("veripr.prompt_cache_hit_ratio", metrics.prompt_cache_hit_ratio)
             root_span.set_attribute("veripr.total_tokens", metrics.total_tokens)
             root_span.set_attribute("veripr.estimated_cost_usd", metrics.estimated_cost_usd)
 
