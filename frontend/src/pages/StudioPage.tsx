@@ -2786,6 +2786,16 @@ export default function StudioPage() {
                         <div><div className="ocr-stat-label">Avg Groundedness</div><div className="ocr-stat-value">{Number(run.metrics.avg_groundedness || 0).toFixed(2)}</div></div>
                         <div><div className="ocr-stat-label">Total Tokens</div><div className="ocr-stat-value">{Number(run.metrics.total_tokens || 0).toLocaleString()}</div></div>
                         <div><div className="ocr-stat-label">LLM Calls</div><div className="ocr-stat-value">{Number(run.metrics.llm_calls || 0)}</div></div>
+                        <div title={`${Number(run.metrics.cached_prompt_tokens || 0).toLocaleString()} cached / ${Number(run.metrics.prompt_tokens || 0).toLocaleString()} prompt tokens`}>
+                          <div className="ocr-stat-label">KV Cache Hit</div>
+                          <div className="ocr-stat-value">{Math.round(Number(run.metrics.prompt_cache_hit_ratio || 0) * 100)}%</div>
+                        </div>
+                        <div>
+                          <div className="ocr-stat-label">Prefix Breaks</div>
+                          <div className={`ocr-stat-value ${Number(run.metrics.cache_prefix_breaks || 0) > 0 ? 'danger' : 'accent'}`}>
+                            {Number(run.metrics.cache_prefix_breaks || 0)}
+                          </div>
+                        </div>
                       </div>
                     </div>
 

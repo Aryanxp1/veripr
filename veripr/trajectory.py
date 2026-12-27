@@ -39,6 +39,9 @@ _ALLOWED_SQL_HEADS = {
     "MINE",
     "STATS",
 }
+_OWNED_PRESET_IDS = frozenset(
+    {"trace_spans", "show_tree", "show_timeline", "trace_scores", "analyze_cache"}
+)
 _FORBIDDEN_SQL_TOKENS = re.compile(
     r"\b(DROP|DELETE|TRUNCATE|ALTER|INSERT|UPDATE|CREATE|REPLACE|VACUUM|RESTORE|COMPACT|MERGE|COPY|EXPORT|IMPORT|ATTACH|DETACH|PRAGMA|CALL|EXEC|EXECUTE|GRANT|REVOKE|LOAD|INSTALL|SET|CHECKPOINT|OUTFILE|DUMPFILE)\b",
     re.IGNORECASE,
@@ -343,6 +346,71 @@ class VeriPRTrajectLayer:
         finally:
             client.close()
 
+    def analyze_run_cache(self, run: ReviewRun) -> dict[str, Any]:
+        """Return owner-scoped per-round KV-cache metrics for a run, enriched by TrajectDB when reachable."""
+        trace_id = canonical_trace_id(run.trace_id, run.run_id)
+        turns: list[dict[str, Any]] = []
+        for cp in run.checkpoints:
+            if cp.kind != "LLM":
+                continue
+            attrs = cp.attributes or {}
+            turns.append(
+                {
+                    "round": int(attrs.get("round", cp.step_index)),
+                    "step_index": int(cp.step_index),
+                    "prompt_tokens": int(attrs.get("prompt_tokens", cp.tokens or 0)),
+                    "completion_tokens": int(attrs.get("completion_tokens", 0)),
+                    "cached_tokens": int(attrs.get("cached_tokens", 0)),
+                    "prefix_preserved": bool(attrs.get("prefix_preserved", True)),
+                    "prefix_hash": str(attrs.get("prefix_hash") or ""),
+                }
+            )
+        payload: dict[str, Any] = {
+            "run_id": run.run_id,
+            "owner_id": run.owner_id or "local",
+            "trace_id": trace_id,
+            "prompt_tokens": int(run.metrics.prompt_tokens or 0),
+            "completion_tokens": int(run.metrics.completion_tokens or 0),
+            "cached_prompt_tokens": int(run.metrics.cached_prompt_tokens or 0),
+            "cache_prefix_breaks": int(run.metrics.cache_prefix_breaks or 0),
+            "prompt_cache_hit_ratio": float(run.metrics.prompt_cache_hit_ratio or 0.0),
+            "turns": turns,
+            "trajectdb_reachable": False,
+            "trajectdb_cache_analysis": None,
+            "trajectdb_error": "",
+        }
+        if not self.sdk_available():
+            payload["trajectdb_error"] = "trajectdb SDK not installed"
+            return payload
+        try:
+            sql = f"ANALYZE CACHE '{_safe_sql_literal(trace_id)}'"
+            payload["trajectdb_cache_analysis"] = self.query_sql(sql)
+            payload["trajectdb_reachable"] = True
+        except Exception as exc:
+            payload["trajectdb_error"] = f"{type(exc).__name__}: {exc}"
+        return payload
+
+    def run_owned_preset_query(self, run: ReviewRun, preset_id: str) -> dict[str, Any]:
+        """Execute a server-generated, trace-pinned read-only TrajectDB preset strictly for an owned run."""
+        cleaned = (preset_id or "").strip()
+        if cleaned not in _OWNED_PRESET_IDS:
+            allowed = ", ".join(sorted(_OWNED_PRESET_IDS))
+            raise ValueError(f"Unsupported owner-scoped preset_id {preset_id!r}; allowed: {allowed}.")
+        trace_id = canonical_trace_id(run.trace_id, run.run_id)
+        presets = preset_sql_queries(trace_id=trace_id)
+        sql = next((p["sql"] for p in presets if p.get("id") == cleaned), "")
+        if not sql:
+            raise ValueError(f"Preset SQL not available for {cleaned!r}.")
+        result = self.query_sql(sql)
+        return {
+            "run_id": run.run_id,
+            "owner_id": run.owner_id or "local",
+            "trace_id": trace_id,
+            "preset_id": cleaned,
+            "sql": sql,
+            "result": result,
+        }
+
     def create_replay_checkpoint(self, trace_id: str, step_index: int) -> dict[str, Any]:
         if not self.sdk_available():
             return {"ok": False, "error": "trajectdb SDK not installed", "suggested_fork_trace_id": ""}
@@ -394,6 +462,7 @@ class VeriPRTrajectLayer:
             "output_text": (run.summary_markdown or "")[:2000],
             "attributes": {
                 "run_id": run.run_id,
+                "owner_id": run.owner_id or "local",
                 "repo_id": repo_id,
                 "repo_name": repo_name,
                 "repo_path": run.repo_path,
@@ -457,6 +526,7 @@ class VeriPRTrajectLayer:
                     "output_text": cp.label,
                     "attributes": {
                         "run_id": run.run_id,
+                        "owner_id": run.owner_id or "local",
                         "branch_name": branch_name,
                         "obs_count": cp.obs_count,
                         "candidate_count": cp.candidate_count,
@@ -492,7 +562,7 @@ class VeriPRTrajectLayer:
                     "end_ns": cursor_ns + 500_000,
                     "status": "OK" if obs.ok else "ERROR",
                     "status_message": obs.error_class,
-                    "attributes": {"run_id": run.run_id, "obs_id": obs.obs_id, "branch_name": branch_name},
+                    "attributes": {"run_id": run.run_id, "owner_id": run.owner_id or "local", "obs_id": obs.obs_id, "branch_name": branch_name},
                 }
                 spans.append(sp_dict)
                 cursor_ns += 600_000
@@ -520,6 +590,7 @@ class VeriPRTrajectLayer:
                     "output_text": f"[{finding.status}] {finding.title} ({finding.path}:{finding.anchor.start_line})",
                     "attributes": {
                         "run_id": run.run_id,
+                        "owner_id": run.owner_id or "local",
                         "branch_name": branch_name,
                         "finding_id": finding.id,
                         "path": finding.path,

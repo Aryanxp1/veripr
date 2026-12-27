@@ -170,6 +170,10 @@ class TrajectQueryRequest(BaseModel):
     sql: str = Field(..., min_length=1)
 
 
+class OwnedTrajectoryPresetRequest(BaseModel):
+    preset_id: str = Field(..., min_length=1, max_length=64)
+
+
 class BranchReviewRequest(BaseModel):
     from_step: int = Field(default=0, ge=0)
     branch_name: str | None = None
@@ -874,6 +878,30 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         return VeriPRTrajectLayer(timeout=2.0).get_timeline(run, memory)
+
+    @app.get("/api/trajectories/{run_id}/cache")
+    def trajectory_cache_analysis(run_id: str, request: Request) -> dict[str, object]:
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        return VeriPRTrajectLayer(timeout=2.0).analyze_run_cache(run)
+
+    @app.post("/api/trajectories/{run_id}/preset")
+    def trajectory_owned_preset(
+        run_id: str,
+        req: OwnedTrajectoryPresetRequest,
+        request: Request,
+    ) -> dict[str, object]:
+        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        layer = VeriPRTrajectLayer(timeout=3.0)
+        try:
+            return layer.run_owned_preset_query(run, req.preset_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @app.post("/api/trajectories/{run_id}/branch")
     def branch_trajectory(run_id: str, req: BranchReviewRequest, request: Request) -> dict[str, object]:
