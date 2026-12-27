@@ -36,8 +36,9 @@ from .reporting import (
 from .paths import candidate_db_paths
 from .rules import scaffold_repo_rules
 from .sandbox import docker_daemon_available, verify_patch_in_sandbox
+from .security import is_public_deployment
 from .telemetry import flush_telemetry, init_telemetry
-from .trajectory import VeriPRTrajectLayer, run_counterfactual_demo
+from .trajectory import VeriPRTrajectLayer, run_counterfactual_demo, trajectdb_binary_path
 
 _PROVIDER_PRESETS = {
     "openrouter": {
@@ -785,6 +786,25 @@ def _open_browser_when_ready(url: str, health_url: str, timeout_s: float = 15.0)
         time.sleep(0.25)
 
 
+def _maybe_autostart_trajectdb(args: argparse.Namespace) -> dict[str, object] | None:
+    if getattr(args, "no_trajectdb", False):
+        return None
+    if is_public_deployment():
+        return None
+    env_flag = os.getenv("VERIPR_AUTO_START_TRAJECTDB", "1").strip().lower()
+    if env_flag in ("0", "false", "no"):
+        return None
+    if "PYTEST_CURRENT_TEST" in os.environ and env_flag != "force":
+        return None
+    if trajectdb_binary_path() is None:
+        return None
+    try:
+        layer = VeriPRTrajectLayer()
+        return layer.start_server()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -827,9 +847,16 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         return 1
 
     app = create_app(db_path=args.db)
+    tdb_res = _maybe_autostart_trajectdb(args)
     print(f"VeriPR Studio:       {studio_url}")
     print(f"TrajectDB Explorer:  http://{browser_host}:{port}/observatory")
     print(f"Health Check:        {health_url}")
+    if tdb_res is not None:
+        if tdb_res.get("ok"):
+            state_note = "already running" if tdb_res.get("already_running") else "auto-started"
+            print(f"TrajectDB Engine:    http://127.0.0.1:4318 ({state_note})")
+        else:
+            print(f"TrajectDB auto-start skipped: {tdb_res.get('error', 'unknown error')}", file=sys.stderr)
     unlock_code = getattr(app.state, "local_ui_unlock_code", "")
     open_url = studio_url
     if unlock_code:
@@ -1324,6 +1351,7 @@ def main(argv: list[str] | None = None) -> int:
     p_srv.add_argument("--port", type=int, default=8787)
     p_srv.add_argument("--open", action="store_true", help="Open VeriPR Studio in your default browser once ready")
     p_srv.add_argument("--no-open", action="store_true", help="Do not open a browser window")
+    p_srv.add_argument("--no-trajectdb", action="store_true", help="Do not auto-start the local TrajectDB engine alongside Studio")
     p_srv.set_defaults(func=_cmd_serve)
 
     p_vw = sub.add_parser("viewer", help="Alias for serve")
@@ -1331,6 +1359,7 @@ def main(argv: list[str] | None = None) -> int:
     p_vw.add_argument("--port", type=int, default=8787)
     p_vw.add_argument("--open", action="store_true", help="Open VeriPR Studio in your default browser once ready")
     p_vw.add_argument("--no-open", action="store_true", help="Do not open a browser window")
+    p_vw.add_argument("--no-trajectdb", action="store_true", help="Do not auto-start the local TrajectDB engine alongside Studio")
     p_vw.set_defaults(func=_cmd_serve)
 
     p_ev = sub.add_parser("eval", help="Run the 24-candidate gate suite, --e2e synthetic PRs, or --public-prs 20+ real OSS PR benchmark")

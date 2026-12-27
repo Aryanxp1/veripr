@@ -101,8 +101,11 @@ def test_render_github_step_summary_contains_verified_and_quarantined() -> None:
 
 def test_install_hook_chains_backup_is_idempotent_and_uninstalls(tmp_path: Path, capsys) -> None:
     repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "config", "--local", "core.hooksPath", ".git/hooks"], cwd=str(repo), check=True, capture_output=True)
     hooks_dir = repo / ".git" / "hooks"
-    hooks_dir.mkdir(parents=True)
+    hooks_dir.mkdir(parents=True, exist_ok=True)
     hook = hooks_dir / "pre-commit"
     original_content = "#!/bin/sh\necho custom-hook\n"
     hook.write_text(original_content, encoding="utf-8")

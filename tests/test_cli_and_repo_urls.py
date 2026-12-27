@@ -137,3 +137,39 @@ def test_scan_mode_and_cli_full_workflow(tmp_path: Path, capsys) -> None:
     subprocess.run(["git", "commit", "-m", "add ci and src"], cwd=str(repo), check=True, capture_output=True)
     prioritized, _ = load_git_diff(repo, mode="scan", max_files=2)
     assert all(f.display_path.endswith(".py") for f in prioritized)
+
+
+def test_maybe_autostart_trajectdb_guards(tmp_path: Path, monkeypatch) -> None:
+    import argparse
+
+    import veripr.cli as cli_mod
+
+    called = 0
+
+    class FakeLayer:
+        def start_server(self) -> dict[str, object]:
+            nonlocal called
+            called += 1
+            return {"ok": True, "already_running": False}
+
+    monkeypatch.setattr(cli_mod, "trajectdb_binary_path", lambda: tmp_path / "trajectdb.exe")
+    monkeypatch.setattr(cli_mod, "VeriPRTrajectLayer", FakeLayer)
+
+    monkeypatch.setenv("VERIPR_AUTO_START_TRAJECTDB", "force")
+    monkeypatch.delenv("VERIPR_PUBLIC_DEPLOY", raising=False)
+    assert cli_mod._maybe_autostart_trajectdb(argparse.Namespace(no_trajectdb=True)) is None
+    assert called == 0
+
+    monkeypatch.setenv("VERIPR_AUTO_START_TRAJECTDB", "0")
+    assert cli_mod._maybe_autostart_trajectdb(argparse.Namespace(no_trajectdb=False)) is None
+    assert called == 0
+
+    monkeypatch.setenv("VERIPR_AUTO_START_TRAJECTDB", "force")
+    monkeypatch.setenv("VERIPR_PUBLIC_DEPLOY", "1")
+    assert cli_mod._maybe_autostart_trajectdb(argparse.Namespace(no_trajectdb=False)) is None
+    assert called == 0
+
+    monkeypatch.delenv("VERIPR_PUBLIC_DEPLOY", raising=False)
+    res = cli_mod._maybe_autostart_trajectdb(argparse.Namespace(no_trajectdb=False))
+    assert res == {"ok": True, "already_running": False}
+    assert called == 1

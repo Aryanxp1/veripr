@@ -378,7 +378,7 @@ def evaluate_finding(
                     omission_conflict = f"claim asserts missing `{kw}`, which is explicitly assigned in quoted code"
                     break
 
-        turing_rejected = (
+        turing_rejected = (not eval_errored) and (
             (fi_consistent < 0.35)
             if fi_consistent is not None
             else (effective_engine == "turing" and fi_ground < 0.35)

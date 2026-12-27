@@ -298,6 +298,7 @@ def test_non_429_turing_error_fails_closed_as_unverified(monkeypatch: pytest.Mon
     assert verdict.check_label == "unverified"
     assert verdict.verification_status == "unavailable"
     assert verdict.passed is False
+    assert "flagged factual contradiction" not in " ".join(verdict.reasons)
 
 
 def test_citation_excerpt_grounding_and_ambiguous_in_file_anchor() -> None:
