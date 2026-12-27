@@ -21,6 +21,7 @@ _WEBAUTHN_FLAG_UV = 0x04
 _WEBAUTHN_FLAG_AT = 0x40
 _FIDO_AAGUID_OID = x509.ObjectIdentifier("1.3.6.1.4.1.45724.1.1.4")
 _APPLE_ANON_ATT_OID = x509.ObjectIdentifier("1.2.840.113635.100.8.2")
+_ANDROID_KEY_ATT_OID = x509.ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17")
 _MAX_X5C_CHAIN_LEN = 8
 
 ALLOWED_CONFIRMATION_METHODS = frozenset({"biometric", "hardware_key"})
@@ -537,6 +538,161 @@ def _extract_apple_nonce_from_cert(leaf: x509.Certificate) -> bytes:
     return nonce_bytes
 
 
+def _der_read_tlv_full(buf: bytes, pos: int) -> tuple[int, bool, int, bytes, int]:
+    """Strictly parse a definite-length ASN.1 DER TLV supporting high-tag-number form (e.g. [600], [702])."""
+    if pos + 2 > len(buf):
+        raise ValueError("Truncated ASN.1 DER TLV header.")
+    first = buf[pos]
+    tag_class = first & 0xC0
+    constructed = bool(first & 0x20)
+    idx = pos + 1
+    low = first & 0x1F
+    if low == 0x1F:
+        tag_num = 0
+        count = 0
+        while True:
+            if idx >= len(buf) or count >= 4:
+                raise ValueError("Invalid or truncated ASN.1 DER high tag number.")
+            b = buf[idx]
+            idx += 1
+            if count == 0 and b == 0x80:
+                raise ValueError("Non-minimal ASN.1 DER high tag encoding.")
+            tag_num = (tag_num << 7) | (b & 0x7F)
+            count += 1
+            if not (b & 0x80):
+                break
+    else:
+        tag_num = low
+    if idx >= len(buf):
+        raise ValueError("Truncated ASN.1 DER length.")
+    length_byte = buf[idx]
+    idx += 1
+    if length_byte & 0x80:
+        num_len_bytes = length_byte & 0x7F
+        if num_len_bytes == 0 or num_len_bytes > 4 or idx + num_len_bytes > len(buf):
+            raise ValueError("Invalid or indefinite ASN.1 DER length.")
+        length = int.from_bytes(buf[idx : idx + num_len_bytes], "big")
+        idx += num_len_bytes
+    else:
+        length = length_byte
+    end = idx + length
+    if end > len(buf):
+        raise ValueError("Truncated ASN.1 DER TLV value.")
+    return tag_class, constructed, tag_num, buf[idx:end], end
+
+
+def _der_read_int(raw: bytes, *, expected_tag: int = 0x02) -> int:
+    tag, val, end = _der_read_tlv(raw, 0)
+    if tag != expected_tag or end != len(raw) or not val:
+        raise ValueError(f"Expected ASN.1 tag 0x{expected_tag:02x} integer value.")
+    return int.from_bytes(val, "big", signed=True)
+
+
+def _der_read_int_set(raw: bytes) -> set[int]:
+    tag, body, end = _der_read_tlv(raw, 0)
+    if tag != 0x31 or end != len(raw):
+        raise ValueError("Expected ASN.1 SET OF INTEGER.")
+    values: set[int] = set()
+    pos = 0
+    while pos < len(body):
+        itag, ival, pos = _der_read_tlv(body, pos)
+        if itag != 0x02 or not ival:
+            raise ValueError("Malformed INTEGER inside ASN.1 SET.")
+        values.add(int.from_bytes(ival, "big", signed=True))
+    return values
+
+
+def _parse_android_auth_list(seq_body: bytes) -> dict[int, bytes]:
+    tags: dict[int, bytes] = {}
+    pos = 0
+    while pos < len(seq_body):
+        tag_class, constructed, tag_num, val, pos = _der_read_tlv_full(seq_body, pos)
+        if tag_class != 0x80 or not constructed:
+            raise ValueError("Android KeyDescription AuthorizationList entry must be explicit context-specific.")
+        tags[tag_num] = val
+    return tags
+
+
+def _extract_android_key_attestation_fields(leaf: x509.Certificate) -> tuple[bytes, dict[int, bytes], dict[int, bytes]]:
+    """Strictly parse Android Key Attestation KeyDescription (OID 1.3.6.1.4.1.11129.2.1.17)."""
+    try:
+        ext_val = leaf.extensions.get_extension_for_oid(_ANDROID_KEY_ATT_OID).value
+    except x509.ExtensionNotFound as exc:
+        raise ValueError("Android Key Attestation leaf certificate missing OID 1.3.6.1.4.1.11129.2.1.17.") from exc
+    raw = getattr(ext_val, "value", b"")
+    if not isinstance(raw, bytes) or not raw:
+        raise ValueError("Android Key Attestation extension has empty value.")
+
+    seq_cls, seq_cons, seq_num, seq_body, seq_end = _der_read_tlv_full(raw, 0)
+    if seq_cls != 0x00 or not seq_cons or seq_num != 0x10 or seq_end != len(raw):
+        raise ValueError("Android KeyDescription must be an ASN.1 SEQUENCE.")
+
+    pos = 0
+    # attestationVersion (INT), attestationSecurityLevel (ENUM), keymasterVersion (INT), keymasterSecurityLevel (ENUM)
+    for expected_tag in (0x02, 0x0A, 0x02, 0x0A):
+        t, _, pos = _der_read_tlv(seq_body, pos)
+        if t != expected_tag:
+            raise ValueError(f"Malformed Android KeyDescription header (expected tag 0x{expected_tag:02x}).")
+    # attestationChallenge (OCTET STRING)
+    ch_tag, att_challenge, pos = _der_read_tlv(seq_body, pos)
+    if ch_tag != 0x04:
+        raise ValueError("Android KeyDescription attestationChallenge must be an OCTET STRING.")
+    # uniqueId (OCTET STRING)
+    uid_tag, _, pos = _der_read_tlv(seq_body, pos)
+    if uid_tag != 0x04:
+        raise ValueError("Android KeyDescription uniqueId must be an OCTET STRING.")
+    # softwareEnforced (SEQUENCE), teeEnforced (SEQUENCE)
+    sw_cls, sw_cons, sw_num, sw_body, pos = _der_read_tlv_full(seq_body, pos)
+    if sw_cls != 0x00 or not sw_cons or sw_num != 0x10:
+        raise ValueError("Android KeyDescription softwareEnforced must be a SEQUENCE.")
+    tee_cls, tee_cons, tee_num, tee_body, pos = _der_read_tlv_full(seq_body, pos)
+    if tee_cls != 0x00 or not tee_cons or tee_num != 0x10 or pos != len(seq_body):
+        raise ValueError("Android KeyDescription teeEnforced must be a SEQUENCE.")
+
+    return att_challenge, _parse_android_auth_list(sw_body), _parse_android_auth_list(tee_body)
+
+
+def _verify_android_key_attestation(
+    *,
+    x5c_raw: Any,
+    stmt_alg: Any,
+    stmt_sig: Any,
+    auth_data: bytes,
+    client_data_bytes: bytes,
+    pub: Any,
+    alg: str,
+    trusted_roots: list[x509.Certificate],
+) -> str:
+    """Verify a W3C WebAuthn android-key attestation statement against configured trusted root CAs."""
+    if not isinstance(stmt_sig, bytes) or not stmt_sig:
+        raise ValueError("Invalid android-key attestation signature.")
+    expected_cose_alg = {"ES256": -7, "EdDSA": -8, "RS256": -257}.get(alg)
+    if stmt_alg != expected_cose_alg:
+        raise ValueError(f"Android key attestation alg {stmt_alg!r} does not match credential alg {alg!r}.")
+
+    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="android-key")
+    if _public_key_to_pem(leaf.public_key()) != _public_key_to_pem(pub):
+        raise ValueError("Android key attestation leaf certificate public key does not match attested credential key.")
+
+    client_data_hash = hashlib.sha256(client_data_bytes).digest()
+    signed_data = auth_data + client_data_hash
+    try:
+        _verify_raw_signature(leaf.public_key(), alg, signed_data, stmt_sig)
+    except InvalidSignature as exc:
+        raise ValueError("Invalid android-key attestation signature.") from exc
+
+    att_challenge, sw_tags, tee_tags = _extract_android_key_attestation_fields(leaf)
+    if not hmac.compare_digest(att_challenge, client_data_hash):
+        raise ValueError("Android key attestationChallenge mismatch against clientDataHash.")
+    if 600 in sw_tags or 600 in tee_tags:
+        raise ValueError("Android key attestation rejected: allApplications tag [600] must not be set.")
+    if 702 not in tee_tags or _der_read_int(tee_tags[702]) != 0:
+        raise ValueError("Android key attestation rejected: teeEnforced origin [702] must be KM_ORIGIN_GENERATED (0).")
+    if 1 not in tee_tags or 2 not in _der_read_int_set(tee_tags[1]):
+        raise ValueError("Android key attestation rejected: teeEnforced purpose [1] must include KM_PURPOSE_SIGN (2).")
+    return "android_key_x5c"
+
+
 def _verify_apple_attestation(
     *,
     x5c_raw: Any,
@@ -674,13 +830,26 @@ def verify_webauthn_registration(
             trusted_roots=trusted_roots,
         )
         hw_attested = True
+    elif fmt == "android-key":
+        trusted_roots = load_trusted_attestation_roots(trusted_roots_pem)
+        attestation_format = _verify_android_key_attestation(
+            x5c_raw=att_stmt.get("x5c"),
+            stmt_alg=att_stmt.get("alg"),
+            stmt_sig=att_stmt.get("sig"),
+            auth_data=auth_data,
+            client_data_bytes=client_data_bytes,
+            pub=pub,
+            alg=alg,
+            trusted_roots=trusted_roots,
+        )
+        hw_attested = True
     else:
         raise ValueError(f"Unsupported WebAuthn attestation format: {fmt!r}.")
 
     must_have_hw = bool(require_hardware_attestation) or os.getenv("VERIPR_WEBAUTHN_REQUIRE_HARDWARE_ATTESTATION") == "1"
     if must_have_hw and not hw_attested:
         raise ValueError(
-            "Hardware-attested WebAuthn credential (packed x5c, fido-u2f, or apple x5c anchored to trusted root CAs) is required by policy."
+            "Hardware-attested WebAuthn credential (packed x5c, fido-u2f, apple x5c, or android-key x5c anchored to trusted root CAs) is required by policy."
         )
 
     out_cred_id = b64url_encode(cred_id_bytes)

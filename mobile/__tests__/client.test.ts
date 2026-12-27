@@ -1,4 +1,4 @@
-jest.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+jest.mock('react-native', () => ({ Platform: { OS: 'android' }, NativeModules: {} }));
 jest.mock('expo-local-authentication', () => ({
   hasHardwareAsync: jest.fn(async () => false),
   isEnrolledAsync: jest.fn(async () => false),
@@ -16,8 +16,11 @@ import { canApplyPatch, parsePairingInput, VeriPRCloudClient } from '../src/api/
 import {
   ed25519PublicKeyToPem,
   generateAndStoreBiometricApprovalKey,
+  getActiveMobileApprovalKeySecurityProfile,
   getMobileApprovalKeySecurityProfile,
   requireBiometricHardware,
+  signApprovalWithBiometric,
+  type NativeHardwareKeystoreBridge,
 } from '../src/security/approvalKey';
 import type { SyncedFindingSummary } from '../src/types/contracts';
 
@@ -157,5 +160,61 @@ describe('VeriPR mobile client & fail-closed guards', () => {
         keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY,
       }),
     );
+  });
+
+  test('optional native hardware keystore bridge enables non-exportable ES256 signing without touching SecureStore', async () => {
+    const fakeBridge: NativeHardwareKeystoreBridge = {
+      getCapabilities: jest.fn(async () => ({
+        hardwareBacked: true,
+        nonExportable: true,
+        strongBox: true,
+        secureEnclave: false,
+        algorithm: 'ES256' as const,
+      })),
+      generateSigningKey: jest.fn(async () => ({
+        publicKeyPem: '-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----',
+        algorithm: 'ES256' as const,
+      })),
+      signWithBiometric: jest.fn(async () => ({ signatureB64Url: 'MEUCIQ-fake-sig' })),
+    };
+
+    const activeProfile = await getActiveMobileApprovalKeySecurityProfile(fakeBridge);
+    expect(activeProfile.storageTier).toBe('os_hardware_keystore_non_exportable');
+    expect(activeProfile.hardwareBacked).toBe(true);
+    expect(activeProfile.nonExportable).toBe(true);
+    expect(activeProfile.algorithm).toBe('ES256');
+
+    (SecureStore.setItemAsync as jest.Mock).mockClear();
+    (LocalAuthentication.hasHardwareAsync as jest.Mock).mockResolvedValueOnce(true);
+    (LocalAuthentication.isEnrolledAsync as jest.Mock).mockResolvedValueOnce(true);
+    const keyRes = await generateAndStoreBiometricApprovalKey(fakeBridge);
+    expect(keyRes.algorithm).toBe('ES256');
+    expect(keyRes.securityProfile.hardwareBacked).toBe(true);
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+
+    (LocalAuthentication.hasHardwareAsync as jest.Mock).mockResolvedValueOnce(true);
+    (LocalAuthentication.isEnrolledAsync as jest.Mock).mockResolvedValueOnce(true);
+    const proof = await signApprovalWithBiometric('{"v":1}', 'cred-hw-1', 'Approve patch', fakeBridge);
+    expect(proof).toEqual({
+      proof_type: 'device_key',
+      credential_id: 'cred-hw-1',
+      signature_b64: 'MEUCIQ-fake-sig',
+      user_presence_confirmed: true,
+      confirmation_method: 'biometric',
+    });
+
+    // Fail closed if native signing returns empty signature
+    (fakeBridge.signWithBiometric as jest.Mock).mockResolvedValueOnce({ signatureB64Url: '' });
+    (LocalAuthentication.hasHardwareAsync as jest.Mock).mockResolvedValueOnce(true);
+    (LocalAuthentication.isEnrolledAsync as jest.Mock).mockResolvedValueOnce(true);
+    await expect(
+      signApprovalWithBiometric('{"v":1}', 'cred-hw-1', 'Approve patch', fakeBridge),
+    ).rejects.toThrow(/empty signature/i);
+
+    // Absent bridge still falls back honestly to exportable JS SecureStore profile
+    const defaultProfile = await getActiveMobileApprovalKeySecurityProfile(null);
+    expect(defaultProfile.hardwareBacked).toBe(false);
+    expect(defaultProfile.nonExportable).toBe(false);
+    expect(defaultProfile.algorithm).toBe('EdDSA');
   });
 });

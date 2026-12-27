@@ -2,21 +2,47 @@ import * as ed from '@noble/ed25519';
 import { sha512 } from '@noble/hashes/sha512';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
+import { NativeModules } from 'react-native';
 
 ed.etc.sha512Sync = (...m) => sha512(ed.etc.concatBytes(...m));
 
 const APPROVAL_PRIV_KEY_SLOT = 'veripr_approval_ed25519_priv_hex';
+const NATIVE_KEY_ALIAS = 'veripr.approval.p256.v1';
 const ED25519_SPKI_PREFIX = new Uint8Array([
   0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ]);
 
+export type MobileApprovalStorageTier =
+  | 'os_hardware_keystore_non_exportable'
+  | 'os_secure_store_exportable_js';
+
+export type MobileApprovalAlgorithm = 'ES256' | 'EdDSA';
+
 export interface MobileApprovalKeySecurityProfile {
-  storageTier: 'os_secure_store_exportable_js';
-  algorithm: 'EdDSA';
-  hardwareBacked: false;
-  nonExportable: false;
+  storageTier: MobileApprovalStorageTier;
+  algorithm: MobileApprovalAlgorithm;
+  hardwareBacked: boolean;
+  nonExportable: boolean;
   biometricPromptEnforced: true;
   platformLimitations: string[];
+}
+
+export interface NativeHardwareKeystoreCapabilities {
+  hardwareBacked: boolean;
+  nonExportable: boolean;
+  strongBox?: boolean;
+  secureEnclave?: boolean;
+  algorithm?: 'ES256';
+}
+
+export interface NativeHardwareKeystoreBridge {
+  getCapabilities(): Promise<NativeHardwareKeystoreCapabilities>;
+  generateSigningKey(alias: string): Promise<{ publicKeyPem: string; algorithm: 'ES256' }>;
+  signWithBiometric(
+    alias: string,
+    messageB64: string,
+    promptMessage: string,
+  ): Promise<{ signatureB64Url: string }>;
 }
 
 export const MOBILE_APPROVAL_KEY_SECURITY_PROFILE: MobileApprovalKeySecurityProfile = {
@@ -32,11 +58,70 @@ export const MOBILE_APPROVAL_KEY_SECURITY_PROFILE: MobileApprovalKeySecurityProf
   ],
 };
 
+function resolveNativeBridge(explicit?: NativeHardwareKeystoreBridge | null): NativeHardwareKeystoreBridge | null {
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  const mods = NativeModules as Record<string, unknown> | undefined;
+  const candidate = mods?.VeriPRHardwareKeystore as Partial<NativeHardwareKeystoreBridge> | undefined;
+  if (
+    candidate &&
+    typeof candidate.getCapabilities === 'function' &&
+    typeof candidate.generateSigningKey === 'function' &&
+    typeof candidate.signWithBiometric === 'function'
+  ) {
+    return candidate as NativeHardwareKeystoreBridge;
+  }
+  return null;
+}
+
+async function resolveVerifiedHardwareBridge(
+  explicit?: NativeHardwareKeystoreBridge | null,
+): Promise<{ bridge: NativeHardwareKeystoreBridge; profile: MobileApprovalKeySecurityProfile } | null> {
+  const bridge = resolveNativeBridge(explicit);
+  if (!bridge) {
+    return null;
+  }
+  try {
+    const caps = await bridge.getCapabilities();
+    if (caps?.hardwareBacked === true && caps?.nonExportable === true) {
+      const limitations: string[] = [];
+      if (!caps.strongBox && !caps.secureEnclave) {
+        limitations.push('Hardware-backed TEE keystore active (StrongBox / Secure Enclave not reported).');
+      }
+      return {
+        bridge,
+        profile: {
+          storageTier: 'os_hardware_keystore_non_exportable',
+          algorithm: 'ES256',
+          hardwareBacked: true,
+          nonExportable: true,
+          biometricPromptEnforced: true,
+          platformLimitations: limitations,
+        },
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function getMobileApprovalKeySecurityProfile(): MobileApprovalKeySecurityProfile {
   return {
     ...MOBILE_APPROVAL_KEY_SECURITY_PROFILE,
     platformLimitations: [...MOBILE_APPROVAL_KEY_SECURITY_PROFILE.platformLimitations],
   };
+}
+
+export async function getActiveMobileApprovalKeySecurityProfile(
+  nativeBridge?: NativeHardwareKeystoreBridge | null,
+): Promise<MobileApprovalKeySecurityProfile> {
+  const active = await resolveVerifiedHardwareBridge(nativeBridge);
+  if (active) {
+    return active.profile;
+  }
+  return getMobileApprovalKeySecurityProfile();
 }
 
 function secureStoreOptions(promptMessage: string): SecureStore.SecureStoreOptions {
@@ -118,12 +203,23 @@ export async function requireBiometricHardware(): Promise<void> {
   }
 }
 
-export async function generateAndStoreBiometricApprovalKey(): Promise<{
+export async function generateAndStoreBiometricApprovalKey(
+  nativeBridge?: NativeHardwareKeystoreBridge | null,
+): Promise<{
   publicKeyPem: string;
-  algorithm: 'EdDSA';
+  algorithm: MobileApprovalAlgorithm;
   securityProfile: MobileApprovalKeySecurityProfile;
 }> {
   await requireBiometricHardware();
+  const active = await resolveVerifiedHardwareBridge(nativeBridge);
+  if (active) {
+    const nativeRes = await active.bridge.generateSigningKey(NATIVE_KEY_ALIAS);
+    return {
+      publicKeyPem: nativeRes.publicKeyPem,
+      algorithm: 'ES256',
+      securityProfile: active.profile,
+    };
+  }
   const priv = ed.utils.randomPrivateKey();
   try {
     const pub = ed.getPublicKey(priv);
@@ -146,6 +242,7 @@ export async function signApprovalWithBiometric(
   canonicalMessage: string,
   credentialId: string,
   promptMessage: string,
+  nativeBridge?: NativeHardwareKeystoreBridge | null,
 ): Promise<{
   proof_type: 'device_key';
   credential_id: string;
@@ -154,6 +251,21 @@ export async function signApprovalWithBiometric(
   confirmation_method: 'biometric';
 }> {
   await requireBiometricHardware();
+  const active = await resolveVerifiedHardwareBridge(nativeBridge);
+  if (active) {
+    const msgB64 = bytesToBase64(utf8Bytes(canonicalMessage));
+    const nativeSig = await active.bridge.signWithBiometric(NATIVE_KEY_ALIAS, msgB64, promptMessage);
+    if (!nativeSig?.signatureB64Url) {
+      throw new Error('Native hardware keystore returned an empty signature; patch approval refused.');
+    }
+    return {
+      proof_type: 'device_key',
+      credential_id: credentialId,
+      signature_b64: nativeSig.signatureB64Url,
+      user_presence_confirmed: true,
+      confirmation_method: 'biometric',
+    };
+  }
   const auth = await LocalAuthentication.authenticateAsync({
     promptMessage,
     cancelLabel: 'Cancel',
