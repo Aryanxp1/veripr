@@ -13,7 +13,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from . import __version__
 from .agent import OpenAIChatBackend, VeriPRAgent
+from .approval_auth import load_attestation_crls, load_trusted_attestation_roots
 from .diff_parser import load_git_diff
 from .evaluation import _run_fi_metric
 from .github_bridge import (
@@ -31,8 +33,9 @@ from .reporting import (
     render_github_step_summary,
     should_fail_ci,
 )
+from .paths import candidate_db_paths
 from .rules import scaffold_repo_rules
-from .sandbox import verify_patch_in_sandbox
+from .sandbox import docker_daemon_available, verify_patch_in_sandbox
 from .telemetry import flush_telemetry, init_telemetry
 from .trajectory import VeriPRTrajectLayer, run_counterfactual_demo
 
@@ -108,12 +111,43 @@ def _print_run_report(run: ReviewRun) -> None:
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     tel = init_telemetry()
+    docker_ok, docker_detail = docker_daemon_available(timeout=2.0)
+    wa_roots_count = 0
+    wa_crls_count = 0
+    wa_error = ""
+    try:
+        wa_roots_count = len(load_trusted_attestation_roots())
+    except Exception as exc:
+        wa_error = str(exc)
+    try:
+        wa_crls_count = len(load_attestation_crls())
+    except Exception as exc:
+        wa_error = (wa_error + "; " if wa_error else "") + str(exc)
+
     info: dict[str, object] = {
+        "version": __version__,
         "python": sys.version.split()[0],
         "llm_api_key_set": bool(os.getenv("VERIPR_API_KEY") or os.getenv("OPENAI_API_KEY")),
         "llm_base_url": os.getenv("VERIPR_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1",
         "llm_model": os.getenv("VERIPR_MODEL") or "gpt-4o-mini",
         "future_agi_keys_set": bool(os.getenv("FI_API_KEY") and os.getenv("FI_SECRET_KEY")),
+        "docker": {
+            "available": docker_ok,
+            "detail": docker_detail,
+        },
+        "webauthn_attestation": {
+            "require_hardware": os.getenv("VERIPR_WEBAUTHN_REQUIRE_HARDWARE_ATTESTATION") == "1",
+            "trusted_roots_loaded": wa_roots_count,
+            "crls_loaded": wa_crls_count,
+            "supported_formats": ["none", "packed", "fido-u2f", "apple", "android-key"],
+            "error": wa_error,
+        },
+        "storage": {
+            "db_path": str(candidate_db_paths()[0]),
+            "storage_mode": os.getenv("VERIPR_STORAGE_MODE") or "local",
+            "auto_backup_interval_secs": os.getenv("VERIPR_AUTO_BACKUP_INTERVAL_SECS") or "0",
+            "backup_keep": os.getenv("VERIPR_BACKUP_KEEP") or "7",
+        },
         "telemetry": tel,
         "trajectdb": VeriPRTrajectLayer(timeout=1.0).status(),
     }

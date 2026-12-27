@@ -335,6 +335,31 @@ def load_trusted_attestation_roots(roots_pem_or_path: str = "") -> list[x509.Cer
     return certs
 
 
+def load_attestation_crls(crls_pem_or_path: str = "") -> list[x509.CertificateRevocationList]:
+    """Load optional X.509 CRLs from an argument or VERIPR_WEBAUTHN_ATTESTATION_CRL_PEM (PEM text or file path)."""
+    raw = (crls_pem_or_path or os.getenv("VERIPR_WEBAUTHN_ATTESTATION_CRL_PEM") or "").strip()
+    if not raw:
+        return []
+    if "-----BEGIN X509 CRL-----" in raw:
+        pem_text = raw
+    else:
+        p = Path(raw)
+        if not p.is_file():
+            raise ValueError(f"WebAuthn attestation CRL file not found: {raw}")
+        pem_text = p.read_text(encoding="utf-8")
+    crls: list[x509.CertificateRevocationList] = []
+    marker = "-----END X509 CRL-----"
+    for chunk in pem_text.split(marker):
+        if "-----BEGIN X509 CRL-----" not in chunk:
+            continue
+        start = chunk.index("-----BEGIN X509 CRL-----")
+        block = (chunk[start:] + marker + "\n").encode("utf-8")
+        crls.append(x509.load_pem_x509_crl(block))
+    if not crls:
+        raise ValueError("No valid X.509 CRL blocks found in configured attestation CRL input.")
+    return crls
+
+
 def _cert_is_ca(cert: x509.Certificate) -> bool:
     try:
         bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
@@ -370,6 +395,7 @@ def _verify_x5c_chain(
     *,
     fmt_label: str,
     max_len: int = _MAX_X5C_CHAIN_LEN,
+    crls: list[x509.CertificateRevocationList] | None = None,
 ) -> tuple[x509.Certificate, list[x509.Certificate]]:
     """Verify an X.509 attestation certificate chain against configured trusted root CAs."""
     if not trusted_roots:
@@ -426,6 +452,18 @@ def _verify_x5c_chain(
     if anchored_root is None:
         raise ValueError(f"WebAuthn {fmt_label} x5c chain does not terminate in a valid configured trusted root CA.")
 
+    active_crls = load_attestation_crls() if crls is None else crls
+    if active_crls:
+        for idx, cert in enumerate(chain):
+            issuer = chain[idx + 1] if idx < len(chain) - 1 else anchored_root
+            for crl in active_crls:
+                if crl.issuer != issuer.subject:
+                    continue
+                if not crl.is_signature_valid(issuer.public_key()):
+                    continue
+                if crl.get_revoked_certificate_by_serial_number(cert.serial_number) is not None:
+                    raise ValueError(f"Certificate in WebAuthn {fmt_label} x5c chain is revoked by issuer CRL.")
+
     return leaf, chain
 
 
@@ -438,11 +476,12 @@ def _verify_packed_x5c_attestation(
     client_data_bytes: bytes,
     aaguid_bytes: bytes,
     trusted_roots: list[x509.Certificate],
+    crls: list[x509.CertificateRevocationList] | None = None,
 ) -> tuple[str, str]:
     """Verify a WebAuthn packed x5c X.509 attestation chain against configured trusted root CAs."""
     if not isinstance(stmt_sig, bytes) or not stmt_sig:
         raise ValueError("Invalid packed x5c attestation signature.")
-    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="packed")
+    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="packed", crls=crls)
 
     try:
         aaguid_ext = leaf.extensions.get_extension_for_oid(_FIDO_AAGUID_OID).value
@@ -485,6 +524,7 @@ def _verify_fido_u2f_attestation(
     cose_key: dict[Any, Any],
     alg: str,
     trusted_roots: list[x509.Certificate],
+    crls: list[x509.CertificateRevocationList] | None = None,
 ) -> str:
     """Verify a W3C WebAuthn fido-u2f attestation statement against configured trusted root CAs."""
     if not isinstance(stmt_sig, bytes) or not stmt_sig:
@@ -496,7 +536,7 @@ def _verify_fido_u2f_attestation(
     if not (isinstance(x_bytes, bytes) and isinstance(y_bytes, bytes) and len(x_bytes) == 32 and len(y_bytes) == 32):
         raise ValueError("WebAuthn fido-u2f requires 32-byte COSE P-256 x and y coordinates.")
 
-    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="fido-u2f", max_len=1)
+    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="fido-u2f", max_len=1, crls=crls)
     leaf_pub = leaf.public_key()
     if not (isinstance(leaf_pub, ec.EllipticCurvePublicKey) and isinstance(leaf_pub.curve, ec.SECP256R1)):
         raise ValueError("WebAuthn fido-u2f attestation leaf certificate must use P-256 (ES256).")
@@ -662,6 +702,7 @@ def _verify_android_key_attestation(
     pub: Any,
     alg: str,
     trusted_roots: list[x509.Certificate],
+    crls: list[x509.CertificateRevocationList] | None = None,
 ) -> str:
     """Verify a W3C WebAuthn android-key attestation statement against configured trusted root CAs."""
     if not isinstance(stmt_sig, bytes) or not stmt_sig:
@@ -670,7 +711,7 @@ def _verify_android_key_attestation(
     if stmt_alg != expected_cose_alg:
         raise ValueError(f"Android key attestation alg {stmt_alg!r} does not match credential alg {alg!r}.")
 
-    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="android-key")
+    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="android-key", crls=crls)
     if _public_key_to_pem(leaf.public_key()) != _public_key_to_pem(pub):
         raise ValueError("Android key attestation leaf certificate public key does not match attested credential key.")
 
@@ -700,9 +741,10 @@ def _verify_apple_attestation(
     client_data_bytes: bytes,
     pub: Any,
     trusted_roots: list[x509.Certificate],
+    crls: list[x509.CertificateRevocationList] | None = None,
 ) -> str:
     """Verify a W3C WebAuthn apple anonymous attestation statement against configured trusted root CAs."""
-    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="apple")
+    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="apple", crls=crls)
     cert_nonce = _extract_apple_nonce_from_cert(leaf)
     expected_nonce = hashlib.sha256(auth_data + hashlib.sha256(client_data_bytes).digest()).digest()
     if not hmac.compare_digest(cert_nonce, expected_nonce):
@@ -721,6 +763,7 @@ def verify_webauthn_registration(
     attestation_object_b64: str,
     credential_id_b64: str = "",
     trusted_roots_pem: str = "",
+    attestation_crls_pem: str = "",
     require_hardware_attestation: bool = False,
 ) -> dict[str, Any]:
     """
@@ -785,6 +828,7 @@ def verify_webauthn_registration(
             raise ValueError("WebAuthn packed ecdaaKeyId attestation is not supported.")
         if "x5c" in att_stmt:
             trusted_roots = load_trusted_attestation_roots(trusted_roots_pem)
+            crls = load_attestation_crls(attestation_crls_pem)
             attestation_format, aaguid_str = _verify_packed_x5c_attestation(
                 x5c_raw=att_stmt.get("x5c"),
                 stmt_alg=att_stmt.get("alg"),
@@ -793,6 +837,7 @@ def verify_webauthn_registration(
                 client_data_bytes=client_data_bytes,
                 aaguid_bytes=aaguid_bytes,
                 trusted_roots=trusted_roots,
+                crls=crls,
             )
             hw_attested = True
         else:
@@ -809,6 +854,7 @@ def verify_webauthn_registration(
             attestation_format = "packed_self"
     elif fmt == "fido-u2f":
         trusted_roots = load_trusted_attestation_roots(trusted_roots_pem)
+        crls = load_attestation_crls(attestation_crls_pem)
         attestation_format = _verify_fido_u2f_attestation(
             x5c_raw=att_stmt.get("x5c"),
             stmt_sig=att_stmt.get("sig"),
@@ -818,20 +864,24 @@ def verify_webauthn_registration(
             cose_key=cose_key,
             alg=alg,
             trusted_roots=trusted_roots,
+            crls=crls,
         )
         hw_attested = True
     elif fmt == "apple":
         trusted_roots = load_trusted_attestation_roots(trusted_roots_pem)
+        crls = load_attestation_crls(attestation_crls_pem)
         attestation_format = _verify_apple_attestation(
             x5c_raw=att_stmt.get("x5c"),
             auth_data=auth_data,
             client_data_bytes=client_data_bytes,
             pub=pub,
             trusted_roots=trusted_roots,
+            crls=crls,
         )
         hw_attested = True
     elif fmt == "android-key":
         trusted_roots = load_trusted_attestation_roots(trusted_roots_pem)
+        crls = load_attestation_crls(attestation_crls_pem)
         attestation_format = _verify_android_key_attestation(
             x5c_raw=att_stmt.get("x5c"),
             stmt_alg=att_stmt.get("alg"),
@@ -841,6 +891,7 @@ def verify_webauthn_registration(
             pub=pub,
             alg=alg,
             trusted_roots=trusted_roots,
+            crls=crls,
         )
         hw_attested = True
     else:

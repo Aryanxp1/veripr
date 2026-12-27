@@ -292,3 +292,120 @@ def test_webauthn_android_key_attestation_valid_and_adversarial() -> None:
             attestation_object_b64=_b64u(att_obj),
             trusted_roots_pem=wrong_ca,
         )
+
+
+def test_webauthn_crl_revocation_blocks_revoked_leaf_and_ignores_forged_crl() -> None:
+    rp_id = "veripr.local"
+    origin = "http://localhost:3030"
+    challenge = _b64u(b"crl-test-challenge")
+    cred_id = b"crl-cred-0001"
+    cred_priv = ec.generate_private_key(ec.SECP256R1())
+    client_data = json.dumps({"type": "webauthn.create", "challenge": challenge, "origin": origin}).encode("utf-8")
+    client_data_hash = hashlib.sha256(client_data).digest()
+    auth_data = _build_auth_data(rp_id, cred_id, cred_priv.public_key())
+    sig = cred_priv.sign(auth_data + client_data_hash, ec.ECDSA(hashes.SHA256()))
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ca_priv = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "VeriPR CRL Test Root CA")])
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_priv.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(ca_priv, hashes.SHA256())
+    )
+    leaf_serial = x509.random_serial_number()
+    good_ext = _encode_android_key_description(client_data_hash, origin=0, purposes=(2,))
+    leaf_cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Leaf CRL Test")]))
+        .issuer_name(ca_name)
+        .public_key(cred_priv.public_key())
+        .serial_number(leaf_serial)
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.UnrecognizedExtension(_ANDROID_KEY_ATT_OID, good_ext), critical=False)
+        .sign(ca_priv, hashes.SHA256())
+    )
+    ca_pem = ca_cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+    leaf_der = leaf_cert.public_bytes(serialization.Encoding.DER)
+    att_obj = _cbor_encode(
+        {"fmt": "android-key", "attStmt": {"alg": -7, "sig": sig, "x5c": [leaf_der]}, "authData": auth_data}
+    )
+
+    def _build_crl(signer_priv: ec.EllipticCurvePrivateKey, revoked_serial: int | None) -> str:
+        builder = (
+            x509.CertificateRevocationListBuilder()
+            .issuer_name(ca_name)
+            .last_update(now - datetime.timedelta(minutes=5))
+            .next_update(now + datetime.timedelta(days=1))
+        )
+        if revoked_serial is not None:
+            builder = builder.add_revoked_certificate(
+                x509.RevokedCertificateBuilder()
+                .serial_number(revoked_serial)
+                .revocation_date(now - datetime.timedelta(minutes=1))
+                .build()
+            )
+        return builder.sign(signer_priv, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+    # Unrevoked leaf passes with valid issuer-signed CRL
+    clean_crl_pem = _build_crl(ca_priv, revoked_serial=None)
+    res_ok = verify_webauthn_registration(
+        client_data_json_b64=_b64u(client_data),
+        expected_challenge_b64url=challenge,
+        expected_rp_id=rp_id,
+        allowed_origins={origin},
+        attestation_object_b64=_b64u(att_obj),
+        trusted_roots_pem=ca_pem,
+        attestation_crls_pem=clean_crl_pem,
+    )
+    assert res_ok["hardware_attestation_verified"] is True
+
+    # Revoked leaf serial blocked by valid issuer-signed CRL
+    revoked_crl_pem = _build_crl(ca_priv, revoked_serial=leaf_serial)
+    with pytest.raises(ValueError, match="revoked"):
+        verify_webauthn_registration(
+            client_data_json_b64=_b64u(client_data),
+            expected_challenge_b64url=challenge,
+            expected_rp_id=rp_id,
+            allowed_origins={origin},
+            attestation_object_b64=_b64u(att_obj),
+            trusted_roots_pem=ca_pem,
+            attestation_crls_pem=revoked_crl_pem,
+        )
+
+    # Forged CRL signed by attacker key does NOT reject a valid leaf
+    attacker_priv = ec.generate_private_key(ec.SECP256R1())
+    forged_crl_pem = _build_crl(attacker_priv, revoked_serial=leaf_serial)
+    res_forged = verify_webauthn_registration(
+        client_data_json_b64=_b64u(client_data),
+        expected_challenge_b64url=challenge,
+        expected_rp_id=rp_id,
+        allowed_origins={origin},
+        attestation_object_b64=_b64u(att_obj),
+        trusted_roots_pem=ca_pem,
+        attestation_crls_pem=forged_crl_pem,
+    )
+    assert res_forged["hardware_attestation_verified"] is True
+
+
+def test_cli_doctor_reports_webauthn_docker_and_storage_diagnostics(capsys: pytest.CaptureFixture[str]) -> None:
+    from veripr.cli import main as cli_main
+
+    rc = cli_main(["doctor"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["version"] == "0.4.0"
+    assert "available" in payload["docker"]
+    wa = payload["webauthn_attestation"]
+    assert "android-key" in wa["supported_formats"]
+    assert "apple" in wa["supported_formats"]
+    assert "db_path" in payload["storage"]
+    assert "storage_mode" in payload["storage"]
