@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import pytest
 
 from veripr.anchor import build_unified_patch
 from veripr.diff_parser import load_git_diff
@@ -140,7 +141,10 @@ def test_server_host_guard_and_hitl_patch_gate(tmp_path: Path) -> None:
         assert "return 0" in f.read_text(encoding="utf-8")
 
 
-def test_viewer_replica_endpoints_compare_and_export(tmp_path: Path) -> None:
+def test_viewer_replica_endpoints_compare_and_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FI_API_KEY", raising=False)
+    monkeypatch.delenv("FI_SECRET_KEY", raising=False)
+    monkeypatch.setattr("veripr.evaluation._select_eval_engine", lambda: ("local", None, False))
     db_path = tmp_path / "viewer.db"
     store = VeriPRMemoryStore(db_path)
     repo_a = str(tmp_path / "repo-a")

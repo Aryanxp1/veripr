@@ -363,6 +363,7 @@ def test_real_counterfactual_branching_from_step0_and_mid_step(
     monkeypatch.setenv("TRAJECTDB_OTLP_ENABLED", "0")
     monkeypatch.delenv("FI_API_KEY", raising=False)
     monkeypatch.delenv("FI_SECRET_KEY", raising=False)
+    monkeypatch.setattr("veripr.evaluation._select_eval_engine", lambda: ("local", None, False))
     repo = _make_sample_git_repo(tmp_path)
     store = VeriPRMemoryStore(tmp_path / "branch.db")
     backend = _BranchTestBackend()
