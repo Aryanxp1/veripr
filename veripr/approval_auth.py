@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import struct
@@ -19,6 +20,7 @@ _WEBAUTHN_FLAG_UP = 0x01
 _WEBAUTHN_FLAG_UV = 0x04
 _WEBAUTHN_FLAG_AT = 0x40
 _FIDO_AAGUID_OID = x509.ObjectIdentifier("1.3.6.1.4.1.45724.1.1.4")
+_APPLE_ANON_ATT_OID = x509.ObjectIdentifier("1.2.840.113635.100.8.2")
 _MAX_X5C_CHAIN_LEN = 8
 
 ALLOWED_CONFIRMATION_METHODS = frozenset({"biometric", "hardware_key"})
@@ -340,65 +342,72 @@ def _cert_is_ca(cert: x509.Certificate) -> bool:
         return False
 
 
-def _verify_packed_x5c_attestation(
-    *,
+def _der_read_tlv(buf: bytes, pos: int) -> tuple[int, bytes, int]:
+    """Strictly parse a single definite-length ASN.1 DER TLV."""
+    if pos + 2 > len(buf):
+        raise ValueError("Truncated ASN.1 DER TLV header.")
+    tag = buf[pos]
+    length_byte = buf[pos + 1]
+    idx = pos + 2
+    if length_byte & 0x80:
+        num_len_bytes = length_byte & 0x7F
+        if num_len_bytes == 0 or num_len_bytes > 4 or idx + num_len_bytes > len(buf):
+            raise ValueError("Invalid or indefinite ASN.1 DER length.")
+        length = int.from_bytes(buf[idx : idx + num_len_bytes], "big")
+        idx += num_len_bytes
+    else:
+        length = length_byte
+    end = idx + length
+    if end > len(buf):
+        raise ValueError("Truncated ASN.1 DER TLV value.")
+    return tag, buf[idx:end], end
+
+
+def _verify_x5c_chain(
     x5c_raw: Any,
-    stmt_alg: Any,
-    stmt_sig: Any,
-    auth_data: bytes,
-    client_data_bytes: bytes,
-    aaguid_bytes: bytes,
     trusted_roots: list[x509.Certificate],
-) -> tuple[str, str]:
-    """Verify a WebAuthn packed x5c X.509 attestation chain against configured trusted root CAs."""
+    *,
+    fmt_label: str,
+    max_len: int = _MAX_X5C_CHAIN_LEN,
+) -> tuple[x509.Certificate, list[x509.Certificate]]:
+    """Verify an X.509 attestation certificate chain against configured trusted root CAs."""
     if not trusted_roots:
         raise ValueError(
-            "WebAuthn packed x5c attestation requires VERIPR_WEBAUTHN_ATTESTATION_ROOTS_PEM to be configured."
+            f"WebAuthn {fmt_label} x5c attestation requires VERIPR_WEBAUTHN_ATTESTATION_ROOTS_PEM to be configured."
         )
-    if not isinstance(x5c_raw, list) or not (1 <= len(x5c_raw) <= _MAX_X5C_CHAIN_LEN):
-        raise ValueError("WebAuthn packed x5c must be a non-empty list of 1..8 DER certificates.")
-    if not isinstance(stmt_sig, bytes) or not stmt_sig:
-        raise ValueError("Invalid packed x5c attestation signature.")
+    if not isinstance(x5c_raw, list) or not (1 <= len(x5c_raw) <= max_len):
+        raise ValueError(f"WebAuthn {fmt_label} x5c must be a non-empty list of 1..{max_len} DER certificate(s).")
 
     now = datetime.now(timezone.utc)
     chain: list[x509.Certificate] = []
     for item in x5c_raw:
         if not isinstance(item, bytes) or not item:
-            raise ValueError("Each entry in packed x5c must be non-empty DER bytes.")
+            raise ValueError(f"Each entry in {fmt_label} x5c must be non-empty DER bytes.")
         try:
             cert = x509.load_der_x509_certificate(item)
         except Exception as exc:
-            raise ValueError(f"Invalid DER certificate in packed x5c: {exc}") from exc
+            raise ValueError(f"Invalid DER certificate in {fmt_label} x5c: {exc}") from exc
         if not (cert.not_valid_before_utc <= now <= cert.not_valid_after_utc):
-            raise ValueError("Certificate in WebAuthn packed x5c chain is expired or not yet valid.")
+            raise ValueError(f"Certificate in WebAuthn {fmt_label} x5c chain is expired or not yet valid.")
         chain.append(cert)
 
     leaf = chain[0]
     if _cert_is_ca(leaf):
-        raise ValueError("WebAuthn attestation leaf certificate must not have BasicConstraints ca=True.")
+        raise ValueError(f"WebAuthn {fmt_label} attestation leaf certificate must not have BasicConstraints ca=True.")
 
     for inter in chain[1:]:
         if not _cert_is_ca(inter):
-            raise ValueError("Intermediate certificate in packed x5c chain must have BasicConstraints ca=True.")
-
-    try:
-        aaguid_ext = leaf.extensions.get_extension_for_oid(_FIDO_AAGUID_OID).value
-        ext_bytes = getattr(aaguid_ext, "value", b"")
-        expected_der = b"\x04\x10" + aaguid_bytes
-        if ext_bytes != expected_der:
-            raise ValueError("WebAuthn attestation leaf AAGUID extension does not match authenticatorData AAGUID.")
-    except x509.ExtensionNotFound:
-        pass
+            raise ValueError(f"Intermediate certificate in {fmt_label} x5c chain must have BasicConstraints ca=True.")
 
     root_fps = {r.fingerprint(hashes.SHA256()) for r in trusted_roots}
     if leaf.fingerprint(hashes.SHA256()) in root_fps:
-        raise ValueError("WebAuthn attestation leaf certificate cannot be a root CA certificate.")
+        raise ValueError(f"WebAuthn {fmt_label} attestation leaf certificate cannot be a root CA certificate.")
 
     for idx in range(len(chain) - 1):
         try:
             chain[idx].verify_directly_issued_by(chain[idx + 1])
         except Exception as exc:
-            raise ValueError(f"WebAuthn packed x5c chain signature invalid at depth {idx}: {exc}") from exc
+            raise ValueError(f"WebAuthn {fmt_label} x5c chain signature invalid at depth {idx}: {exc}") from exc
 
     top = chain[-1]
     anchored_root: x509.Certificate | None = None
@@ -414,7 +423,34 @@ def _verify_packed_x5c_attestation(
         except Exception:
             continue
     if anchored_root is None:
-        raise ValueError("WebAuthn packed x5c chain does not terminate in a valid configured trusted root CA.")
+        raise ValueError(f"WebAuthn {fmt_label} x5c chain does not terminate in a valid configured trusted root CA.")
+
+    return leaf, chain
+
+
+def _verify_packed_x5c_attestation(
+    *,
+    x5c_raw: Any,
+    stmt_alg: Any,
+    stmt_sig: Any,
+    auth_data: bytes,
+    client_data_bytes: bytes,
+    aaguid_bytes: bytes,
+    trusted_roots: list[x509.Certificate],
+) -> tuple[str, str]:
+    """Verify a WebAuthn packed x5c X.509 attestation chain against configured trusted root CAs."""
+    if not isinstance(stmt_sig, bytes) or not stmt_sig:
+        raise ValueError("Invalid packed x5c attestation signature.")
+    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="packed")
+
+    try:
+        aaguid_ext = leaf.extensions.get_extension_for_oid(_FIDO_AAGUID_OID).value
+        ext_bytes = getattr(aaguid_ext, "value", b"")
+        expected_der = b"\x04\x10" + aaguid_bytes
+        if ext_bytes != expected_der:
+            raise ValueError("WebAuthn attestation leaf AAGUID extension does not match authenticatorData AAGUID.")
+    except x509.ExtensionNotFound:
+        pass
 
     leaf_pub = leaf.public_key()
     alg_map: dict[int, str] = {-7: "ES256", -8: "EdDSA", -257: "RS256"}
@@ -436,6 +472,88 @@ def _verify_packed_x5c_attestation(
 
     aaguid_str = str(uuid.UUID(bytes=aaguid_bytes)) if len(aaguid_bytes) == 16 else ""
     return "packed_x5c", aaguid_str
+
+
+def _verify_fido_u2f_attestation(
+    *,
+    x5c_raw: Any,
+    stmt_sig: Any,
+    auth_data: bytes,
+    client_data_bytes: bytes,
+    cred_id_bytes: bytes,
+    cose_key: dict[Any, Any],
+    alg: str,
+    trusted_roots: list[x509.Certificate],
+) -> str:
+    """Verify a W3C WebAuthn fido-u2f attestation statement against configured trusted root CAs."""
+    if not isinstance(stmt_sig, bytes) or not stmt_sig:
+        raise ValueError("Invalid fido-u2f attestation signature.")
+    if alg != "ES256":
+        raise ValueError(f"WebAuthn fido-u2f requires ES256 P-256 credential key (got {alg!r}).")
+    x_bytes = cose_key.get(-2)
+    y_bytes = cose_key.get(-3)
+    if not (isinstance(x_bytes, bytes) and isinstance(y_bytes, bytes) and len(x_bytes) == 32 and len(y_bytes) == 32):
+        raise ValueError("WebAuthn fido-u2f requires 32-byte COSE P-256 x and y coordinates.")
+
+    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="fido-u2f", max_len=1)
+    leaf_pub = leaf.public_key()
+    if not (isinstance(leaf_pub, ec.EllipticCurvePublicKey) and isinstance(leaf_pub.curve, ec.SECP256R1)):
+        raise ValueError("WebAuthn fido-u2f attestation leaf certificate must use P-256 (ES256).")
+
+    public_key_u2f = b"\x04" + x_bytes + y_bytes
+    verification_data = (
+        b"\x00"
+        + auth_data[:32]
+        + hashlib.sha256(client_data_bytes).digest()
+        + cred_id_bytes
+        + public_key_u2f
+    )
+    try:
+        _verify_raw_signature(leaf_pub, "ES256", verification_data, stmt_sig)
+    except InvalidSignature as exc:
+        raise ValueError("Invalid fido-u2f attestation signature.") from exc
+    return "fido_u2f"
+
+
+def _extract_apple_nonce_from_cert(leaf: x509.Certificate) -> bytes:
+    """Strictly decode Apple anonymous attestation nonce extension (OID 1.2.840.113635.100.8.2)."""
+    try:
+        ext_val = leaf.extensions.get_extension_for_oid(_APPLE_ANON_ATT_OID).value
+    except x509.ExtensionNotFound as exc:
+        raise ValueError("Apple attestation leaf certificate missing required nonce extension (1.2.840.113635.100.8.2).") from exc
+    raw = getattr(ext_val, "value", b"")
+    if not isinstance(raw, bytes) or not raw:
+        raise ValueError("Apple attestation nonce extension has empty value.")
+
+    seq_tag, seq_body, seq_end = _der_read_tlv(raw, 0)
+    if seq_tag != 0x30 or seq_end != len(raw):
+        raise ValueError("Apple attestation nonce extension must be an ASN.1 SEQUENCE.")
+    ctx_tag, ctx_body, ctx_end = _der_read_tlv(seq_body, 0)
+    if ctx_tag != 0xA1 or ctx_end != len(seq_body):
+        raise ValueError("Apple attestation nonce extension must contain context tag [1].")
+    oct_tag, nonce_bytes, oct_end = _der_read_tlv(ctx_body, 0)
+    if oct_tag != 0x04 or oct_end != len(ctx_body) or len(nonce_bytes) != 32:
+        raise ValueError("Apple attestation nonce must be a 32-byte OCTET STRING.")
+    return nonce_bytes
+
+
+def _verify_apple_attestation(
+    *,
+    x5c_raw: Any,
+    auth_data: bytes,
+    client_data_bytes: bytes,
+    pub: Any,
+    trusted_roots: list[x509.Certificate],
+) -> str:
+    """Verify a W3C WebAuthn apple anonymous attestation statement against configured trusted root CAs."""
+    leaf, _ = _verify_x5c_chain(x5c_raw, trusted_roots, fmt_label="apple")
+    cert_nonce = _extract_apple_nonce_from_cert(leaf)
+    expected_nonce = hashlib.sha256(auth_data + hashlib.sha256(client_data_bytes).digest()).digest()
+    if not hmac.compare_digest(cert_nonce, expected_nonce):
+        raise ValueError("Apple attestation nonce mismatch against authData and clientDataHash.")
+    if _public_key_to_pem(leaf.public_key()) != _public_key_to_pem(pub):
+        raise ValueError("Apple attestation leaf certificate public key does not match attested credential key.")
+    return "apple_x5c"
 
 
 def verify_webauthn_registration(
@@ -533,13 +651,36 @@ def verify_webauthn_registration(
             except InvalidSignature as exc:
                 raise ValueError("Invalid packed self-attestation signature.") from exc
             attestation_format = "packed_self"
+    elif fmt == "fido-u2f":
+        trusted_roots = load_trusted_attestation_roots(trusted_roots_pem)
+        attestation_format = _verify_fido_u2f_attestation(
+            x5c_raw=att_stmt.get("x5c"),
+            stmt_sig=att_stmt.get("sig"),
+            auth_data=auth_data,
+            client_data_bytes=client_data_bytes,
+            cred_id_bytes=cred_id_bytes,
+            cose_key=cose_key,
+            alg=alg,
+            trusted_roots=trusted_roots,
+        )
+        hw_attested = True
+    elif fmt == "apple":
+        trusted_roots = load_trusted_attestation_roots(trusted_roots_pem)
+        attestation_format = _verify_apple_attestation(
+            x5c_raw=att_stmt.get("x5c"),
+            auth_data=auth_data,
+            client_data_bytes=client_data_bytes,
+            pub=pub,
+            trusted_roots=trusted_roots,
+        )
+        hw_attested = True
     else:
         raise ValueError(f"Unsupported WebAuthn attestation format: {fmt!r}.")
 
     must_have_hw = bool(require_hardware_attestation) or os.getenv("VERIPR_WEBAUTHN_REQUIRE_HARDWARE_ATTESTATION") == "1"
     if must_have_hw and not hw_attested:
         raise ValueError(
-            "Hardware-attested WebAuthn credential (packed x5c anchored to trusted root CAs) is required by policy."
+            "Hardware-attested WebAuthn credential (packed x5c, fido-u2f, or apple x5c anchored to trusted root CAs) is required by policy."
         )
 
     out_cred_id = b64url_encode(cred_id_bytes)
