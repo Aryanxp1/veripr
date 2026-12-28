@@ -3232,9 +3232,12 @@
   border: 1px solid #30363d;
   border-radius: 8px;
   padding: 6px;
-  display: grid;
+  display: none;
   gap: 2px;
   z-index: 5;
+}
+.vp-more-menu[open] > .vp-more-menu-panel {
+  display: grid;
 }
 .vp-more-menu-panel button {
   text-align: left;

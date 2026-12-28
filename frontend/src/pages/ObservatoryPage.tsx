@@ -289,12 +289,18 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const tracesSeq = useRef(0);
   const inspectSeq = useRef(0);
   const autoInspectedTrace = useRef('');
+  const inspectingTrace = useRef('');
+  const traceIdInputRef = useRef('');
   const [sortCol, setSortCol] = useState<string>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
   // Langfuse-style Trace inspector state
   const [recentTraces, setRecentTraces] = useState<RecentTraceRow[]>([]);
-  const [traceIdInput, setTraceIdInput] = useState('');
+  const [traceIdInput, setTraceIdInputState] = useState('');
+  const setTraceIdInput = (value: string) => {
+    traceIdInputRef.current = value;
+    setTraceIdInputState(value);
+  };
   const [traceViewMode, setTraceViewMode] = useState<TraceViewMode>('waterfall');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('span');
   const [selectedSpanId, setSelectedSpanId] = useState('');
@@ -347,14 +353,14 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           .map((r) => rowToRecentTrace(res.columns, r))
           .filter((t) => Boolean(t.trace_id));
         setRecentTraces(list);
-        if (!traceIdInput && list[0]) {
+        if (!traceIdInputRef.current && list[0]) {
           setTraceIdInput(list[0].trace_id);
         }
       }
     } catch {
       // Leave empty cleanly when offline.
     }
-  }, [traceIdInput]);
+  }, []);
 
   const refreshStats = useCallback(async () => {
     setOfflineErr('');
@@ -368,7 +374,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           setStats(null);
           setOwnedTraces(status.owned_traces);
           setOwnerOnline(status.reachable);
-          const tid = traceIdInput || status.owned_traces[0]?.trace_id || '';
+          const tid = traceIdInputRef.current || status.owned_traces[0]?.trace_id || '';
           setTraceIdInput(tid);
           return tracePresets(tid)[0]?.sql;
         }
@@ -396,7 +402,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
       setOwnerOnline(false);
       setOfflineErr(err instanceof Error ? err.message : 'TrajectDB unreachable');
     }
-  }, [acInput, diffTargetBranch, loadRecentTraces, standalonePort4318, traceIdInput]);
+  }, [acInput, diffTargetBranch, loadRecentTraces, standalonePort4318]);
 
   const executeSql = useCallback(async (queryToRun?: string) => {
     const q = (queryToRun ?? sqlText).trim();
@@ -414,7 +420,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
       if (seq !== sqlSeq.current) return;
       setSqlRes(res);
       const firstRow = res.rows?.[0];
-      if (!traceIdInput && firstRow && !Array.isArray(firstRow) && typeof firstRow.trace_id === 'string') {
+      if (!traceIdInputRef.current && firstRow && !Array.isArray(firstRow) && typeof firstRow.trace_id === 'string') {
         setTraceIdInput(firstRow.trace_id);
       }
     } catch (err) {
@@ -424,7 +430,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     } finally {
       if (seq === sqlSeq.current) setSqlBusy(false);
     }
-  }, [sqlText, traceIdInput]);
+  }, [sqlText]);
 
   useEffect(() => {
     refreshStats().then((sql) => { if (sql) executeSql(sql); });
@@ -510,12 +516,16 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     const tid = (overrideTid ?? traceIdInput).trim();
     if (!tid) return false;
     const seq = ++inspectSeq.current;
+    inspectingTrace.current = tid;
+    if (autoInspectedTrace.current !== tid) autoInspectedTrace.current = '';
     if (overrideTid) setTraceIdInput(overrideTid);
     setSection('traces');
     setInspectorTab('span');
     setTraceErr('');
     setReplayOut(null);
     setSelectedSpanId('');
+    setTraceTreeOut(null);
+    setTraceCacheOut(null);
     try {
       const enc = encodeURIComponent(tid);
       const run = ownedTraces?.find((r) => r.trace_id === tid);
@@ -526,6 +536,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         cachePath ? apiReq<Record<string, unknown>>(cachePath).catch(() => null) : null,
       ]);
       if (seq !== inspectSeq.current) return false;
+      inspectingTrace.current = '';
       setTraceTreeOut(tr);
       setTraceCacheOut(ca);
       autoInspectedTrace.current = tid;
@@ -537,10 +548,11 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
       return true;
     } catch (err) {
       if (seq !== inspectSeq.current) return false;
+      inspectingTrace.current = '';
       setTraceTreeOut(null);
       setTraceCacheOut(null);
       setTraceErr(err instanceof Error ? err.message : 'Trace lookup failed');
-      if (autoInspectedTrace.current === tid) autoInspectedTrace.current = '';
+      autoInspectedTrace.current = '';
       return false;
     }
   }
@@ -632,7 +644,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   useEffect(() => {
     const tid = traceIdInput.trim();
     if (section !== 'traces' || !isOnline || !/^[0-9a-f]{32}$/i.test(tid)) return;
-    if (autoInspectedTrace.current === tid) return;
+    if (autoInspectedTrace.current === tid || inspectingTrace.current === tid) return;
     void inspectTrace(tid);
     // Load a complete trace id only. Partial typing stays in the input until Inspect.
     // eslint-disable-next-line react-hooks/exhaustive-deps

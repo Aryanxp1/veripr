@@ -327,6 +327,7 @@ export default function StudioPage() {
 
   const section = sidebarSectionFromParam(searchParams.get('section'));
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [healthFailed, setHealthFailed] = useState(false);
   const [authTokenInput, setAuthTokenInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authErr, setAuthErr] = useState('');
@@ -451,6 +452,7 @@ export default function StudioPage() {
     apiJson<HealthInfo>('/api/health')
       .then((h) => {
         setHealth(h);
+        setHealthFailed(false);
         if (h.cloud_restricted) {
           setSourceTab('github');
         }
@@ -458,7 +460,10 @@ export default function StudioPage() {
           setSetupWizardOpen(true);
         }
       })
-      .catch(() => setHealth(null));
+      .catch(() => {
+        setHealth(null);
+        setHealthFailed(true);
+      });
   }, []);
 
   useEffect(() => {
@@ -1743,7 +1748,7 @@ export default function StudioPage() {
             <div className="vp-health-row">
               <span>Docker</span>
               <span style={{ color: health?.sandbox_docker_available ? '#2bde5e' : '#f2cc60', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 11 }}>
-                {!health ? 'Checking…' : health.sandbox_disabled_public ? 'Disabled' : health.sandbox_docker_available ? 'Available' : 'Unavailable'}
+                {!health ? (healthFailed ? 'Unavailable' : 'Checking…') : health.sandbox_disabled_public ? 'Disabled' : health.sandbox_docker_available ? 'Available' : 'Unavailable'}
               </span>
             </div>
             <div className="vp-health-row">
@@ -2528,7 +2533,7 @@ export default function StudioPage() {
                               const sandboxTone = sb
                                 ? sbStatus
                                 : !health
-                                  ? 'pending'
+                                  ? (healthFailed ? 'unavailable' : 'pending')
                                   : health.sandbox_disabled_public
                                     ? 'unavailable'
                                     : health.sandbox_docker_available
@@ -2537,7 +2542,7 @@ export default function StudioPage() {
                               const sandboxLabel = sb
                                 ? sbStatus.replace(/_/g, ' ')
                                 : !health
-                                  ? 'checking Docker'
+                                  ? (healthFailed ? 'Docker status unavailable' : 'checking Docker')
                                   : health.sandbox_disabled_public
                                     ? 'disabled'
                                     : health.sandbox_docker_available
@@ -2545,7 +2550,9 @@ export default function StudioPage() {
                                       : 'Docker unavailable';
                               const sandboxCopy = sb?.summary
                                 || (!health
-                                  ? 'Checking whether Docker is available. Apply stays locked until sandbox verification passes.'
+                                  ? (healthFailed
+                                    ? 'Docker status could not be checked. Apply stays locked until sandbox verification passes.'
+                                    : 'Checking whether Docker is available. Apply stays locked until sandbox verification passes.')
                                   : health.sandbox_disabled_public
                                     ? 'Sandbox verification is disabled on this public deploy. Apply stays locked.'
                                     : health.sandbox_docker_available
