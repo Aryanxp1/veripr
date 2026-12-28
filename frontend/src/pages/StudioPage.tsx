@@ -365,6 +365,7 @@ export default function StudioPage() {
   const [gateFilter, setGateFilter] = useState<'verified' | 'quarantined' | 'all'>('verified');
   const [sevFilter, setSevFilter] = useState('all');
   const [catFilter, setCatFilter] = useState('all');
+  const [reviewSearch, setReviewSearch] = useState('');
   const [inboxFilter, setInboxFilter] = useState<'all' | 'needs_review' | 'clean'>('all');
   const [showFullComposer, setShowFullComposer] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string>('__all__');
@@ -1192,13 +1193,20 @@ export default function StudioPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [repoId, runId, sessionTab, workbenchMode, triageOrderedQueue, activeTriageFinding, fileTreeEntries, selectedFile]);
 
+  const matchingReviews = useMemo(() => {
+    const query = reviewSearch.trim().toLowerCase();
+    return recentRuns.filter(review =>
+      [review.repo_name, review.target_label, review.run_id].some(value => value?.toLowerCase().includes(query))
+    );
+  }, [recentRuns, reviewSearch]);
+
   const filteredInboxRuns = useMemo(() => {
-    return recentRuns.filter((s) => {
+    return matchingReviews.filter((s) => {
       if (inboxFilter === 'needs_review') return needsReview(s);
       if (inboxFilter === 'clean') return !needsReview(s);
       return true;
     });
-  }, [recentRuns, inboxFilter]);
+  }, [matchingReviews, inboxFilter]);
 
   const groupedByFile = useMemo(() => {
     const map = new Map<string, FindingItem[]>();
@@ -1666,7 +1674,7 @@ export default function StudioPage() {
             <StudioIcon name="plus" /> New review
           </button>
 
-          <div className="studio-sidebar-label">Navigation</div>
+
           <nav id="studio-workspace-nav" className={`vp-sidebar-nav ${workspaceMenuOpen ? 'is-open' : ''}`}
             aria-label="Workspace" onClick={() => setWorkspaceMenuOpen(false)}>
             <button
@@ -1674,7 +1682,7 @@ export default function StudioPage() {
               className={`vp-nav-item ${!repoId && section === 'home' ? 'is-active' : ''}`}
               onClick={() => openSection('home')}
             >
-              <StudioIcon name="home" /><span>Home</span>
+              <StudioIcon name="home" /><span>Review inbox</span>
             </button>
             <button
               type="button"
@@ -1709,6 +1717,23 @@ export default function StudioPage() {
             )}
           </nav>
 
+          {recentRuns.length > 0 && (
+            <section className="review-switcher" aria-label="Recent reviews">
+              <h2>Recent reviews</h2>
+              <input type="search" aria-label="Search recent reviews" placeholder="Find a review…" value={reviewSearch} onChange={event => setReviewSearch(event.target.value)} />
+              <div className="review-switcher-list">
+                {matchingReviews.map(review => (
+                  <Link key={review.run_id} aria-current={run?.run_id === review.run_id && inSessionView ? 'page' : undefined}
+                    to={`/studio/r/${encodeURIComponent(review.repo_id)}/${encodeURIComponent(review.run_id)}`}>
+                    <strong>{review.repo_name}</strong>
+                    <span>{review.target_label}</span>
+                    <small>{fmtDate(review.created_at)}</small>
+                  </Link>
+                ))}
+                {!matchingReviews.length && <p>No matching reviews</p>}
+              </div>
+            </section>
+          )}
           <div className="vp-health-foot">
             <div className="vp-health-row">
               <span>Turing</span>
@@ -1800,7 +1825,6 @@ export default function StudioPage() {
           {/* HOME: Quick Bar / Composer + Graphite-style PR Inbox */}
           {!loading && !repoId && section === 'home' && (
             <>
-              <SampleReview running={quickDemoBusy} disabled={runningReview} hasKey={health?.has_llm_key} onRun={handleRunQuickDemo} />
               {recentRuns.length === 0 || showFullComposer ? (
                 <>
                   {recentRuns.length > 0 && (
@@ -1851,18 +1875,18 @@ export default function StudioPage() {
               <div className="vp-section-head vp-inbox-head">
                 <div>
                   <h1 style={{ fontSize: 19 }}>Review Inbox</h1>
-                  <p className="vp-section-sub">Your recent reviews, organized by status.</p>
+                  <input className="vp-input inbox-search" type="search" aria-label="Search review inbox" placeholder="Search reviews…" value={reviewSearch} onChange={event => setReviewSearch(event.target.value)} />
                 </div>
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                   <div className="vp-seg-tabs" style={{ padding: 2 }}>
                     <button type="button" aria-pressed={inboxFilter === 'all'} className={`vp-seg-tab ${inboxFilter === 'all' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('all')}>
-                      All ({recentRuns.length})
+                      All ({matchingReviews.length})
                     </button>
                     <button type="button" aria-pressed={inboxFilter === 'needs_review'} className={`vp-seg-tab ${inboxFilter === 'needs_review' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('needs_review')}>
-                      Needs Review ({recentRuns.filter(needsReview).length})
+                      Needs Review ({matchingReviews.filter(needsReview).length})
                     </button>
                     <button type="button" aria-pressed={inboxFilter === 'clean'} className={`vp-seg-tab ${inboxFilter === 'clean' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('clean')}>
-                      Clean ({recentRuns.filter((r) => !needsReview(r)).length})
+                      Clean ({matchingReviews.filter((r) => !needsReview(r)).length})
                     </button>
                   </div>
                   {repos.length > 0 && (
@@ -1891,7 +1915,7 @@ export default function StudioPage() {
                         <td colSpan={6} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>
                           {recentRuns.length === 0
                             ? <>Your first review will appear here. Run the live demo or start a review above.</>
-                            : 'No reviews in this inbox bucket.'}
+                            : 'No reviews match these filters.'}
                         </td>
                       </tr>
                     ) : (
@@ -1932,6 +1956,7 @@ export default function StudioPage() {
                   </tbody>
                 </table>
               </div>
+              <SampleReview running={quickDemoBusy} disabled={runningReview} hasKey={health?.has_llm_key} onRun={handleRunQuickDemo} />
             </>
           )}
 
@@ -2293,7 +2318,7 @@ export default function StudioPage() {
 
                         {triageVerifiedFindings.length === 0 ? (
                           <div className="vp-quarantine-summary-btn" style={{ cursor: 'default' }}>
-                            No verified findings — this PR passed all grounded checks cleanly.
+                            No verified findings in this review.
                           </div>
                         ) : (
                           triageVerifiedFindings.map((f) => {
@@ -2307,6 +2332,7 @@ export default function StudioPage() {
                               <button
                                 key={f.id}
                                 type="button"
+                                aria-pressed={selected}
                                 className={`vp-triage-item ${selected ? 'is-selected' : ''}`}
                                 onClick={() => setSelectedFindingId(f.id)}
                               >
@@ -2354,7 +2380,8 @@ export default function StudioPage() {
                                   <button
                                     key={f.id}
                                     type="button"
-                                    className={`vp-triage-item is-quarantined ${selected ? 'is-selected' : ''}`}
+                                    aria-pressed={selected}
+                                className={`vp-triage-item is-quarantined ${selected ? 'is-selected' : ''}`}
                                     onClick={() => setSelectedFindingId(f.id)}
                                   >
                                     <div className="vp-triage-item-top">
@@ -2376,7 +2403,7 @@ export default function StudioPage() {
                     <section className="vp-triage-detail" aria-label="Focused finding detail">
                       {!focused ? (
                         <div style={{ margin: 'auto', textAlign: 'center', color: '#8b949e', maxWidth: 420 }}>
-                          <h3 style={{ color: '#f0f6fc', margin: '0 0 8px' }}>All clear — zero verified findings</h3>
+                          <h3 style={{ color: '#f0f6fc', margin: '0 0 8px' }}>No verified findings</h3>
                           <p style={{ margin: 0, fontSize: 13.5 }}>
                             No grounded issues were flagged across {run.metrics.files_changed ?? 0} changed file(s).
                             {triageQuarantinedFindings.length > 0 && ` ${triageQuarantinedFindings.length} ungrounded candidate(s) were automatically blocked.`}
@@ -2497,24 +2524,14 @@ export default function StudioPage() {
                               </div>
                             )}
 
-                            {sb && (sb.ran || sb.verification_status === 'unavailable' || sb.verification_status === 'unverified') && (
-                              <div
-                                className={`vp-alert ${sbStatus === 'verified' ? 'ok' : sbStatus === 'partially_verified' ? 'warn' : sbStatus === 'failed' ? 'err' : ''}`}
-                                style={{ margin: 0 }}
-                              >
-                                <strong>
-                                  {sbStatus === 'verified'
-                                    ? 'Docker sandbox passed'
-                                    : sbStatus === 'partially_verified'
-                                      ? 'Partially verified in Docker'
-                                      : sbStatus === 'failed'
-                                        ? 'Docker sandbox failed'
-                                        : sb.sandbox_mode === 'disabled_public'
-                                          ? 'Sandbox disabled on public deploy'
-                                          : 'Docker unavailable (unverified)'}
-                                </strong>
-                                {' — '}{sb.summary} {sb.duration_ms ? `(${fmtDuration(sb.duration_ms)})` : ''}
-                              </div>
+                            {(isVerified || sb) && (
+                              <section className="sandbox-result" aria-label="Docker sandbox verification">
+                                <header><strong>Docker sandbox</strong><span>{
+                                  sb ? sbStatus.replace(/_/g, ' ') : 'No result recorded'
+                                }</span></header>
+                                {sb?.summary && <p>{sb.summary}</p>}
+                                {sb?.output && <details><summary>Execution log{sb.duration_ms ? ` · ${fmtDuration(sb.duration_ms)}` : ''}</summary><pre>{sb.output}</pre></details>}
+                              </section>
                             )}
 
                             {focusedFileDiff && (
@@ -2557,11 +2574,7 @@ export default function StudioPage() {
                                 {focused.eval_verdict?.reasons && focused.eval_verdict.reasons.length > 0 && (
                                   <div><strong>Gate checks:</strong> {focused.eval_verdict.reasons.join(' · ')}</div>
                                 )}
-                                {sb?.output && (
-                                  <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: '#07090b', fontSize: 11.5, overflowX: 'auto', color: '#c9d1d9' }}>
-                                    {sb.output}
-                                  </pre>
-                                )}
+
                                 {focused.patch_diff && (
                                   <pre style={{ margin: 0, padding: 10, borderRadius: 6, background: '#07090b', fontSize: 11.5, overflowX: 'auto', color: '#c9d1d9' }}>
                                     {focused.patch_diff}

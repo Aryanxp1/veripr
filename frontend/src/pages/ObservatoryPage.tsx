@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import { StudioIcon } from '../components/StudioIcon';
 import StudioHeader from '../components/StudioHeader';
 import Footer from '../components/Footer';
-import NeuralMatrixCanvas from '../components/NeuralMatrixCanvas';
 import { apiFetch, readJsonBody, studioHref } from '../lib/api';
 import '../styles/studio.css';
 
@@ -289,7 +288,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const [sortCol, setSortCol] = useState<string>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
-  // Langfuse-style Master-Detail Trace Inspector state
+  // Langfuse-style Trace inspector state
   const [recentTraces, setRecentTraces] = useState<RecentTraceRow[]>([]);
   const [traceIdInput, setTraceIdInput] = useState('');
   const [traceViewMode, setTraceViewMode] = useState<TraceViewMode>('waterfall');
@@ -731,7 +730,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
               <div style={{ fontSize: 11, fontFamily: 'ui-monospace, Menlo, monospace', color: '#fda4af' }}>Observatory</div>
             </div>
             <span className="vp-obs-port-pill">
-              <span className={`vp-health-dot ${isOnline ? 'ok' : 'warn'}`} style={{ marginRight: 0 }} /> :4318
+              <span className={`vp-health-dot ${isOnline ? 'ok' : 'warn'}`} style={{ marginRight: 0 }} /> {isOnline ? 'Online' : 'Offline'}
             </span>
           </div>
 
@@ -827,22 +826,10 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         {/* RIGHT PANEL */}
         <main className="vp-main">
           {/* Restored Animated Neural-Matrix Observatory Banner */}
-          <section className="vp-obs-banner" aria-label="TrajectDB Observatory overview">
-            <div className="vp-obs-banner-bg">
-              <NeuralMatrixCanvas variant="magenta" />
-            </div>
-            <div className="vp-obs-banner-copy">
-              <h1 className="vp-obs-banner-title">TrajectDB Observatory</h1>
-              <p className="vp-obs-banner-sub">
-                Zero-dependency Rust telemetry, Merkle-DAG deduplication, CoW counterfactual branching, and real-time ATQL analytics backing VeriPR.
-              </p>
-            </div>
-            <div className="vp-obs-banner-pills">
-              <span className="vp-obs-banner-pill">OTLP /v1/traces</span>
-              <span className="vp-obs-banner-pill">ATQL + SQL</span>
-              <span className="vp-obs-banner-pill">CoW Branches: {branches.length}</span>
-            </div>
-          </section>
+          <header className="observatory-heading">
+            <h1>TrajectDB Observatory</h1>
+            <span>{isOnline ? 'Connected' : 'Offline'}</span>
+          </header>
 
           {/* Stitch Top Breadcrumb & Status Bar */}
           <div className="vp-obs-topbar">
@@ -851,7 +838,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
               <span style={{ color: '#484f58', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12 }}>/</span>
               <strong style={{ fontSize: 14, color: '#f0f6fc' }}>
                 {section === 'console' && 'Read-Only SQL & ATQL Console'}
-                {section === 'traces' && 'Master-Detail Trace Inspector'}
+                {section === 'traces' && 'Trace inspector'}
                 {section === 'branches' && 'Branches & Merkle Diff'}
                 {section === 'clusters' && 'Search & Failure Clusters'}
                 {section === 'connect' && 'Connect (OTLP / PG / ClickHouse)'}
