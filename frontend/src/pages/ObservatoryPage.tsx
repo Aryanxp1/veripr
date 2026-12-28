@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom';
 import { StudioIcon } from '../components/StudioIcon';
 import StudioHeader from '../components/StudioHeader';
-import Footer from '../components/Footer';
 import { apiFetch, readJsonBody, studioHref } from '../lib/api';
 import '../styles/studio.css';
 
@@ -200,7 +199,11 @@ function normalizeTraceNodes(payload: Record<string, unknown> | null): Normalize
   function walk(item: unknown, depth: number) {
     if (!item || typeof item !== 'object') return;
     const obj = item as Record<string, unknown>;
-    rawList.push({ node: obj, depth });
+    const nested = obj.span && typeof obj.span === 'object' && !Array.isArray(obj.span)
+      ? obj.span as Record<string, unknown>
+      : null;
+    const node = nested ? { ...nested, children: obj.children, depth: obj.depth ?? depth } : obj;
+    rawList.push({ node, depth });
     const kids = obj.children;
     if (Array.isArray(kids)) {
       for (const k of kids) walk(k, depth + 1);
@@ -264,7 +267,7 @@ function rowToRecentTrace(columns: string[], row: Record<string, unknown> | unkn
 
 export default function ObservatoryPage({ standalonePort4318 = false }: { standalonePort4318?: boolean }) {
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
-  const [section, setSection] = useState<ObsSection>('console');
+  const [section, setSection] = useState<ObsSection>('traces');
   const [stats, setStats] = useState<ObservatoryStats | null>(null);
   const [ownedTraces, setOwnedTraces] = useState<OwnedTrace[] | null>(null);
   const [ownerOnline, setOwnerOnline] = useState(false);
@@ -285,6 +288,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const statsSeq = useRef(0);
   const tracesSeq = useRef(0);
   const inspectSeq = useRef(0);
+  const autoInspectedTrace = useRef('');
   const [sortCol, setSortCol] = useState<string>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -620,6 +624,14 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   }
 
   const isOnline = scoped ? ownerOnline : Boolean(stats);
+  useEffect(() => {
+    if (section !== 'traces' || !isOnline || !traceIdInput) return;
+    if (autoInspectedTrace.current === traceIdInput) return;
+    autoInspectedTrace.current = traceIdInput;
+    void inspectTrace(traceIdInput);
+    // Load the selected trace waterfall without an extra Inspect click.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, isOnline, traceIdInput]);
   const presets = scoped ? tracePresets(traceIdInput) : SQL_PRESETS;
   const startCliCmd = 'python -m veripr.cli trajectdb start';
 
@@ -827,22 +839,27 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         <main className="vp-main">
           {/* Restored Animated Neural-Matrix Observatory Banner */}
           <header className="observatory-heading">
-            <h1>TrajectDB Observatory</h1>
+            <div>
+              <h1>
+                {section === 'console' && 'SQL & ATQL console'}
+                {section === 'traces' && 'Trace timeline'}
+                {section === 'branches' && 'Branches'}
+                {section === 'clusters' && 'Search'}
+                {section === 'connect' && 'Connect'}
+              </h1>
+              <p>
+                {section === 'console' && 'Read-only SQL and ATQL. Queries cannot write to TrajectDB.'}
+                {section === 'traces' && 'The selected trace loads automatically. Open SQL only if you need a custom query.'}
+                {section === 'branches' && 'Compare copy-on-write branches of recorded traces.'}
+                {section === 'clusters' && 'Search traces by text or similarity.'}
+                {section === 'connect' && 'Connection details for this TrajectDB instance.'}
+              </p>
+            </div>
             <span>{isOnline ? 'Connected' : 'Offline'}</span>
           </header>
 
-          {/* Stitch Top Breadcrumb & Status Bar */}
           <div className="vp-obs-topbar">
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <span style={{ fontSize: 12.5, color: '#fda4af', fontWeight: 500 }}>Observatory</span>
-              <span style={{ color: '#484f58', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12 }}>/</span>
-              <strong style={{ fontSize: 14, color: '#f0f6fc' }}>
-                {section === 'console' && 'Read-Only SQL & ATQL Console'}
-                {section === 'traces' && 'Trace inspector'}
-                {section === 'branches' && 'Branches & Merkle Diff'}
-                {section === 'clusters' && 'Search & Failure Clusters'}
-                {section === 'connect' && 'Connect (OTLP / PG / ClickHouse)'}
-              </strong>
               <span className="vp-obs-ro-badge">READ-ONLY · CoW Snapshot</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -868,7 +885,9 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                 <div>
                   <div style={{ fontSize: 15, fontWeight: 700, color: '#f0f6fc' }}>TrajectDB server is offline</div>
                   <div className="vp-field-hint" style={{ marginTop: 4 }}>
-                    {offlineErr || 'Start the local TrajectDB engine on 127.0.0.1:4318 to run live SQL queries and inspect traces.'}
+                    {offlineErr && !/timeout/i.test(offlineErr)
+                      ? offlineErr
+                      : 'The local TrajectDB engine is not running. Start it to inspect traces and run read-only queries.'}
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1426,7 +1445,6 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           )}
         </main>
       </div>
-      <Footer variant="magenta" standalone={standalonePort4318} />
     </div>
   );
 }

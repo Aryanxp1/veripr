@@ -3,7 +3,6 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { StudioIcon } from '../components/StudioIcon';
 import SampleReview from '../components/SampleReview';
 import StudioHeader from '../components/StudioHeader';
-import Footer from '../components/Footer';
 import TrajectoryExplorer from '../components/TrajectoryExplorer';
 import SetupWizardModal from '../components/SetupWizardModal';
 import { apiFetch, apiJson, isTauriDesktop, pickLocalRepoFolder } from '../lib/api';
@@ -2196,12 +2195,13 @@ export default function StudioPage() {
               : '';
 
             return (
-              <section>
+              <section className={sessionTab === 'findings' && workbenchMode === 'triage' ? 'vp-session-triage' : undefined}>
                 <div className="vp-triage-topbar">
                   <div className="vp-triage-topbar-left">
                     <Link className="ocr-back-link" to={`/studio/r/${encodeURIComponent(repoId!)}`} aria-label="Back to sessions"><BackChevron /></Link>
                     <h1 className="vp-triage-topbar-title">
-                      {currentRepo?.repo_name || 'Review'} · <span className="ocr-mono" style={{ fontSize: 13 }}>{run.target_label}</span> Triage Queue
+                      {currentRepo?.repo_name || 'Review'}
+                      <span className="ocr-mono" style={{ fontSize: 13, fontWeight: 500, color: '#8b949e' }}> · {run.target_label}</span>
                     </h1>
                     <span className={`vp-triage-count-pill ${verifiedCount === 0 ? 'clean' : ''}`}>
                       {verifiedCount} Verified · {filteredCount} Quarantined
@@ -2210,35 +2210,28 @@ export default function StudioPage() {
                       <span className="ocr-badge warn">{run.branch_name}</span>
                     )}
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div className="vp-triage-topbar-actions">
+                    {sessionTab === 'findings' && (
                     <button
                       type="button"
                       className="ocr-btn"
                       style={{ height: 30, fontSize: 12 }}
-                      onClick={() => setShowWalkthrough((v) => !v)}
+                      onClick={() => setWorkbenchMode((m) => (m === 'triage' ? 'files' : 'triage'))}
                     >
-                      {showWalkthrough ? 'Hide Walkthrough' : 'Walkthrough'}
+                      {workbenchMode === 'triage' ? 'File diff' : 'Triage queue'}
                     </button>
-                    <button
-                      type="button"
-                      className="ocr-btn"
-                      style={{ height: 30, fontSize: 12 }}
-                      onClick={() => {
-                        if (sessionTab !== 'findings') {
-                          setSearchParams({});
-                          setWorkbenchMode('files');
-                        } else {
-                          setWorkbenchMode((m) => (m === 'triage' ? 'files' : 'triage'));
-                        }
-                      }}
-                    >
-                      {workbenchMode === 'triage' ? 'View Full File Diff' : 'Back to Triage Queue'}
-                    </button>
-                    <button type="button" className="ocr-btn" style={{ height: 30, fontSize: 12 }} onClick={() => void downloadRunExport(run.run_id, 'html')}>HTML</button>
-                    <button type="button" className="ocr-btn" style={{ height: 30, fontSize: 12 }} onClick={() => void downloadRunExport(run.run_id, 'sarif')}>SARIF</button>
-                    <button type="button" className="vp-btn-emerald" style={{ height: 30, padding: '0 11px', fontSize: 12 }} onClick={handlePostGithub}>
-                      Post PR
-                    </button>
+                    )}
+                    <details className="vp-more-menu">
+                      <summary>More</summary>
+                      <div className="vp-more-menu-panel">
+                        <button type="button" onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); setShowWalkthrough((v) => !v); }}>
+                          {showWalkthrough ? 'Hide walkthrough' : 'Walkthrough'}
+                        </button>
+                        <button type="button" onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void downloadRunExport(run.run_id, 'html'); }}>Export HTML</button>
+                        <button type="button" onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); void downloadRunExport(run.run_id, 'sarif'); }}>Export SARIF</button>
+                        <button type="button" onClick={(e) => { e.currentTarget.closest('details')?.removeAttribute('open'); handlePostGithub(); }}>Post to GitHub</button>
+                      </div>
+                    </details>
                   </div>
                 </div>
 
@@ -2337,13 +2330,15 @@ export default function StudioPage() {
                                 onClick={() => setSelectedFindingId(f.id)}
                               >
                                 <div className="vp-triage-item-top">
+                                  <div className="vp-triage-item-title">{f.title}</div>
                                   <span className={`vp-sev-pill ${f.severity}`}>{f.severity}</span>
-                                  <span className={`vp-check-mono ${check.tone}`}>{check.text}</span>
                                 </div>
-                                <div className="vp-triage-item-title">{f.title}</div>
                                 <div className="vp-triage-item-meta">
                                   {(f.anchor?.resolved_path || f.path)}{lineRange}{firstCite}
-                                  {f.human_decision !== 'pending' ? ` · ${f.human_decision}` : ''}
+                                </div>
+                                <div className="vp-triage-item-foot">
+                                  <span className={`vp-check-mono ${check.tone}`}>{check.text}</span>
+                                  {f.human_decision !== 'pending' && <span>{f.human_decision}</span>}
                                 </div>
                               </button>
                             );
@@ -2385,11 +2380,13 @@ export default function StudioPage() {
                                     onClick={() => setSelectedFindingId(f.id)}
                                   >
                                     <div className="vp-triage-item-top">
+                                      <div className="vp-triage-item-title">{f.title}</div>
                                       <span className={`vp-sev-pill ${f.severity}`}>{f.severity}</span>
+                                    </div>
+                                    <div className="vp-triage-item-meta">{f.path}</div>
+                                    <div className="vp-triage-item-foot">
                                       <span className="vp-check-mono quarantined">{friendlyBlockLabel(f.status)}</span>
                                     </div>
-                                    <div className="vp-triage-item-title">{f.title}</div>
-                                    <div className="vp-triage-item-meta">{f.path}</div>
                                   </button>
                                 );
                               })
@@ -2402,12 +2399,14 @@ export default function StudioPage() {
                     {/* RIGHT COLUMN: Stitch Focused Finding Detail + Sticky Fail-Closed Gate Bar */}
                     <section className="vp-triage-detail" aria-label="Focused finding detail">
                       {!focused ? (
-                        <div style={{ margin: 'auto', textAlign: 'center', color: '#8b949e', maxWidth: 420 }}>
-                          <h3 style={{ color: '#f0f6fc', margin: '0 0 8px' }}>No verified findings</h3>
-                          <p style={{ margin: 0, fontSize: 13.5 }}>
-                            No grounded issues were flagged across {run.metrics.files_changed ?? 0} changed file(s).
-                            {triageQuarantinedFindings.length > 0 && ` ${triageQuarantinedFindings.length} ungrounded candidate(s) were automatically blocked.`}
-                          </p>
+                        <div className="vp-triage-detail-scroll">
+                          <div style={{ margin: 'auto', textAlign: 'center', color: '#8b949e', maxWidth: 420 }}>
+                            <h3 style={{ color: '#f0f6fc', margin: '0 0 8px' }}>No verified findings</h3>
+                            <p style={{ margin: 0, fontSize: 13.5 }}>
+                              No grounded issues were flagged across {run.metrics.files_changed ?? 0} changed file(s).
+                              {triageQuarantinedFindings.length > 0 && ` ${triageQuarantinedFindings.length} ungrounded candidate(s) were automatically blocked.`}
+                            </p>
+                          </div>
                         </div>
                       ) : (() => {
                         const isVerified = focused.status === 'verified';
@@ -2433,6 +2432,7 @@ export default function StudioPage() {
 
                         return (
                           <>
+                            <div className="vp-triage-detail-scroll">
                             <div className="vp-triage-detail-head">
                               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
                                 <span className={`vp-sev-pill ${focused.severity}`}>{focused.severity}</span>
@@ -2525,11 +2525,23 @@ export default function StudioPage() {
                             )}
 
                             {(isVerified || sb) && (
-                              <section className="sandbox-result" aria-label="Docker sandbox verification">
-                                <header><strong>Docker sandbox</strong><span>{
-                                  sb ? sbStatus.replace(/_/g, ' ') : 'No result recorded'
-                                }</span></header>
-                                {sb?.summary && <p>{sb.summary}</p>}
+                              <section className={`sandbox-result is-${sb ? sbStatus : health?.sandbox_docker_available ? 'pending' : 'offline'}`} aria-label="Docker sandbox verification">
+                                <header>
+                                  <strong>Docker sandbox</strong>
+                                  <span>{
+                                    sb
+                                      ? sbStatus.replace(/_/g, ' ')
+                                      : health?.sandbox_docker_available
+                                        ? 'not verified yet'
+                                        : 'Docker unavailable'
+                                  }</span>
+                                </header>
+                                <p>
+                                  {sb?.summary
+                                    || (health?.sandbox_docker_available
+                                      ? 'Approve this finding, then verify the patch in a network-isolated container. Apply stays locked until verification passes.'
+                                      : 'Docker is offline on this machine. Patch apply stays locked. Start Docker Desktop, then run Verify in Docker Sandbox.')}
+                                </p>
                                 {sb?.output && <details><summary>Execution log{sb.duration_ms ? ` · ${fmtDuration(sb.duration_ms)}` : ''}</summary><pre>{sb.output}</pre></details>}
                               </section>
                             )}
@@ -2582,11 +2594,12 @@ export default function StudioPage() {
                                 )}
                               </div>
                             </details>
+                            </div>
 
-                            {/* Sticky Fail-Closed Gate Bar (exact Stitch arrangement) */}
                             {isVerified && (
                               <div className="vp-gate-dock">
                                 <div className="vp-gate-dock-left">
+                                  <span className="vp-gate-status">{lockHint}</span>
                                   <button
                                     type="button"
                                     className={`vp-gate-approve ${focused.human_decision === 'approved' ? 'is-done' : ''}`}
@@ -3075,7 +3088,6 @@ export default function StudioPage() {
           apiJson<HealthInfo>('/api/health').then(setHealth).catch(() => {});
         }}
       />
-      <Footer />
     </div>
   );
 }
