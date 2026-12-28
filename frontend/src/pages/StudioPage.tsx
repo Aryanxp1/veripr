@@ -2524,27 +2524,44 @@ export default function StudioPage() {
                               </div>
                             )}
 
-                            {(isVerified || sb) && (
-                              <section className={`sandbox-result is-${sb ? sbStatus : health?.sandbox_docker_available ? 'pending' : 'offline'}`} aria-label="Docker sandbox verification">
+                            {(isVerified || sb) && (() => {
+                              const sandboxTone = sb
+                                ? sbStatus
+                                : !health
+                                  ? 'pending'
+                                  : health.sandbox_disabled_public
+                                    ? 'unavailable'
+                                    : health.sandbox_docker_available
+                                      ? 'pending'
+                                      : 'offline';
+                              const sandboxLabel = sb
+                                ? sbStatus.replace(/_/g, ' ')
+                                : !health
+                                  ? 'checking Docker'
+                                  : health.sandbox_disabled_public
+                                    ? 'disabled'
+                                    : health.sandbox_docker_available
+                                      ? 'not verified yet'
+                                      : 'Docker unavailable';
+                              const sandboxCopy = sb?.summary
+                                || (!health
+                                  ? 'Checking whether Docker is available. Apply stays locked until sandbox verification passes.'
+                                  : health.sandbox_disabled_public
+                                    ? 'Sandbox verification is disabled on this public deploy. Apply stays locked.'
+                                    : health.sandbox_docker_available
+                                      ? 'Approve this finding, then verify the patch in a network-isolated container. Apply stays locked until verification passes.'
+                                      : 'Docker is offline on this machine. Patch apply stays locked. Start Docker Desktop, then run Verify in Docker Sandbox.');
+                              return (
+                              <section className={`sandbox-result is-${sandboxTone}`} aria-label="Docker sandbox verification">
                                 <header>
                                   <strong>Docker sandbox</strong>
-                                  <span>{
-                                    sb
-                                      ? sbStatus.replace(/_/g, ' ')
-                                      : health?.sandbox_docker_available
-                                        ? 'not verified yet'
-                                        : 'Docker unavailable'
-                                  }</span>
+                                  <span>{sandboxLabel}</span>
                                 </header>
-                                <p>
-                                  {sb?.summary
-                                    || (health?.sandbox_docker_available
-                                      ? 'Approve this finding, then verify the patch in a network-isolated container. Apply stays locked until verification passes.'
-                                      : 'Docker is offline on this machine. Patch apply stays locked. Start Docker Desktop, then run Verify in Docker Sandbox.')}
-                                </p>
+                                <p>{sandboxCopy}</p>
                                 {sb?.output && <details><summary>Execution log{sb.duration_ms ? ` · ${fmtDuration(sb.duration_ms)}` : ''}</summary><pre>{sb.output}</pre></details>}
                               </section>
-                            )}
+                              );
+                            })()}
 
                             {focusedFileDiff && (
                               <details className="vp-proof-accordion" open={showInlineDiff} onToggle={(e) => setShowInlineDiff((e.target as HTMLDetailsElement).open)}>

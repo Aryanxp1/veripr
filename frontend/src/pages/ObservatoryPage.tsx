@@ -506,9 +506,9 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     }
   }
 
-  async function inspectTrace(overrideTid?: string) {
+  async function inspectTrace(overrideTid?: string): Promise<boolean> {
     const tid = (overrideTid ?? traceIdInput).trim();
-    if (!tid) return;
+    if (!tid) return false;
     const seq = ++inspectSeq.current;
     if (overrideTid) setTraceIdInput(overrideTid);
     setSection('traces');
@@ -525,19 +525,23 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         apiReq<Record<string, unknown>>(`/api/v1/traces/${enc}/tree`),
         cachePath ? apiReq<Record<string, unknown>>(cachePath).catch(() => null) : null,
       ]);
-      if (seq !== inspectSeq.current) return;
+      if (seq !== inspectSeq.current) return false;
       setTraceTreeOut(tr);
       setTraceCacheOut(ca);
+      autoInspectedTrace.current = tid;
       const nodes = normalizeTraceNodes(tr);
       if (nodes[0]) {
         setSelectedSpanId(nodes[0].id);
         setReplayStep(nodes[0].stepIndex);
       }
+      return true;
     } catch (err) {
-      if (seq !== inspectSeq.current) return;
+      if (seq !== inspectSeq.current) return false;
       setTraceTreeOut(null);
       setTraceCacheOut(null);
       setTraceErr(err instanceof Error ? err.message : 'Trace lookup failed');
+      if (autoInspectedTrace.current === tid) autoInspectedTrace.current = '';
+      return false;
     }
   }
 
@@ -624,14 +628,15 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   }
 
   const isOnline = scoped ? ownerOnline : Boolean(stats);
+  const [traceReload, setTraceReload] = useState(0);
   useEffect(() => {
-    if (section !== 'traces' || !isOnline || !traceIdInput) return;
-    if (autoInspectedTrace.current === traceIdInput) return;
-    autoInspectedTrace.current = traceIdInput;
-    void inspectTrace(traceIdInput);
-    // Load the selected trace waterfall without an extra Inspect click.
+    const tid = traceIdInput.trim();
+    if (section !== 'traces' || !isOnline || !/^[0-9a-f]{32}$/i.test(tid)) return;
+    if (autoInspectedTrace.current === tid) return;
+    void inspectTrace(tid);
+    // Load a complete trace id only. Partial typing stays in the input until Inspect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, isOnline, traceIdInput]);
+  }, [section, isOnline, traceIdInput, traceReload]);
   const presets = scoped ? tracePresets(traceIdInput) : SQL_PRESETS;
   const startCliCmd = 'python -m veripr.cli trajectdb start';
 
@@ -871,7 +876,18 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                   Export CSV
                 </button>
               )}
-              <button type="button" className="ocr-btn" style={{ height: 28, fontSize: 12 }} onClick={refreshStats}>
+              <button
+                type="button"
+                className="ocr-btn"
+                style={{ height: 28, fontSize: 12 }}
+                onClick={() => {
+                  if (!traceTreeOut) {
+                    autoInspectedTrace.current = '';
+                    setTraceReload((n) => n + 1);
+                  }
+                  void refreshStats();
+                }}
+              >
                 Refresh
               </button>
             </div>
@@ -885,9 +901,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                 <div>
                   <div style={{ fontSize: 15, fontWeight: 700, color: '#f0f6fc' }}>TrajectDB server is offline</div>
                   <div className="vp-field-hint" style={{ marginTop: 4 }}>
-                    {offlineErr && !/timeout/i.test(offlineErr)
-                      ? offlineErr
-                      : 'The local TrajectDB engine is not running. Start it to inspect traces and run read-only queries.'}
+                    {offlineErr || 'The local TrajectDB engine is not running. Start it to inspect traces and run read-only queries.'}
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
