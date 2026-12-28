@@ -23,6 +23,7 @@ interface HealthInfo {
   authenticated?: boolean;
   user_id?: string | null;
   sandbox_docker_available?: boolean;
+  sandbox_disabled_public?: boolean;
   model: string;
   fallback_model?: string;
   trajectdb_reachable?: boolean;
@@ -253,7 +254,12 @@ function isPatchEligible(f: FindingItem): boolean {
 
 function computeMergeRisk(findings: FindingItem[]): { level: 'critical' | 'high' | 'medium' | 'clean'; label: string } {
   const verified = findings.filter((f) => f.status === 'verified' && f.human_decision !== 'rejected');
-  if (verified.length === 0) return { level: 'clean', label: 'Ready to Merge' };
+  if (verified.length === 0) {
+    if (findings.some((f) => f.eval_verdict?.verification_status === 'unavailable')) {
+      return { level: 'medium', label: 'Evaluation unavailable' };
+    }
+    return { level: 'clean', label: 'No open verified findings' };
+  }
   if (verified.some((f) => f.severity === 'critical')) return { level: 'critical', label: 'Critical Risk' };
   if (verified.some((f) => f.severity === 'high')) return { level: 'high', label: 'High Risk' };
   return { level: 'medium', label: 'Needs Review' };
@@ -374,7 +380,24 @@ export default function StudioPage() {
   const [feedbackItems, setFeedbackItems] = useState<FeedbackItem[]>([]);
   const [quickDemoBusy, setQuickDemoBusy] = useState(false);
   const [promptDialog, setPromptDialog] = useState<null | { kind: 'dismiss' | 'github' | 'unlock'; findingId?: string; value: string }>(null);
-  const [approvalTokens, setApprovalTokens] = useState<Record<string, string>>({});
+  const [approvalTokens, setApprovalTokens] = useState<Record<string, { token: string; expires: number }>>({});
+
+  useEffect(() => {
+    const entries = Object.values(approvalTokens);
+    if (!entries.length) return;
+    const nextExpiry = Math.min(...entries.map((entry) => entry.expires));
+    const timer = window.setTimeout(() => {
+      setApprovalTokens((prev) => Object.fromEntries(
+        Object.entries(prev).filter(([, entry]) => entry.expires > Date.now()),
+      ));
+    }, Math.max(0, nextExpiry - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [approvalTokens]);
+
+  function activeApproval(id: string) {
+    const entry = approvalTokens[run?.run_id + ':' + id];
+    return entry && entry.expires > Date.now() ? entry.token : '';
+  }
   const [approvalChallenge, setApprovalChallenge] = useState<null | {
     challenge_id: string;
     nonce: string;
@@ -408,6 +431,7 @@ export default function StudioPage() {
       .catch(() => {});
   }, []);
 
+  const findingParam = searchParams.get('finding') || '';
   const tabParam = searchParams.get('tab');
   const sessionTab: 'findings' | 'files' | 'verification' | 'trajectory' =
     tabParam === 'files'
@@ -779,7 +803,7 @@ export default function StudioPage() {
     setMutationBusy(true);
     setErrorMsg('');
     try {
-      const updated = await apiJson<ReviewRun & { approval_token?: string }>(
+      const { approval_token, approval_expires_at, ...updated } = await apiJson<ReviewRun & { approval_token?: string; approval_expires_at?: string }>(
         `/api/runs/${encodeURIComponent(activeRunId)}/findings/${encodeURIComponent(findingId)}/decision`,
         {
           method: 'POST',
@@ -791,9 +815,11 @@ export default function StudioPage() {
         },
       );
       if (seq !== mutationSeqRef.current) return;
-      if (decision === 'approved' && updated.approval_token) {
-        setApprovalTokens((prev) => ({ ...prev, [`${activeRunId}:${findingId}`]: updated.approval_token! }));
-      } else if (decision === 'rejected') {
+      const expires = Date.parse(approval_expires_at || '');
+      const authorized = decision === 'approved' && approval_token && expires > Date.now();
+      if (authorized) {
+        setApprovalTokens((prev) => ({ ...prev, [activeRunId + ':' + findingId]: { token: approval_token, expires } }));
+      } else {
         setApprovalTokens((prev) => {
           const next = { ...prev };
           delete next[`${activeRunId}:${findingId}`];
@@ -801,6 +827,10 @@ export default function StudioPage() {
         });
       }
       setRun(updated);
+      if (decision === 'approved' && !authorized) {
+        setErrorMsg('No current authorization. Confirm again before applying.');
+        return;
+      }
       notify(decision === 'approved' ? 'Finding approved (single-use patch authorization issued).' : 'Finding dismissed and saved to memory.');
     } catch (err) {
       if (seq !== mutationSeqRef.current) return;
@@ -956,8 +986,9 @@ export default function StudioPage() {
     setMutationBusy(true);
     setErrorMsg('');
     const tokenKey = `${activeRunId}:${findingId}`;
-    const approvalToken = approvalTokens[tokenKey] || '';
+    const approvalToken = activeApproval(findingId);
     try {
+      if (!approvalToken) throw new Error('Confirm approval in this tab before applying.');
       const res = await apiJson<{ ok: boolean; message: string; run: ReviewRun }>(
         `/api/runs/${encodeURIComponent(activeRunId)}/findings/${encodeURIComponent(findingId)}/apply`,
         {
@@ -1117,10 +1148,10 @@ export default function StudioPage() {
   }, [run, selectedFindingId, triageVerifiedFindings, triageQuarantinedFindings]);
 
   useEffect(() => {
-    setSelectedFindingId('');
+    setSelectedFindingId(findingParam);
     setShowQuarantinedQueue(false);
     setShowInlineDiff(false);
-  }, [runId]);
+  }, [runId, findingParam]);
 
   useEffect(() => {
     if (!repoId || !runId || sessionTab !== 'findings') return;
@@ -1250,7 +1281,7 @@ export default function StudioPage() {
     const startLine = f.anchor?.start_line || 0;
     const endLine = f.anchor?.end_line || startLine;
     const loc = startLine ? `${f.anchor?.resolved_path || f.path}:${startLine}${endLine > startLine ? `-${endLine}` : ''}` : f.path;
-    const canApply = isPatchEligible(f);
+    const canApply = isPatchEligible(f) && Boolean(activeApproval(f.id));
     const sb = f.sandbox_verification;
     const sbStatus = sb?.verification_status || (sb?.ok ? 'verified' : 'unverified');
 
@@ -1260,7 +1291,7 @@ export default function StudioPage() {
         ? 'Approve finding first'
         : sbStatus !== 'verified'
           ? 'Pass Docker check first'
-          : 'Ready to apply';
+          : canApply ? 'Ready to apply' : 'Confirm approval in this tab';
 
     return (
       <article
@@ -1372,7 +1403,7 @@ export default function StudioPage() {
                 className={`ocr-btn ${f.human_decision === 'approved' ? 'ocr-btn-primary' : ''}`}
                 onClick={() => handleHitlDecision(f.id, 'approved')}
               >
-                {f.human_decision === 'approved' ? 'Approved' : 'Approve'}
+                {f.human_decision === 'approved' ? (activeApproval(f.id) ? 'Approved' : 'Confirm again') : 'Approve'}
               </button>
               <button
                 type="button"
@@ -1685,14 +1716,14 @@ export default function StudioPage() {
           <div className="vp-health-foot">
             <div className="vp-health-row">
               <span>Turing</span>
-              <span style={{ color: health?.has_future_agi_keys ? '#2bde5e' : '#f2cc60', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 11 }}>
-                {health?.has_future_agi_keys ? 'Live' : 'Local'}
+              <span style={{ color: health?.has_future_agi_keys ? '#c9d1d9' : '#f2cc60', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 11 }}>
+                {!health ? 'Checking…' : health.has_future_agi_keys ? 'Keys configured' : 'Local'}
               </span>
             </div>
             <div className="vp-health-row">
               <span>Docker</span>
               <span style={{ color: health?.sandbox_docker_available ? '#2bde5e' : '#f2cc60', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 11 }}>
-                {health?.sandbox_docker_available ? '--network=none' : 'Offline'}
+                {!health ? 'Checking…' : health.sandbox_disabled_public ? 'Disabled' : health.sandbox_docker_available ? 'Available' : 'Unavailable'}
               </span>
             </div>
             <div className="vp-health-row">
@@ -2367,14 +2398,14 @@ export default function StudioPage() {
                           : focused.path;
                         const sb = focused.sandbox_verification;
                         const sbStatus = sb?.verification_status || (sb?.ok ? 'verified' : 'unverified');
-                        const canApply = isPatchEligible(focused);
+                        const canApply = isPatchEligible(focused) && Boolean(activeApproval(focused.id));
                         const lockHint = focused.human_decision === 'applied'
                           ? 'Fix applied'
                           : focused.human_decision !== 'approved'
                             ? 'Approve finding first'
                             : sbStatus !== 'verified'
                               ? 'Verify in Docker Sandbox first'
-                              : 'Ready to apply patch';
+                              : canApply ? 'Ready to apply patch' : 'Confirm approval in this tab';
                         const oldLines = focused.existing_code ? focused.existing_code.split('\n') : [];
                         const newLines = focused.suggestion_code ? focused.suggestion_code.split('\n') : [];
                         const lcsRows = lineDiffMap[focused.id];

@@ -8,6 +8,7 @@ import {
   humanCheckLabel,
   isFindingApplyEligible,
   resolveSafeFindingPath,
+  reviewSummary,
   VeriPRClient,
 } from '../out/client.js';
 
@@ -173,4 +174,27 @@ test('resolveSafeFindingPath jails paths strictly to repository root', () => {
     const res = resolveSafeFindingPath(repo, baseFinding({ path: evil, anchor: { anchored: false, resolved_path: '' } }));
     assert.equal(res, null, `expected ${evil} to be blocked`);
   }
+});
+
+test('Studio handoff resolves the exact recent run and encodes the finding', async () => {
+  const client = new VeriPRClient('http://localhost:8787/');
+  client.listRuns = async () => [
+    { run_id: 'other', repo_id: 'wrong' },
+    { run_id: 'run_123', repo_id: 'abc' },
+  ];
+  assert.equal(await client.studioFindingUrl('run_123', 'f 1&x'),
+    'http://localhost:8787/studio/r/abc/run_123?tab=findings&finding=f%201%26x');
+  await assert.rejects(client.studioFindingUrl('missing', 'f'), /unavailable/);
+});
+
+test('review summary distinguishes unavailable evaluations from false positives', () => {
+  const unavailable = baseFinding({
+    status: 'quarantined_eval',
+    eval_verdict: { check_label: 'unverified', verification_status: 'unavailable' },
+  });
+  const summary = reviewSummary([baseFinding(), unavailable]);
+  assert.match(summary, /1 verified, 1 quarantined/);
+  assert.match(summary, /Evaluation unavailable for 1/);
+  assert.doesNotMatch(summary, /hallucination/i);
+  assert.doesNotMatch(reviewSummary([baseFinding()]), /unavailable/);
 });

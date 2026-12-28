@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { isFindingApplyEligible, VeriPRClient } from './client';
+import { isFindingApplyEligible, reviewSummary, VeriPRClient } from './client';
 import { VeriPRCodeActionProvider } from './codeActions';
 import { VeriPRCodeLensProvider } from './codeLens';
 import { applyRunDiagnostics, resolveFindingUri } from './diagnostics';
@@ -60,8 +60,8 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     const verified = run.findings.filter((f) => f.status === 'verified').length;
-    const blocked = Math.max(0, run.findings.length - verified);
-    statusBar.text = `$(shield) VeriPR: ${verified} verified${blocked > 0 ? ` · ${blocked} blocked` : ''}`;
+    const quarantined = Math.max(0, run.findings.length - verified);
+    statusBar.text = `$(shield) VeriPR: ${verified} verified${quarantined > 0 ? ` · ${quarantined} quarantined` : ''}`;
   };
 
   const runReview = async (modeOverride?: 'auto' | 'workspace' | 'staged') => {
@@ -83,11 +83,12 @@ export function activate(context: vscode.ExtensionContext): void {
         () => client.review(folder.uri.fsPath, mode),
       );
       syncUi(run);
-      const verified = run.findings.filter((f) => f.status === 'verified').length;
-      const blocked = Math.max(0, run.findings.length - verified);
-      vscode.window.showInformationMessage(
-        `VeriPR finished: ${verified} verified finding(s), ${blocked} hallucination(s) blocked.`,
-      );
+      const summary = reviewSummary(run.findings);
+      if (run.findings.some((f) => f.eval_verdict?.verification_status === 'unavailable')) {
+        vscode.window.showWarningMessage(summary);
+      } else {
+        vscode.window.showInformationMessage(summary);
+      }
     } catch (err) {
       syncUi(currentRun);
       const msg = err instanceof Error ? err.message : String(err);
@@ -129,29 +130,26 @@ export function activate(context: vscode.ExtensionContext): void {
     editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
   };
 
-  const approvalTokens = new Map<string, string>();
+  const openFindingInStudio = async (run: ReviewRun, finding: FindingItem, client: VeriPRClient) => {
+    const target = await client.studioFindingUrl(run.run_id, finding.id);
+    if (!await vscode.env.openExternal(vscode.Uri.parse(target))) {
+      throw new Error('Could not open the review in VeriPR Studio.');
+    }
+  };
 
   const approveAction = (arg: unknown) =>
-    withFinding(arg, async (run, f) => {
-      const studioBase = vscode.workspace
-        .getConfiguration('veripr')
-        .get<string>('serverUrl', 'http://127.0.0.1:8787')
-        .replace(/\/+$/, '');
-      const choice = await vscode.window.showWarningMessage(
-        `Independent step-up human approval (WebAuthn passkey or desktop OS confirmation) is required for "${f.title}". VS Code cannot approve patches using an API key.`,
+    withFinding(arg, async (run, f, client) => {
+      const choice = await vscode.window.showInformationMessage(
+        'Review "' + f.title + '" in Studio. Confirm with your WebAuthn passkey and apply in the same tab.',
         { modal: true },
-        'Open VeriPR Studio to Approve',
+        'Open VeriPR Studio',
       );
-      if (choice === 'Open VeriPR Studio to Approve') {
-        const target = `${studioBase}/studio/runs/${encodeURIComponent(run.run_id)}`;
-        await vscode.env.openExternal(vscode.Uri.parse(target));
-      }
+      if (choice) await openFindingInStudio(run, f, client);
     });
 
   const rejectAction = (arg: unknown) =>
     withFinding(arg, async (run, f, client) => {
       const updated = await client.decide(run.run_id, f.id, 'rejected', 'Dismissed from VS Code');
-      approvalTokens.delete(`${run.run_id}:${f.id}`);
       syncUi(updated);
       vscode.window.showInformationMessage(`Dismissed finding "${f.title}" (recorded in repo memory).`);
     });
@@ -174,20 +172,19 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const applyAction = (arg: unknown) =>
     withFinding(arg, async (run, f, client) => {
-      const latest = currentRun?.findings.find((x) => x.id === f.id) || f;
-      if (!isFindingApplyEligible(latest)) {
-        vscode.window.showWarningMessage(
-          'Patch apply is locked (fail-closed): finding must be Approved AND verified in offline Docker (--network=none).',
-        );
+      const refreshed = await client.getRun(run.run_id);
+      if (currentRun?.run_id !== refreshed.run_id) return;
+      syncUi(refreshed);
+      const latest = refreshed.findings.find((item) => item.id === f.id);
+      if (!latest || !isFindingApplyEligible(latest)) {
+        vscode.window.showWarningMessage('Apply requires an approved finding and a verified Docker check.');
         return;
       }
-      const key = `${run.run_id}:${latest.id}`;
-      const res = await client.applyPatch(run.run_id, latest.id, approvalTokens.get(key) || '');
-      approvalTokens.delete(key);
-      if (res.run) {
-        syncUi(res.run);
-      }
-      vscode.window.showInformationMessage(res.message || 'Patch applied.');
+      const choice = await vscode.window.showInformationMessage(
+        'Apply in the Studio tab where you approved this patch. Opening another tab requires a new passkey confirmation.',
+        'Open Studio',
+      );
+      if (choice) await openFindingInStudio(refreshed, latest, client);
     });
 
   const inspectAction = async (arg: unknown) => {
@@ -217,6 +214,18 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerTreeDataProvider('veriprFindings', tree),
     vscode.commands.registerCommand('veripr.reviewWorkspace', () => runReview('workspace')),
     vscode.commands.registerCommand('veripr.reviewStaged', () => runReview('staged')),
+    vscode.commands.registerCommand('veripr.refreshReview', async () => {
+      if (!currentRun) {
+        vscode.window.showInformationMessage('Run a VeriPR review first.');
+        return;
+      }
+      try {
+        const refreshed = await makeClient().getRun(currentRun.run_id);
+        if (currentRun?.run_id === refreshed.run_id) syncUi(refreshed);
+      } catch (err) {
+        vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    }),
     vscode.commands.registerCommand('veripr.clearDiagnostics', () => syncUi(null)),
     vscode.commands.registerCommand('veripr.openStudio', () => {
       const base = getConfig().serverUrl.replace(/\/+$/, '');

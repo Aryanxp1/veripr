@@ -7,7 +7,8 @@ edition = "2021"
 
 [lib]
 name = "veripr_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# The desktop binary links this crate directly. Mobile ships separately via Expo.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

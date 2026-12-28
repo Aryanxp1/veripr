@@ -42,7 +42,7 @@ export class VeriPRCodeActionProvider implements vscode.CodeActionProvider {
         actions.push(verify);
 
         if (isFindingApplyEligible(f)) {
-          const apply = new vscode.CodeAction('VeriPR: Apply verified fix', vscode.CodeActionKind.QuickFix);
+          const apply = new vscode.CodeAction('VeriPR: Apply in Studio', vscode.CodeActionKind.QuickFix);
           apply.isPreferred = true;
           apply.command = { command: 'veripr.applyVerifiedFix', title: 'Apply', arguments: [f] };
           actions.push(apply);

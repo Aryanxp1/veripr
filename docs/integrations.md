@@ -179,12 +179,12 @@ The [`vscode-extension/`](../vscode-extension/) package brings VeriPR directly i
 
 ### Features
 
-- **Sidebar Findings Tree (`veriprFindings`):** Verified findings grouped by file plus a **Quarantined (Blocked Hallucinations)** folder explaining why hallucinated candidates were blocked. Includes inline eye (`Inspect Finding Details`) and context actions (`Approve`, `Verify in Docker Sandbox`, `Apply Verified Fix`, `Reject / Dismiss`).
+- **Sidebar Findings Tree (`veriprFindings`):** Verified findings grouped by file plus a **Quarantined** folder explaining why candidates were withheld. Includes inline eye (`Inspect Finding Details`) and context actions (`Approve`, `Verify in Docker Sandbox`, `Apply Verified Fix`, `Reject / Dismiss`).
 - **Stitch Dark-Theme Finding Inspector Webview Panel (`veripr.inspectFinding`):** Opens a dedicated dark-theme detail view displaying the explicit check label (`turing` / `local fallback` / `unverified`), clickable `[[obs-xxxxxx]]` citations, verbatim quoted code vs proposed patch diff, and fail-closed action buttons.
 - **Inline Diagnostics & Squigglies:** Anchors verified findings to the exact line range in the editor.
 - **Rich Markdown Hover Provider:** Hover any flagged line to see severity, check label, `[[obs-xxxxxx]]` citations, Docker verification status, and quick action command links.
 - **Quick Fix Lightbulb (`CodeActionProvider`):** Trigger Quick Fix (`Ctrl+.` / `Cmd+.`) on a flagged line to jump straight to Approve, Verify in Docker, Inspect Details, or Apply Verified Fix.
-- **Inline CodeLens Actions:** Surfaces `Approve`, `Verify in Docker`, and locked `Apply Fix` directly above anchored code — `Apply Fix` remains strictly disabled until the finding is both `approved` and Docker-verified (`ran=true`, `ok=true`, `verification_status='verified'`).
+- **Inline CodeLens actions** let you verify a patch in Docker and open the selected finding in Studio. Confirm with a WebAuthn passkey and apply in that same tab. A new tab or expired authorization requires fresh confirmation. Use **VeriPR: Refresh Review** to update the editor without another model call.
 - **Status Bar Trigger:** Click `$(shield) VeriPR` in the bottom status bar to review workspace changes and see live verified/blocked counts.
 
 ### Backend API Endpoints Used
@@ -194,7 +194,8 @@ The [`vscode-extension/`](../vscode-extension/) package brings VeriPR directly i
 | Run Review | `POST /api/review` |
 | Approve / Reject | `Approve` opens VeriPR Studio for WebAuthn (`UV=1`) step-up approval (API-key sessions cannot self-approve patches). `Reject` calls `POST /api/runs/{run_id}/findings/{finding_id}/decision`. |
 | Verify in Offline Docker | `POST /api/runs/{run_id}/findings/{finding_id}/verify-sandbox` |
-| Apply Verified Fix | `POST /api/runs/{run_id}/findings/{finding_id}/apply` |
+| Apply in Studio | Opens the selected finding in Studio. Approval tokens stay in the browser. |
+| Refresh Review | GET /api/runs/{run_id} |
 
 ### Extension Settings
 
@@ -212,7 +213,8 @@ The [`vscode-extension/`](../vscode-extension/) package brings VeriPR directly i
 - `VeriPR: Approve Finding` (`veripr.approveFinding`)
 - `VeriPR: Reject / Dismiss Finding` (`veripr.rejectFinding`)
 - `VeriPR: Verify Patch in Docker Sandbox` (`veripr.verifyFindingDocker`)
-- `VeriPR: Apply Verified Fix` (`veripr.applyVerifiedFix`)
+- `VeriPR: Apply Verified Fix in Studio` (`veripr.applyVerifiedFix`)
+- VeriPR: Refresh Review (veripr.refreshReview)
 - `VeriPR: Jump to Finding` (`veripr.openFinding`)
 - `VeriPR: Open Web Studio` (`veripr.openStudio`)
 - `VeriPR: Open TrajectDB Observatory` (`veripr.openObservatory`)

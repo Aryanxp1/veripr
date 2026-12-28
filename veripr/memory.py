@@ -323,6 +323,26 @@ class VeriPRMemoryStore:
             ).fetchall()
         return {row["owner_id"] for row in rows} == {owner_id}
 
+    def recent_owned_traces(self, owner_id: str) -> list[dict[str, str]]:
+        """Return one recent run per exclusively owned trace for the Observatory picker."""
+        with self._session() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.trace_id, r.run_id FROM review_runs AS r
+                WHERE r.owner_id = ? AND r.trace_id != ''
+                  AND NOT EXISTS (
+                    SELECT 1 FROM review_runs AS other
+                    WHERE other.trace_id = r.trace_id AND other.owner_id != r.owner_id
+                  )
+                ORDER BY r.created_at DESC LIMIT 100
+                """,
+                (owner_id,),
+            ).fetchall()
+        latest: dict[str, str] = {}
+        for row in rows:
+            latest.setdefault(row["trace_id"], row["run_id"])
+        return [{"trace_id": tid, "run_id": rid} for tid, rid in latest.items()][:15]
+
     def list_runs(self, limit: int = 25, *, owner_id: str | None = None) -> list[dict[str, object]]:
         with self._session() as conn:
             if owner_id is not None:

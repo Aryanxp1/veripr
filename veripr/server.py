@@ -83,6 +83,8 @@ from .security import (
 from .tools import ObservationLedger
 from .trajectory import (
     VeriPRTrajectLayer,
+    canonical_trace_id,
+    compile_owned_query,
     default_trajectdb_url,
     preset_sql_queries,
     run_counterfactual_demo,
@@ -813,10 +815,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def trajectdb_status(request: Request) -> dict[str, object]:
         st = VeriPRTrajectLayer(timeout=1.5).status()
         principal: AuthPrincipal | None = getattr(request.state, "principal", None)
-        if auth_is_required() and (principal is None or not principal.is_admin):
+        if principal is None or not principal.is_admin:
             return {
                 "reachable": bool(st.get("reachable")),
                 "sql_presets": [],
+                "owned_traces": memory.recent_owned_traces(principal.user_id) if principal else [],
             }
         st["sql_presets"] = preset_sql_queries()
         return st
@@ -845,17 +848,37 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail=st.get("error") or "TrajectDB server is offline")
         return layer.sync_all_runs(memory, owner_id=None if principal.is_admin else principal.user_id)
 
+    def _trajectory_run(request: Request, run_id: str) -> ReviewRun:
+        principal: AuthPrincipal = request.state.principal
+        run = memory.get_run(run_id, owner_id=principal.user_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        if not principal.is_admin and not memory.owns_trace(
+            canonical_trace_id(run.trace_id, run.run_id), principal.user_id
+        ):
+            raise HTTPException(status_code=403, detail="Trace access denied.")
+        return run
+
     @app.post("/api/trajectdb/query")
     def trajectdb_query(req: TrajectQueryRequest, request: Request) -> dict[str, object]:
-        _require_trajectdb_admin(request, "POST /api/trajectdb/query")
+        principal: AuthPrincipal | None = getattr(request.state, "principal", None)
+        sql = req.sql
+        if principal is None or not principal.is_admin:
+            compiled = compile_owned_query(sql)
+            if (
+                principal is None or principal.auth_method == "device" or not compiled
+                or not all(memory.owns_trace(tid, principal.user_id) for tid in compiled[1])
+            ):
+                raise HTTPException(status_code=403, detail="A supported query on exclusively owned traces is required.")
+            sql = compiled[0]
         layer = VeriPRTrajectLayer(timeout=5.0)
         try:
-            return layer.query_sql(req.sql)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            return layer.query_sql(sql)
         except Exception as exc:
+            if not principal.is_admin:
+                raise HTTPException(status_code=503, detail="Trace query unavailable.") from exc
+            if isinstance(exc, ValueError):
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             msg = str(exc)
             status_code = 400 if "query parse" in msg.lower() or "trajectdb http 400" in msg.lower() else 503
             raise HTTPException(status_code=status_code, detail=msg) from exc
@@ -866,25 +889,20 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         base: str = Query(..., min_length=1),
         branch: str = Query(..., min_length=1),
     ) -> dict[str, object]:
-        owner_id = _principal_owner_id(request)
-        base_run = memory.get_run(base, owner_id=owner_id)
-        branch_run = memory.get_run(branch, owner_id=owner_id)
-        if base_run is None or branch_run is None:
-            raise HTTPException(status_code=404, detail="One or both runs not found")
+        base_run = _trajectory_run(request, base)
+        branch_run = _trajectory_run(request, branch)
         return VeriPRTrajectLayer(timeout=2.0).diff_trajectories(base_run, branch_run)
 
     @app.get("/api/trajectories/{run_id}/timeline")
     def trajectory_timeline(run_id: str, request: Request) -> dict[str, object]:
-        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
-        if run is None:
-            raise HTTPException(status_code=404, detail="Run not found")
-        return VeriPRTrajectLayer(timeout=2.0).get_timeline(run, memory)
+        run = _trajectory_run(request, run_id)
+        return VeriPRTrajectLayer(timeout=2.0).get_timeline(
+            run, memory, include_global=request.state.principal.is_admin
+        )
 
     @app.get("/api/trajectories/{run_id}/cache")
     def trajectory_cache_analysis(run_id: str, request: Request) -> dict[str, object]:
-        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
-        if run is None:
-            raise HTTPException(status_code=404, detail="Run not found")
+        run = _trajectory_run(request, run_id)
         return VeriPRTrajectLayer(timeout=2.0).analyze_run_cache(run)
 
     @app.post("/api/trajectories/{run_id}/preset")
@@ -893,9 +911,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         req: OwnedTrajectoryPresetRequest,
         request: Request,
     ) -> dict[str, object]:
-        run = memory.get_run(run_id, owner_id=_principal_owner_id(request))
-        if run is None:
-            raise HTTPException(status_code=404, detail="Run not found")
+        run = _trajectory_run(request, run_id)
         layer = VeriPRTrajectLayer(timeout=3.0)
         try:
             return layer.run_owned_preset_query(run, req.preset_id)
@@ -907,9 +923,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/trajectories/{run_id}/branch")
     def branch_trajectory(run_id: str, req: BranchReviewRequest, request: Request) -> dict[str, object]:
         owner_id = _principal_owner_id(request)
-        parent_run = memory.get_run(run_id, owner_id=owner_id)
-        if parent_run is None:
-            raise HTTPException(status_code=404, detail="Parent run not found")
+        parent_run = _trajectory_run(request, run_id)
         try:
             safe_branch = sanitize_branch_name(req.branch_name) if req.branch_name else None
             layer = VeriPRTrajectLayer(timeout=3.0)
@@ -936,9 +950,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/trajectories/{run_id}/branch/stream")
     async def branch_trajectory_stream(run_id: str, req: BranchReviewRequest, request: Request) -> StreamingResponse:
         owner_id = _principal_owner_id(request)
-        parent_run = memory.get_run(run_id, owner_id=owner_id)
-        if parent_run is None:
-            raise HTTPException(status_code=404, detail="Parent run not found")
+        parent_run = _trajectory_run(request, run_id)
         try:
             safe_branch = sanitize_branch_name(req.branch_name) if req.branch_name else None
         except ValueError as exc:
@@ -999,6 +1011,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/trajectories/counterfactual-demo")
     def counterfactual_demo(req: CounterfactualDemoRequest, request: Request) -> dict[str, object]:
         owner_id = _principal_owner_id(request)
+        if req.run_id:
+            _trajectory_run(request, req.run_id)
         try:
             return run_counterfactual_demo(
                 memory,
@@ -1610,12 +1624,25 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     async def proxy_trajectdb_v1(subpath: str, request: Request):
         clean_sub = subpath.strip("/")
         principal: AuthPrincipal | None = getattr(request.state, "principal", None)
-        match = _OWNER_TRACE_RE.match(clean_sub)
+        if principal and not principal.is_admin and request.method == "POST" and clean_sub == "query":
+            # Execute only the reconstructed query via the SDK. Do not forward raw JSON or URL options.
+            try:
+                payload = await request.json()
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid JSON payload.") from exc
+            if not isinstance(payload, dict) or set(payload) not in ({"query"}, {"sql"}) or request.query_params:
+                raise HTTPException(status_code=403, detail="Expected a single trace query.")
+            sql = next(iter(payload.values()))
+            if not isinstance(sql, str) or not sql:
+                raise HTTPException(status_code=400, detail="Expected SQL text.")
+            return await asyncio.to_thread(trajectdb_query, TrajectQueryRequest(sql=sql), request)
+        match = _OWNER_TRACE_RE.fullmatch(clean_sub)
         owns = bool(
             request.method == "GET"
             and principal is not None
             and principal.auth_method != "device"
             and match
+            and not request.query_params
             and memory.owns_trace(match.group(1), principal.user_id)
         )
         if not owns:

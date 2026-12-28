@@ -11,6 +11,7 @@ export interface EvalVerdictInfo {
   passed?: boolean;
   engine?: string;
   check_label?: string;
+  verification_status?: string;
   turing_used?: boolean;
   fallback_reason?: string;
   faithfulness_score?: number;

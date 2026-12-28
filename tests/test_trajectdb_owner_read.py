@@ -106,3 +106,69 @@ def test_owns_trace_backfills_legacy_rows_without_trace_id_column(tmp_path: Path
     assert row is not None and row["trace_id"] == tid
     assert store.owns_trace(tid, "alice") is True
     assert store.owns_trace(tid, "bob") is False
+
+
+def test_owner_query_routes_require_exclusive_trace_scope(tmp_path: Path, monkeypatch) -> None:
+    from veripr.trajectory import VeriPRTrajectLayer, preset_sql_queries
+
+    monkeypatch.setenv("VERIPR_PUBLIC_DEPLOY", "1")
+    monkeypatch.setenv("VERIPR_API_KEYS", json.dumps({"alice": "tok_alice", "bob": "tok_bob"}))
+    monkeypatch.setenv("VERIPR_DISABLE_RATE_LIMIT", "1")
+    db = tmp_path / "scope.db"
+    store = VeriPRMemoryStore(db)
+    own, other, shared, branch, unknown = (c * 32 for c in "abcde")
+    for name, owner, tid in (
+        ("a", "alice", own), ("b", "bob", other), ("c", "alice", shared),
+        ("c2", "bob", shared), ("d", "alice", branch),
+    ):
+        _seed_owner_run(store, name, owner, tid, str(tmp_path))
+
+    assert {r["trace_id"] for r in store.recent_owned_traces("alice")} == {own, branch}
+    executed = []
+
+    def query(self, sql):
+        executed.append(sql)
+        return {"rows": [{"name": "example"}]}
+
+    monkeypatch.setattr(VeriPRTrajectLayer, "query_sql", query)
+    client = TestClient(create_app(db_path=db))
+    client.headers["Authorization"] = "Bearer tok_alice"
+    for endpoint, key in (("/api/trajectdb/query", "sql"), ("/api/v1/query", "query")):
+        valid = [
+            f"SELECT name, status FROM spans WHERE trace_id='{own.upper()}' ORDER BY step_index LIMIT 12",
+            f"SELECT COUNT(*) FROM scores WHERE trace_id = '{own}'",
+            *(p["sql"] for p in preset_sql_queries(own, branch)[:6]),
+        ]
+        for sql in valid:
+            result = client.post(endpoint, json={key: sql})
+            assert result.status_code == 200, sql
+            assert own in executed[-1]
+        executed.clear()
+        for tid in (shared, unknown, other):
+            for sql in (
+                f"SELECT * FROM scores WHERE trace_id = '{tid}'",
+                f"SHOW TREE '{tid}'",
+                f"DIFF TRAJECTORIES '{own}' VS '{tid}'",
+                f"DIFF TRAJECTORIES '{tid}' VS '{own}'",
+            ):
+                assert client.post(endpoint, json={key: sql}).status_code == 403
+        for sql in (
+            "SELECT * FROM spans",
+            f"SELECT * FROM traces WHERE trace_id = '{own}'",
+            f"SELECT * FROM spans WHERE trace_id = '{own}' OR status = 'OK'",
+            f"SELECT (SELECT COUNT(*) FROM scores) FROM spans WHERE trace_id = '{own}'",
+            f"SELECT name FROM spans WHERE trace_id = '{own}' UNION SELECT name FROM scores",
+            f"SHOW TIMELINE '{own}'; SHOW TREE '{other}'",
+        ):
+            assert client.post(endpoint, json={key: sql}).status_code == 403
+        assert not executed
+    assert client.post("/api/v1/query", json={"sql": valid[0], "query": valid[1]}).status_code == 403
+    for run, status in (("b", 404), ("c", 403)):
+        path = f"/api/trajectories/{run}"
+        for leaf in ("timeline", "cache"):
+            assert client.get(f"{path}/{leaf}").status_code == status
+        assert client.get(f"/api/trajectories/diff?base=a&branch={run}").status_code == status
+        assert client.post(f"{path}/preset", json={"preset_id": "show_tree"}).status_code == status
+        for leaf in ("branch", "branch/stream"):
+            assert client.post(f"{path}/{leaf}", json={}).status_code == status
+    assert not executed

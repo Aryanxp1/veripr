@@ -579,6 +579,40 @@ def test_live_trajectdb_server_otlp_sql_hitl_branch_and_demo(
         r_st_v1 = client.get("/api/v1/stats", headers={"Origin": "http://127.0.0.1:8787"})
         assert r_st_v1.status_code == 200
         assert r_st_v1.json()["total_spans"] >= 4
+
+        # Exercise tenant reads against the same engine holding the local user's traces.
+        alice_run = agent.review_repository(repo, mode="workspace", owner_id="alice")
+        assert alice_run.trajectdb_synced
+        assert all(span.attributes.get("owner_id") == "alice" for span in alice_run.spans)
+        monkeypatch.setenv("VERIPR_API_KEYS", json.dumps({"alice": "tok_alice", "bob": "tok_bob"}))
+        tenant = TestClient(create_app(db_path=db_path))
+        tenant.headers["Authorization"] = "Bearer tok_alice"
+        tid = alice_run.trace_id
+        for endpoint, key, table in (
+            ("/api/trajectdb/query", "sql", "spans"),
+            ("/api/v1/query", "query", "scores"),
+        ):
+            sql = f"SELECT trace_id, name FROM {table} WHERE trace_id = '{tid}'"
+            result = tenant.post(endpoint, json={key: sql})
+            assert result.status_code == 200, result.text
+            assert {row["trace_id"] for row in result.json()["rows"]} == {tid}
+            assert tenant.post(endpoint, json={key: sql.replace(tid, base_tid)}).status_code == 403
+        for leaf in ("tree", "timeline"):
+            assert tenant.get(f"/api/v1/traces/{tid}/{leaf}").status_code == 200
+        assert tenant.get(f"/api/v1/traces/{base_tid}/tree").status_code == 403
+        assert tenant.get("/api/trajectdb/status").json()["owned_traces"] == [
+            {"trace_id": tid, "run_id": alice_run.run_id}
+        ]
+        monkeypatch.setattr("veripr.server.VeriPRAgent", lambda **kwargs: VeriPRAgent(backend=_BranchTestBackend(), **kwargs))
+        fork = tenant.post(
+            f"/api/trajectories/{alice_run.run_id}/branch",
+            json={"from_step": 0, "branch_name": "cf/alice", "rule_preset": "security_api.md"},
+        )
+        assert fork.status_code == 200, fork.text
+        child = fork.json()["run"]
+        assert child["owner_id"] == "alice" and child["parent_run_id"] == alice_run.run_id
+        assert store.owns_trace(child["trace_id"], "alice")
+        assert tenant.post(f"/api/trajectories/{base_run.run_id}/branch", json={}).status_code == 404
     finally:
         proc.terminate()
         try:

@@ -55,7 +55,7 @@ export class VeriPRHoverProvider implements vscode.HoverProvider {
       if (f.patch_diff) {
         actions.push(`[Verify in Docker](${cmdLink('veripr.verifyFindingDocker', f)})`);
         if (isFindingApplyEligible(f)) {
-          actions.push(`[Apply Fix](${cmdLink('veripr.applyVerifiedFix', f)})`);
+          actions.push(`[Apply in Studio](${cmdLink('veripr.applyVerifiedFix', f)})`);
         }
       }
       md.appendMarkdown(actions.join(' · ') + '\n\n---\n\n');

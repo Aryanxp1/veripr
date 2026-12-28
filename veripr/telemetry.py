@@ -12,15 +12,28 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from contextvars import ContextVar
 from typing import Any, Iterator
 
 from opentelemetry import trace as trace_api
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
 
 from .models import TraceSpanSummary
+
+
+_REVIEW_OWNER: ContextVar[str | None] = ContextVar("veripr_review_owner", default=None)
+
+
+class _ReviewOwnerProcessor(SpanProcessor):
+    """Tag native OTLP spans, including instrumented SDK calls nested in a review."""
+
+    def on_start(self, span, parent_context=None) -> None:
+        owner = _REVIEW_OWNER.get()
+        if owner:
+            span.set_attribute("owner_id", owner)
 
 
 class InMemorySpanRecorder(SpanExporter):
@@ -242,6 +255,7 @@ def init_telemetry(project_name: str | None = None) -> dict[str, Any]:
             else:
                 provider = TracerProvider(resource=Resource.create({"service.name": proj}))
                 trace_api.set_tracer_provider(provider)
+            provider.add_span_processor(_ReviewOwnerProcessor())
             provider.add_span_processor(SimpleSpanProcessor(_RECORDER))
             _TRAJECTDB_EXPORTER = _TrajectDBOTLPSpanExporter()
             provider.add_span_processor(SimpleSpanProcessor(_TRAJECTDB_EXPORTER))
@@ -286,12 +300,17 @@ def get_recorder() -> InMemorySpanRecorder:
 @contextlib.contextmanager
 def trace_span(name: str, attributes: dict[str, Any] | None = None) -> Iterator[Any]:
     tracer = get_tracer("veripr")
-    with tracer.start_as_current_span(name) as span:
-        if attributes:
-            for k, v in attributes.items():
+    owner = (attributes or {}).get("veripr.owner_id")
+    token = _REVIEW_OWNER.set(owner) if owner else None
+    try:
+        with tracer.start_as_current_span(name) as span:
+            for k, v in (attributes or {}).items():
                 if v is not None:
                     span.set_attribute(k, v if isinstance(v, (str, int, float, bool)) else str(v))
-        yield span
+            yield span
+    finally:
+        if token is not None:
+            _REVIEW_OWNER.reset(token)
 
 
 def current_trace_id() -> str:

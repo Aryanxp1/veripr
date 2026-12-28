@@ -85,7 +85,7 @@ export class VeriPRTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       nodes.push(new GroupNode(filePath, items, false));
     }
     if (quarantined.length > 0) {
-      nodes.push(new GroupNode('Quarantined (Blocked Hallucinations)', quarantined, true));
+      nodes.push(new GroupNode('Quarantined', quarantined, true));
     }
     return nodes;
   }

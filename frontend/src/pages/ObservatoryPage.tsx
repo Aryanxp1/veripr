@@ -51,6 +51,22 @@ interface BranchSummary {
   description?: string;
 }
 
+interface OwnedTrace {
+  trace_id: string;
+  run_id: string;
+}
+
+function tracePresets(tid: string) {
+  if (!/^[a-f0-9]{32}$/.test(tid)) return [];
+  return [
+    { label: 'Trace spans', sql: "SELECT trace_id, step_index, name, status, duration_ms FROM spans WHERE trace_id = '" + tid + "' ORDER BY step_index" },
+    { label: 'Scores', sql: "SELECT trace_id, name, value_num, source, rationale FROM scores WHERE trace_id = '" + tid + "'" },
+    { label: 'Timeline', sql: "SHOW TIMELINE '" + tid + "'" },
+    { label: 'Tree', sql: "SHOW TREE '" + tid + "'" },
+    { label: 'Cache', sql: "ANALYZE CACHE '" + tid + "'" },
+  ];
+}
+
 interface RecentTraceRow {
   trace_id: string;
   agent_name: string;
@@ -251,6 +267,9 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [section, setSection] = useState<ObsSection>('console');
   const [stats, setStats] = useState<ObservatoryStats | null>(null);
+  const [ownedTraces, setOwnedTraces] = useState<OwnedTrace[] | null>(null);
+  const [ownerOnline, setOwnerOnline] = useState(false);
+  const scoped = ownedTraces !== null;
   const [offlineErr, setOfflineErr] = useState('');
   const [notice, setNotice] = useState('');
   const [busyAction, setBusyAction] = useState('');
@@ -258,7 +277,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   // Console state
   const [acInput, setAcInput] = useState('');
   const [acData, setAcData] = useState<AutocompletePayload | null>(null);
-  const [sqlText, setSqlText] = useState(SQL_PRESETS[0].sql);
+  const [sqlText, setSqlText] = useState('');
   const [sqlRes, setSqlRes] = useState<QueryPayload | null>(null);
   const [sqlErr, setSqlErr] = useState('');
   const [sqlBusy, setSqlBusy] = useState(false);
@@ -339,12 +358,25 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     const seq = ++statsSeq.current;
     const acRequestSeq = acSeq.current;
     try {
+      if (!standalonePort4318) {
+        const status = await apiReq<{ reachable: boolean; owned_traces?: OwnedTrace[] }>('/api/trajectdb/status');
+        if (seq !== statsSeq.current) return;
+        if (status.owned_traces) {
+          setStats(null);
+          setOwnedTraces(status.owned_traces);
+          setOwnerOnline(status.reachable);
+          const tid = traceIdInput || status.owned_traces[0]?.trace_id || '';
+          setTraceIdInput(tid);
+          return tracePresets(tid)[0]?.sql;
+        }
+      }
       const [s, ac, br] = await Promise.all([
         apiReq<ObservatoryStats>('/api/v1/stats'),
         apiReq<AutocompletePayload>(`/api/v1/autocomplete?prefix=${encodeURIComponent(acInput.trim())}&limit=8`).catch(() => null),
         apiReq<{ branches?: BranchSummary[] }>('/api/v1/branches').catch(() => ({ branches: [] })),
       ]);
       if (seq !== statsSeq.current) return;
+      setOwnedTraces(null);
       setStats(s);
       if (ac && acRequestSeq === acSeq.current) setAcData(ac);
       const list = br.branches || [];
@@ -354,12 +386,14 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         setExpB(list[0].name);
       }
       await loadRecentTraces();
+      return SQL_PRESETS[0].sql;
     } catch (err) {
       if (seq !== statsSeq.current) return;
       setStats(null);
+      setOwnerOnline(false);
       setOfflineErr(err instanceof Error ? err.message : 'TrajectDB unreachable');
     }
-  }, [acInput, diffTargetBranch, loadRecentTraces]);
+  }, [acInput, diffTargetBranch, loadRecentTraces, standalonePort4318, traceIdInput]);
 
   const executeSql = useCallback(async (queryToRun?: string) => {
     const q = (queryToRun ?? sqlText).trim();
@@ -390,13 +424,13 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   }, [sqlText, traceIdInput]);
 
   useEffect(() => {
-    refreshStats();
-    executeSql(SQL_PRESETS[0].sql);
+    refreshStats().then((sql) => { if (sql) executeSql(sql); });
     // Load live stats, recent traces, and spans on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
+    if (scoped || !stats) return;
     const seq = ++acSeq.current;
     const timer = window.setTimeout(() => {
       apiReq<AutocompletePayload>(`/api/v1/autocomplete?prefix=${encodeURIComponent(acInput.trim())}&limit=8`)
@@ -406,7 +440,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         .catch(() => {});
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [acInput]);
+  }, [acInput, scoped, stats]);
 
   function showNotice(msg: string) {
     setNotice(msg);
@@ -481,9 +515,12 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     setSelectedSpanId('');
     try {
       const enc = encodeURIComponent(tid);
+      const run = ownedTraces?.find((r) => r.trace_id === tid);
+      const cachePath = run ? '/api/trajectories/' + encodeURIComponent(run.run_id) + '/cache'
+        : scoped ? null : '/api/v1/traces/' + enc + '/cache';
       const [tr, ca] = await Promise.all([
         apiReq<Record<string, unknown>>(`/api/v1/traces/${enc}/tree`),
-        apiReq<Record<string, unknown>>(`/api/v1/traces/${enc}/cache`),
+        cachePath ? apiReq<Record<string, unknown>>(cachePath).catch(() => null) : null,
       ]);
       if (seq !== inspectSeq.current) return;
       setTraceTreeOut(tr);
@@ -583,7 +620,8 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     }
   }
 
-  const isOnline = Boolean(stats);
+  const isOnline = scoped ? ownerOnline : Boolean(stats);
+  const presets = scoped ? tracePresets(traceIdInput) : SQL_PRESETS;
   const startCliCmd = 'python -m veripr.cli trajectdb start';
 
   const sqlLineCount = Math.max(4, sqlText.split('\n').length);
@@ -661,7 +699,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
 
   const cacheReusePct = (() => {
     if (!traceCacheOut) return 0;
-    const raw = Number(traceCacheOut.reuse_pct ?? traceCacheOut.hit_rate ?? 0);
+    const raw = Number(traceCacheOut.reuse_pct ?? traceCacheOut.hit_rate ?? traceCacheOut.prompt_cache_hit_ratio ?? 0);
     return Number.isFinite(raw) ? Math.max(0, Math.min(100, raw <= 1 ? raw * 100 : raw)) : 0;
   })();
 
@@ -697,7 +735,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
             </span>
           </div>
 
-          {!isOnline && !standalonePort4318 ? (
+          {scoped ? <div className="vp-field-hint">Your review traces</div> : !isOnline && !standalonePort4318 ? (
             <button type="button" className="vp-obs-sync-btn" disabled={busyAction === 'start'} onClick={handleStartTrajectDB}>
               {busyAction === 'start' ? 'Starting…' : 'Start TrajectDB'}
             </button>
@@ -734,11 +772,12 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
             aria-label="Observatory workspace" onClick={() => setWorkspaceMenuOpen(false)}>
             <button type="button" className={`vp-nav-item ${section === 'traces' ? 'is-active' : ''}`} onClick={() => setSection('traces')}>
               <StudioIcon name="trace" /><span>Trace Inspector</span>
-              {recentTraces.length > 0 && <span className="vp-nav-count">{recentTraces.length}</span>}
+              <span className="vp-nav-count">{ownedTraces?.length ?? recentTraces.length}</span>
             </button>
             <button type="button" className={`vp-nav-item ${section === 'console' ? 'is-active' : ''}`} onClick={() => setSection('console')}>
               <StudioIcon name="terminal" /><span>SQL &amp; ATQL Console</span>
             </button>
+            {!scoped && <>
             <button type="button" className={`vp-nav-item ${section === 'branches' ? 'is-active' : ''}`} onClick={() => setSection('branches')}>
               <StudioIcon name="graph" /><span>Branches &amp; Merkle</span>
               <span className="vp-nav-count">{branches.length}</span>
@@ -749,8 +788,10 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
             <button type="button" className={`vp-nav-item ${section === 'connect' ? 'is-active' : ''}`} onClick={() => setSection('connect')}>
               <StudioIcon name="connect" /><span>Connect (OTLP / PG)</span>
             </button>
+            </>}
           </nav>
 
+          {!scoped && <>
           <div className="vp-health-foot">
             <div className="vp-obs-kpi-head">
               <span>Engine KPIs</span>
@@ -780,6 +821,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
               {busyAction === 'compact' ? 'Compacting…' : 'Compact DB'}
             </button>
           </div>
+          </>}
         </aside>
 
         {/* RIGHT PANEL */}
@@ -843,7 +885,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {!standalonePort4318 && (
+                  {!standalonePort4318 && !scoped && (
                     <>
                       <button type="button" className="vp-obs-run-btn" style={{ height: 34 }} disabled={busyAction === 'start'} onClick={handleStartTrajectDB}>
                         {busyAction === 'start' ? 'Starting…' : 'Start TrajectDB'}
@@ -863,9 +905,14 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           {/* VIEW 1: STITCH SQL & ATQL CONSOLE */}
           {section === 'console' && (
             <>
+              {scoped && (
+                <p className="vp-field-hint">
+                  {ownedTraces.length ? 'Choose a trace in Trace Inspector, then select a preset to query it.' : 'Run a review in Studio to create your first trace.'}
+                </p>
+              )}
               <div className="vp-presets" style={{ marginTop: 0, marginBottom: 14, alignItems: 'center' }}>
                 <span style={{ fontSize: 12, color: '#8b949e', fontWeight: 500, marginRight: 4 }}>Presets:</span>
-                {SQL_PRESETS.map((p) => {
+                {presets.map((p) => {
                   const active = sqlText.trim() === p.sql.trim();
                   return (
                     <button
@@ -895,7 +942,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                       type="button"
                       className="ocr-btn"
                       style={{ height: 30, fontSize: 12 }}
-                      onClick={() => setSqlText(SQL_PRESETS[0].sql)}
+                      onClick={() => setSqlText(presets[0]?.sql || '')}
                     >
                       Reset
                     </button>
@@ -955,6 +1002,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                 </div>
               </section>
 
+              {!scoped && <>
               <details className="vp-adv-details" style={{ marginTop: 0, marginBottom: 14 }}>
                 <summary>Schema &amp; autocomplete helper</summary>
                 <div style={{ marginTop: 10 }}>
@@ -985,6 +1033,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                   )}
                 </div>
               </details>
+              </>}
 
               {sqlErr && <div className="vp-alert err">{sqlErr}</div>}
               {sqlRes?.text && <div className="vp-card"><pre className="vp-connect-code">{sqlRes.text}</pre></div>}
@@ -1066,6 +1115,13 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
             <>
               <div className="vp-card" style={{ padding: '12px 14px' }}>
                 <div className="vp-input-row">
+                  {ownedTraces && (
+                    <select className="vp-input" style={{ flex: '1 1 220px' }} aria-label="Your recent traces" value={traceIdInput}
+                      onChange={(e) => { if (e.target.value) inspectTrace(e.target.value); }}>
+                      <option value="">Your recent traces ({ownedTraces.length})</option>
+                      {ownedTraces.map((t) => <option key={t.trace_id} value={t.trace_id}>{t.run_id} � {t.trace_id.slice(0, 10)}</option>)}
+                    </select>
+                  )}
                   {recentTraces.length > 0 && (
                     <select
                       className="vp-filter-select"
@@ -1162,9 +1218,11 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                       <button type="button" className={`vp-seg-tab ${inspectorTab === 'cache' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setInspectorTab('cache')}>
                         Prompt Cache
                       </button>
+                      {!scoped && <>
                       <button type="button" className={`vp-seg-tab ${inspectorTab === 'replay' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setInspectorTab('replay')}>
                         Replay Plan
                       </button>
+                      </>}
                       <button type="button" className={`vp-seg-tab ${inspectorTab === 'raw' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setInspectorTab('raw')}>
                         Raw JSON
                       </button>
@@ -1186,9 +1244,11 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                           </div>
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            {!scoped && <>
                             <button type="button" className="vp-btn-emerald" style={{ height: 32, padding: '0 12px', fontSize: 12.5 }} onClick={() => handleCreateReplay(selectedSpan.stepIndex)}>
                               Replay from Step {selectedSpan.stepIndex}
                             </button>
+                            </>}
                             <button type="button" className="ocr-btn" style={{ height: 32, fontSize: 12 }} onClick={() => copyText(JSON.stringify(selectedSpan.raw, null, 2), 'Span JSON')}>
                               Copy JSON
                             </button>

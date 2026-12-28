@@ -70,7 +70,7 @@ export class VeriPRCodeLensProvider implements vscode.CodeLensProvider {
             title: f.human_decision === 'applied'
               ? '$(check-all) Patch Applied'
               : canApply
-                ? 'Apply Fix'
+                ? 'Apply in Studio'
                 : '$(lock) Apply Locked (Approve + Docker)',
             command: 'veripr.applyVerifiedFix',
             arguments: [f],

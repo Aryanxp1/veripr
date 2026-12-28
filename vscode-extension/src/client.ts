@@ -39,6 +39,13 @@ export function humanCheckLabel(f: FindingItem): string {
   return 'check: local fallback';
 }
 
+export function reviewSummary(findings: FindingItem[]): string {
+  const verified = findings.filter((f) => f.status === 'verified').length;
+  const unavailable = findings.filter((f) => f.eval_verdict?.verification_status === 'unavailable').length;
+  const summary = 'VeriPR finished: ' + verified + ' verified, ' + (findings.length - verified) + ' quarantined.';
+  return unavailable ? summary + ' Evaluation unavailable for ' + unavailable + ' finding(s).' : summary;
+}
+
 export function isFindingApplyEligible(f: FindingItem): boolean {
   const sb = f.sandbox_verification;
   return (
@@ -200,8 +207,17 @@ export class VeriPRClient {
     return this.requestJson<HealthInfo>('/api/health');
   }
 
-  listRuns(): Promise<Array<{ run_id: string; repo_path: string; target_label: string; created_at: string }>> {
+  listRuns(): Promise<Array<{ repo_id: string; run_id: string; repo_path: string; target_label: string; created_at: string }>> {
     return this.requestJson('/api/runs');
+  }
+
+  async studioFindingUrl(runId: string, findingId: string): Promise<string> {
+    const run = (await this.listRuns()).find((entry) => entry.run_id === runId);
+    if (!run?.repo_id) {
+      throw new Error('Review unavailable in recent runs. Open the repository history in VeriPR Studio.');
+    }
+    const route = [run.repo_id, runId].map(encodeURIComponent).join('/');
+    return this.url('/studio/r/' + route + '?tab=findings&finding=' + encodeURIComponent(findingId));
   }
 
   getRun(runId: string): Promise<ReviewRun> {

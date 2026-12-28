@@ -34,7 +34,7 @@ export class VeriPRInspectorPanel {
     this.run = run;
     this.finding = finding;
     this.panel.onDidDispose(() => {
-      VeriPRInspectorPanel.current = undefined;
+      if (VeriPRInspectorPanel.current === this) VeriPRInspectorPanel.current = undefined;
     });
     this.panel.webview.onDidReceiveMessage((msg: { type?: string }) => {
       if (msg.type === 'approve') this.callbacks.onApprove(this.finding);
@@ -66,9 +66,13 @@ export class VeriPRInspectorPanel {
 
   static syncIfOpen(run: ReviewRun | null): void {
     const inst = VeriPRInspectorPanel.current;
-    if (!inst || !run) return;
-    const updated = run.findings.find((f) => f.id === inst.finding.id);
-    if (!updated) return;
+    if (!inst) return;
+    const updated = run?.findings.find((f) => f.id === inst.finding.id);
+    // Finding IDs repeat across reviews. Never reuse a panel across runs.
+    if (!run || run.run_id !== inst.run.run_id || !updated) {
+      inst.panel.dispose();
+      return;
+    }
     inst.run = run;
     inst.finding = updated;
     inst.render();
@@ -76,6 +80,7 @@ export class VeriPRInspectorPanel {
 
   private render(): void {
     const f = this.finding;
+    this.panel.title = 'VeriPR: ' + f.title.slice(0, 32);
     const nonce = crypto.randomBytes(16).toString('hex');
     const isVerified = f.status === 'verified';
     const check = humanCheckLabel(f);
@@ -204,7 +209,7 @@ export class VeriPRInspectorPanel {
           </div>
           ${
             f.patch_diff
-              ? `<button id="apply-btn" class="${canApply ? 'primary' : ''}" ${canApply ? '' : 'disabled'}>${f.human_decision === 'applied' ? 'Patch Applied' : canApply ? 'Apply Patch' : '🔒 Apply Locked'}</button>`
+              ? `<button id="apply-btn" class="${canApply ? 'primary' : ''}" ${canApply ? '' : 'disabled'}>${f.human_decision === 'applied' ? 'Patch Applied' : canApply ? 'Apply in Studio' : '🔒 Apply Locked'}</button>`
               : ''
           }
         </div>`

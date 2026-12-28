@@ -160,6 +160,57 @@ def validate_readonly_sql(sql: str) -> tuple[bool, str]:
     return True, stripped
 
 
+_TRACE_LITERAL = r"'([0-9a-f]{32})'"
+_OWNER_SELECT = re.compile(
+    rf"select (.+?) from (spans|scores) where trace_id *= *{_TRACE_LITERAL}"
+    r"(?: order by ([a-z_]+)(?: (asc|desc))?)?(?: limit ([0-9]{1,4}))?",
+    re.ASCII | re.IGNORECASE,
+)
+_OWNER_COLUMNS = {
+    "spans": frozenset(
+        "trace_id span_id parent_span_id step_index name kind model tool_name status duration_ms "
+        "start_ns end_ns input_tokens output_tokens cost_usd attributes conversation_id agent_name".split()
+    ),
+    "scores": frozenset("trace_id span_id name value_num source rationale experiment_id".split()),
+}
+
+
+def compile_owned_query(sql: str) -> tuple[str, tuple[str, ...]] | None:
+    """Build a closed subset of SQL/ATQL. Never splice a caller's SQL fragment into a query."""
+    valid, statement = validate_readonly_sql(sql)
+    if not valid or not statement.isascii():
+        return None
+    normalized = " ".join(statement.lower().split())
+    for command in ("show tree", "show timeline", "analyze cache"):
+        match = re.fullmatch(f"{command} {_TRACE_LITERAL}", normalized)
+        if match:
+            return f"{command.upper()} '{match[1]}'", match.groups()
+    diff = re.fullmatch(rf"diff trajectories {_TRACE_LITERAL} vs {_TRACE_LITERAL}", normalized)
+    if diff:
+        return f"DIFF TRAJECTORIES '{diff[1]}' VS '{diff[2]}'", diff.groups()
+
+    match = _OWNER_SELECT.fullmatch(normalized)
+    if not match:
+        return None
+    projection, table, tid, order, direction, limit = match.groups()
+    # Preserve the exact Studio projections (including ROUND and aliases).
+    for preset in preset_sql_queries(tid):
+        if preset["id"] in {"trace_spans", "trace_scores"} and normalized == preset["sql"].lower():
+            return preset["sql"], (tid,)
+    columns = _OWNER_COLUMNS[table]
+    fields = [field.strip() for field in projection.split(",")]
+    if projection not in {"*", "count(*)"} and not set(fields) <= columns:
+        return None
+    query = f"SELECT {', '.join(fields)} FROM {table} WHERE trace_id = '{tid}'"
+    if order:
+        if order not in columns:
+            return None
+        query += f" ORDER BY {order} {(direction or 'asc').upper()}"
+    if limit:
+        query += f" LIMIT {int(limit)}"
+    return query, (tid,)
+
+
 def preset_sql_queries(trace_id: str = "", parent_trace_id: str = "") -> list[dict[str, str]]:
     tid = canonical_trace_id(trace_id, "sample") if trace_id else ""
     presets: list[dict[str, str]] = []
@@ -736,6 +787,11 @@ class VeriPRTrajectLayer:
                 },
             ]
         )
+        # Apply trusted identifiers after merging any checkpoint-provided attributes.
+        for span in spans:
+            span["attributes"].update(owner_id=run.owner_id or "local", run_id=run.run_id)
+        for score in scores:
+            score["owner_id"] = run.owner_id or "local"
         return spans, scores
 
     def _ensure_branch(self, client: Any, branch_name: str, *, description: str = "") -> dict[str, Any] | None:
@@ -780,6 +836,8 @@ class VeriPRTrajectLayer:
                     source=sc.get("source", "HEURISTIC"),
                     rationale=sc.get("rationale", ""),
                     experiment_id=sc.get("experiment_id", ""),
+                    # TrajectDB scores expose dataset_item_id but no custom attributes.
+                    dataset_item_id=sc["owner_id"],
                 )
             run.trajectdb_synced = True
             run.trajectdb_error = ""
@@ -825,6 +883,7 @@ class VeriPRTrajectLayer:
                         "attributes": {
                             "run_id": run.run_id,
                             "finding_id": finding.id,
+                            "owner_id": run.owner_id or "local",
                             "decision": decision,
                             "reason": reason,
                         },
@@ -839,6 +898,7 @@ class VeriPRTrajectLayer:
                 source="HUMAN",
                 rationale=reason or f"Reviewer marked {decision}",
                 experiment_id=run.branch_name or "main",
+                dataset_item_id=run.owner_id or "local",
             )
             return True, ""
         except Exception as exc:
@@ -878,7 +938,7 @@ class VeriPRTrajectLayer:
                         "start_ns": now,
                         "end_ns": now + dur_ns,
                         "status": "OK" if sb.ok else "ERROR",
-                        "attributes": {"run_id": run.run_id, "finding_id": finding.id, "exit_code": sb.exit_code},
+                        "attributes": {"run_id": run.run_id, "owner_id": run.owner_id or "local", "finding_id": finding.id, "exit_code": sb.exit_code},
                     }
                 ]
             )
@@ -890,6 +950,7 @@ class VeriPRTrajectLayer:
                 source="HEURISTIC",
                 rationale=sb.summary,
                 experiment_id=run.branch_name or "main",
+                dataset_item_id=run.owner_id or "local",
             )
             return True, ""
         except Exception as exc:
@@ -897,7 +958,7 @@ class VeriPRTrajectLayer:
         finally:
             client.close()
 
-    def get_timeline(self, run: ReviewRun, memory: VeriPRMemoryStore | None = None) -> dict[str, Any]:
+    def get_timeline(self, run: ReviewRun, memory: VeriPRMemoryStore | None = None, *, include_global: bool = False) -> dict[str, Any]:
         """Build unified lifecycle timeline enriched with live TrajectDB tree, scores & siblings."""
         tid = canonical_trace_id(run.trace_id, run.run_id)
         local_steps: list[dict[str, Any]] = []
@@ -1025,22 +1086,12 @@ class VeriPRTrajectLayer:
                     tdb_cache = client.prompt_cache_report(tid)
                 except Exception:
                     tdb_cache = {}
-                try:
-                    raw_branches = client.list_branches().get("branches") or []
-                    if memory is not None and run.owner_id and run.owner_id != "local":
-                        owner_runs = memory.list_runs(limit=500, owner_id=run.owner_id)
-                        allowed_branch_names = {"main"} | {
-                            str(r.get("branch_name") or "") for r in owner_runs if r.get("branch_name")
-                        }
-                        tdb_branches = [
-                            b
-                            for b in raw_branches
-                            if (b.get("name") if isinstance(b, dict) else str(b)) in allowed_branch_names
-                        ]
-                    else:
-                        tdb_branches = raw_branches
-                except Exception:
-                    tdb_branches = []
+                # Branch names are global and may coincide across tenants.
+                if include_global:
+                    try:
+                        tdb_branches = client.list_branches().get("branches") or []
+                    except Exception:
+                        tdb_branches = []
             except Exception as exc:
                 tdb_err = f"{type(exc).__name__}: {exc}"
             finally:
@@ -1052,7 +1103,9 @@ class VeriPRTrajectLayer:
         if memory is not None and run.parent_run_id:
             p = memory.get_run(run.parent_run_id, owner_id=run.owner_id)
             if p:
-                parent_trace = canonical_trace_id(p.trace_id, p.run_id)
+                candidate = canonical_trace_id(p.trace_id, p.run_id)
+                if include_global or memory.owns_trace(candidate, run.owner_id):
+                    parent_trace = candidate
 
         return {
             "run_id": run.run_id,
@@ -1087,7 +1140,10 @@ class VeriPRTrajectLayer:
             "trajectdb_scores": tdb_scores,
             "trajectdb_cache": tdb_cache,
             "trajectdb_branches": tdb_branches,
-            "sql_presets": preset_sql_queries(tid, parent_trace),
+            "sql_presets": [
+                preset for preset in preset_sql_queries(tid, parent_trace)
+                if include_global or preset["id"] in _OWNED_PRESET_IDS or preset["id"] == "diff_merkle"
+            ],
         }
 
     def diff_trajectories(self, base_run: ReviewRun, branch_run: ReviewRun) -> dict[str, Any]:
