@@ -1,0 +1,38 @@
+.sample-review {
+  margin-bottom: 16px;
+  padding: 18px 22px;
+  background: linear-gradient(110deg, #10251e, #0d1117 76%);
+  border: 1px solid #274637;
+  border-radius: 12px;
+  color: #f0f6fc;
+  overflow-wrap: anywhere;
+}
+.sample-header, .sample-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sample-header { justify-content: space-between; }
+.sample-review h2, .sample-review h3 { margin: 0; font-size: 17px; line-height: 1.4; }
+.sample-review p { margin: 4px 0 0; color: #afbfbc; font-size: 13px; line-height: 1.55; }
+.sample-review .sample-meta, .sample-status {
+  border-top: 1px solid #284136;
+  padding-top: 14px;
+  margin: 16px 0 12px;
+  color: #8bdeb5;
+  font-size: 13px;
+}
+.sample-review button[aria-pressed=true] { border-color: #51bc7c; color: #90e9ac; }
+.sample-review h3 { margin-top: 18px; font-size: 15px; }
+.sample-severity { color: #ff9d99; text-transform: uppercase; font: bold 11px monospace; margin-right: 6px; }
+.sample-code { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(min(100%,340px),1fr)); margin: 16px 0; }
+.sample-code > div { min-width: 0; padding: 14px; background: #090d12; border: 1px solid #2a343e; border-radius: 8px; }
+.sample-code strong { color: #ffaca9; font-size: 13px; }
+.sample-code > div + div strong { color: #73dd99; }
+.sample-code pre { font: 12px/1.65 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0 0; }
+@media (max-width: 600px) {
+  .sample-review { padding: 14px; }
+  .sample-controls { gap: 6px; }
+  .sample-controls button { flex: 1 1 auto; }
+}

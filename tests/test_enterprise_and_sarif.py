@@ -174,8 +174,9 @@ def test_veripr_init_rules_api_memory_api_and_sarif_endpoint(tmp_path: Path, cap
 
 
 def test_live_four_layer_gate_probe_and_sqlite_wal(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.delenv("FI_API_KEY", raising=False)
-    monkeypatch.delenv("FI_SECRET_KEY", raising=False)
+    # Empty values prevent the SDK from reloading credentials from a local .env.
+    monkeypatch.setenv("FI_API_KEY", "")
+    monkeypatch.setenv("FI_SECRET_KEY", "")
 
     db_path = tmp_path / "wal_probe.db"
     store = VeriPRMemoryStore(db_path)
@@ -249,6 +250,12 @@ def test_live_four_layer_gate_probe_and_sqlite_wal(tmp_path: Path, monkeypatch) 
     assert real_json["verified"] is True
     assert real_json["overall_status"] == "verified"
     assert all(layer["passed"] for layer in real_json["layers"])
+
+    monkeypatch.setattr("veripr.server.validate_patch_targets", lambda *a, **kw: (False, "Invalid target"))
+    rejected = client.post("/api/gate/probe", json=json.loads(r_real.request.content)).json()
+    assert rejected["verified"] is False
+    assert rejected["overall_status"] == "quarantined_patch"
+    assert rejected["final_reason"] == "Invalid target"
     assert "--- a/api/orders.py" in real_json["patch_diff"]
 
 

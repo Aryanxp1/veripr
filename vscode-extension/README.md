@@ -12,9 +12,9 @@ Zero-hallucination code review inside your editor — backed by verbatim `[[obs-
 
 ## Backend API Endpoints Used
 - `POST /api/review` — run workspace/staged/auto review
-- `POST /api/runs/{run_id}/findings/{finding_id}/decision` — record `approved` or `rejected` � dismiss a finding
+- `POST /api/runs/{run_id}/findings/{finding_id}/decision` — record `approved` or `rejected` — dismiss a finding to dismiss a finding
 - `POST /api/runs/{run_id}/findings/{finding_id}/verify-sandbox` — verify patch inside offline `--network=none` Docker
-- GET /api/runs and GET /api/runs/{run_id} � locate the Studio review and refresh findings
+- GET /api/runs and GET /api/runs/{run_id} — locate the Studio review and refresh findings
 
 ## Settings
 - `veripr.serverUrl` (default: `http://127.0.0.1:8787`)

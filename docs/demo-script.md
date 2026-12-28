@@ -27,7 +27,7 @@ python start.py           # Auto-opens http://127.0.0.1:8787/studio (or double-c
 
 ## 0:45–1:45 · Live Grounded Review, Triage Queue Workbench & Multi-Language Docker Sandbox
 
-1. From the **Review Inbox**, click **New Review** → **1-Click Vulnerable PR Demo** (note the live SSE **Cancel** control while a review is in flight).
+1. In Studio, choose **Explore sample**. Switch between the two findings and point out the cited observations and proposed changes. This is a read-only excerpt from a real Gemini review of the bundled orders example with local evaluation. It makes no model requests and cannot apply patches. For a fresh baseline and security branch, choose **Run live demo** with a configured provider. Start it before presenting if time is tight. Results and latency vary. If credits are exhausted, keep the recorded sample open and explain any unavailable checks.
 2. Walk through the **Stitch Triage Queue Focus** 3-column workbench:
    - Point out the collapsible **PR Walkthrough** card (Merge Risk badge, Effort `N/5` dots, Resolution Progress Bar), the **Center Triage Queue** (`Verified Findings` with `J`/`K` stepping + **Quarantined** blocked hallucinations), and the **`View Full File Diff`** toggle in the Inspector.
    - Open the **Verification** tab to highlight the **`KV Cache Hit`** and **`Prefix Breaks`** tiles produced by VeriPR's strictly append-only prompt windowing.
@@ -35,13 +35,13 @@ python start.py           # Auto-opens http://127.0.0.1:8787/studio (or double-c
 3. Show the sticky **Fail-Closed Gate Dock** at the bottom of the Inspector:
    - **Apply Patch** is disabled before approval **and** disabled until **Verify in Docker Sandbox** succeeds inside a hardened **`--network=none` secret-free Docker container** (`sandbox_mode='docker'`, `ran=true`, `ok=true`, `verification_status='verified'`).
    - Mention multi-language offline Docker regression & sandbox support (**Python, JS/TS, Go, and Rust**), with strict path/symlink checks and zero `--unsafe-paths`.
-   - Click **Approve** → **Verify in Docker Sandbox** → **Apply Patch** unlocks (failed checks can **never** be overridden; unverified overrides require CLI/API audit reason ≥12 chars).
+   - On a live review, try **Verify in Docker Sandbox**. If Docker is unavailable, show the locked Apply button. If verification passes, demonstrate the WebAuthn approval requirement. Keep the same tab open and leave the patch unapplied.
 
 ## 1:45–2:45 · TrajectDB Observatory, Owner-Scoped Analytics & Honest 24-PR Benchmark
 
 1. Open **`http://127.0.0.1:8787/observatory`** (or `:4318`):
    - Highlight the animated magenta **Neural Matrix Banner**, select the latest run from the auto-loaded trace picker, and toggle **Waterfall / Tree** to inspect OpenTelemetry spans (`veripr.run`, `llm.agent_round` with serialized `input_text` for real `ANALYZE CACHE`, `tool.*`, `eval.finding`, `sandbox.verify.*`), **KV Prompt Cache** reuse, and one-click **`Replay from Step N`**.
-   - Note multi-tenant isolation: non-admin users get owner-scoped **`GET /api/trajectories/{run_id}/cache`** and trace-pinned **`POST /api/trajectories/{run_id}/preset`** (`404` cross-owner), while global `/api/trajectdb/*` and `/api/v1/*` stay strictly admin-only (`403`).
+   - Non-admins can use trace-specific queries on exclusively owned traces. Global queries and sync remain admin-only. See [owner-scoped queries](trajectdb.md#owner-scoped-queries).
    - Run a live SQL/ATQL query (`SHOW TREE`, `ANALYZE CACHE`, or `DIFF TRAJECTORIES`) in the line-numbered **SQL & ATQL Editor (`Ctrl+Enter`)** with **sortable result columns** and **`Export CSV`**, or trigger `veripr trajectdb demo` to watch real Copy-on-Write counterfactual branching (`default.md` vs `security_api.md` on `api/orders.py`).
 2. Open `http://127.0.0.1:8787/benchmark`:
    - Keep **deterministic gate ablation** (`12/12 TP, 0/12 FP` verifying quarantine logic) clearly separate from **real public PR review recall** (`gemini-3.5-flash-lite`, identical `18.7k`-char initial PR context, `24/24` full-commit checkouts, `24/24` adjudicated):

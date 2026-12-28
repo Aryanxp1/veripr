@@ -1119,7 +1119,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                     <select className="vp-input" style={{ flex: '1 1 220px' }} aria-label="Your recent traces" value={traceIdInput}
                       onChange={(e) => { if (e.target.value) inspectTrace(e.target.value); }}>
                       <option value="">Your recent traces ({ownedTraces.length})</option>
-                      {ownedTraces.map((t) => <option key={t.trace_id} value={t.trace_id}>{t.run_id} · {t.trace_id.slice(0, 10)}</option>)}
+                      {ownedTraces.map((t) => <option key={t.trace_id} value={t.trace_id}>{t.run_id} Â· {t.trace_id.slice(0, 10)}</option>)}
                     </select>
                   )}
                   {recentTraces.length > 0 && (

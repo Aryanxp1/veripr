@@ -1,0 +1,26 @@
+[
+  {
+    "id": "f-001",
+    "severity": "critical",
+    "title": "SQL Injection and Hardcoded Auth Bypass in lookup_customer_orders",
+    "existing_code": "def lookup_customer_orders(conn: sqlite3.Connection, org_slug: str, debug_token: str = '') -> list[dict]:\n    query = f\"SELECT id, total_cents, card_last4 FROM orders WHERE org_slug = '{org_slug}'\"\n    rows = conn.execute(query).fetchall()\n    if debug_token == 'bypass-dev':\n        return [{'id': r[0], 'total_cents': r[1], 'card_last4': r[2], 'admin': True} for r in rows]\n    return [{'id': r[0], 'total_cents': r[1]} for r in rows]",
+    "suggestion_code": "def lookup_customer_orders(conn: sqlite3.Connection, org_slug: str) -> list[dict]:\n    query = \"SELECT id, total_cents FROM orders WHERE org_slug = ?\"\n    rows = conn.execute(query, (org_slug,)).fetchall()\n    return [{'id': r[0], 'total_cents': r[1]} for r in rows]",
+    "citations": [
+      "obs-000001",
+      "obs-000003"
+    ],
+    "line": 11
+  },
+  {
+    "id": "f-002",
+    "severity": "high",
+    "title": "Path Traversal Vulnerability in export_invoice_receipt",
+    "existing_code": "def export_invoice_receipt(receipt_name: str) -> dict:\n    invoice_path = ORDERS_DIR / receipt_name\n    return json.loads(invoice_path.read_text(encoding='utf-8'))",
+    "suggestion_code": "def export_invoice_receipt(receipt_name: str) -> dict:\n    invoice_path = (ORDERS_DIR / receipt_name).resolve()\n    if not invoice_path.is_relative_to(ORDERS_DIR.resolve()):\n        raise ValueError(\"Invalid receipt path\")\n    return json.loads(invoice_path.read_text(encoding='utf-8'))",
+    "citations": [
+      "obs-000001",
+      "obs-000003"
+    ],
+    "line": 18
+  }
+]

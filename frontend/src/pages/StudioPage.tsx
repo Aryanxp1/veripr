@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { StudioIcon } from '../components/StudioIcon';
+import SampleReview from '../components/SampleReview';
 import StudioHeader from '../components/StudioHeader';
 import Footer from '../components/Footer';
 import TrajectoryExplorer from '../components/TrajectoryExplorer';
@@ -250,6 +251,10 @@ function isPatchEligible(f: FindingItem): boolean {
     f.sandbox_verification?.ok === true &&
     f.sandbox_verification?.verification_status === 'verified'
   );
+}
+
+function needsReview(session: SessionSummary) {
+  return Number(session.metrics?.verified_count || 0) > 0 || Number(session.metrics?.unavailable_eval_count || 0) > 0;
 }
 
 function computeMergeRisk(findings: FindingItem[]): { level: 'critical' | 'high' | 'medium' | 'clean'; label: string } {
@@ -1189,9 +1194,8 @@ export default function StudioPage() {
 
   const filteredInboxRuns = useMemo(() => {
     return recentRuns.filter((s) => {
-      const ver = Number(s.metrics?.verified_count || 0);
-      if (inboxFilter === 'needs_review') return ver > 0;
-      if (inboxFilter === 'clean') return ver === 0;
+      if (inboxFilter === 'needs_review') return needsReview(s);
+      if (inboxFilter === 'clean') return !needsReview(s);
       return true;
     });
   }, [recentRuns, inboxFilter]);
@@ -1503,15 +1507,7 @@ export default function StudioPage() {
               placeholder="https://github.com/owner/repo/pull/123  or  owner/repo"
             />
             <div className="vp-presets">
-              <span>Try an example:</span>
-              <button
-                type="button"
-                className="vp-preset-pill accent"
-                disabled={runningReview || quickDemoBusy}
-                onClick={handleRunQuickDemo}
-              >
-                {quickDemoBusy ? 'Running demo…' : '1-Click Vulnerable PR Demo'}
-              </button>
+              <span>Example repository</span>
               <button
                 type="button"
                 className="vp-preset-pill"
@@ -1609,7 +1605,7 @@ export default function StudioPage() {
             )}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="ocr-btn" style={{ height: 36 }} disabled={runningReview} onClick={handleDryRun}>
+            <button type="button" className="ocr-btn" style={{ height: 36 }} disabled={runningReview || quickDemoBusy} onClick={handleDryRun}>
               Preview files
             </button>
             {runningReview ? (
@@ -1617,7 +1613,7 @@ export default function StudioPage() {
                 Cancel
               </button>
             ) : (
-              <button type="button" className="vp-btn-emerald" onClick={handleStartReview}>
+              <button type="button" className="vp-btn-emerald" disabled={quickDemoBusy} onClick={handleStartReview}>
                 Start Review
               </button>
             )}
@@ -1717,13 +1713,13 @@ export default function StudioPage() {
             <div className="vp-health-row">
               <span>Turing</span>
               <span style={{ color: health?.has_future_agi_keys ? '#c9d1d9' : '#f2cc60', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 11 }}>
-                {!health ? 'Checking�' : health.has_future_agi_keys ? 'Keys configured' : 'Local'}
+                {!health ? 'Checking…' : health.has_future_agi_keys ? 'Keys configured' : 'Local'}
               </span>
             </div>
             <div className="vp-health-row">
               <span>Docker</span>
               <span style={{ color: health?.sandbox_docker_available ? '#2bde5e' : '#f2cc60', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 11 }}>
-                {!health ? 'Checking�' : health.sandbox_disabled_public ? 'Disabled' : health.sandbox_docker_available ? 'Available' : 'Unavailable'}
+                {!health ? 'Checking…' : health.sandbox_disabled_public ? 'Disabled' : health.sandbox_docker_available ? 'Available' : 'Unavailable'}
               </span>
             </div>
             <div className="vp-health-row">
@@ -1804,6 +1800,7 @@ export default function StudioPage() {
           {/* HOME: Quick Bar / Composer + Graphite-style PR Inbox */}
           {!loading && !repoId && section === 'home' && (
             <>
+              <SampleReview running={quickDemoBusy} disabled={runningReview} hasKey={health?.has_llm_key} onRun={handleRunQuickDemo} />
               {recentRuns.length === 0 || showFullComposer ? (
                 <>
                   {recentRuns.length > 0 && (
@@ -1840,15 +1837,12 @@ export default function StudioPage() {
                       Cancel
                     </button>
                   ) : (
-                    <button type="button" className="vp-btn-emerald" onClick={handleStartReview}>
+                    <button type="button" className="vp-btn-emerald" disabled={quickDemoBusy} onClick={handleStartReview}>
                       Start Review
                     </button>
                   )}
                   <button type="button" className="ocr-btn" style={{ height: 36 }} onClick={() => setShowFullComposer(true)}>
                     More options
-                  </button>
-                  <button type="button" className="vp-preset-pill accent" disabled={quickDemoBusy} onClick={handleRunQuickDemo}>
-                    {quickDemoBusy ? 'Running…' : 'Demo PR'}
                   </button>
                   {launcherErr && <span style={{ color: '#fca5a5', flex: '1 1 100%' }} role="alert">{launcherErr}</span>}
                 </div>
@@ -1865,10 +1859,10 @@ export default function StudioPage() {
                       All ({recentRuns.length})
                     </button>
                     <button type="button" aria-pressed={inboxFilter === 'needs_review'} className={`vp-seg-tab ${inboxFilter === 'needs_review' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('needs_review')}>
-                      Needs Review ({recentRuns.filter((r) => Number(r.metrics?.verified_count || 0) > 0).length})
+                      Needs Review ({recentRuns.filter(needsReview).length})
                     </button>
                     <button type="button" aria-pressed={inboxFilter === 'clean'} className={`vp-seg-tab ${inboxFilter === 'clean' ? 'is-active' : ''}`} style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setInboxFilter('clean')}>
-                      Clean ({recentRuns.filter((r) => Number(r.metrics?.verified_count || 0) === 0).length})
+                      Clean ({recentRuns.filter((r) => !needsReview(r)).length})
                     </button>
                   </div>
                   {repos.length > 0 && (
@@ -1896,7 +1890,7 @@ export default function StudioPage() {
                       <tr>
                         <td colSpan={6} style={{ textAlign: 'center', padding: 28, color: '#8b949e' }}>
                           {recentRuns.length === 0
-                            ? <>No reviews yet. Paste a GitHub PR above or click <strong>1-Click Vulnerable PR Demo</strong>.</>
+                            ? <>Your first review will appear here. Run the live demo or start a review above.</>
                             : 'No reviews in this inbox bucket.'}
                         </td>
                       </tr>
@@ -1916,8 +1910,8 @@ export default function StudioPage() {
                               </div>
                             </td>
                             <td data-label="Status">
-                              <span className={`vp-risk-badge ${ver > 0 ? 'medium' : 'clean'}`}>
-                                {ver > 0 ? 'Needs Review' : 'Clean'}
+                              <span className={`vp-risk-badge ${needsReview(s) ? 'medium' : 'clean'}`}>
+                                {m.unavailable_eval_count ? 'Evaluation unavailable' : ver > 0 ? 'Needs Review' : 'Clean'}
                               </span>
                             </td>
                             <td data-label="Findings">

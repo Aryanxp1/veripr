@@ -1144,6 +1144,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         elif not verdict.passed:
             overall_status = "quarantined_eval"
             final_reason = "; ".join(verdict.reasons)
+        elif not patch_ok:
+            overall_status = "quarantined_patch"
+            final_reason = patch_detail
         else:
             overall_status = "verified"
             final_reason = f"All gates passed at {anchor.resolved_path}:{anchor.start_line}-{anchor.end_line}."
