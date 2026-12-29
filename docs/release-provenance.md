@@ -22,14 +22,14 @@ To sign release tags locally with GPG or SSH:
 
 ```bash
 # Option A: GPG-signed tag
-git tag -s v0.4.1 -m "VeriPR v0.4.1"
-git verify-tag v0.4.1
+git tag -s v0.4.2 -m "VeriPR v0.4.2"
+git verify-tag v0.4.2
 
 # Option B: SSH-signed tag (OpenSSH 8.2+)
 git config gpg.format ssh
 git config user.signingkey ~/.ssh/id_ed25519.pub
-git tag -s v0.4.1 -m "VeriPR v0.4.1"
-git verify-tag v0.4.1
+git tag -s v0.4.2 -m "VeriPR v0.4.2"
+git verify-tag v0.4.2
 ```
 
 ## GitHub Actions SLSA Provenance & Attestation

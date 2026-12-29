@@ -12,7 +12,7 @@ veripr trajectdb start    # Starts local TrajectDB engine (:4319) + Observatory 
 python start.py           # Auto-opens http://127.0.0.1:8787/studio (or double-click start.bat on Windows / ./start.sh on macOS & Linux)
 ```
 
-> Or install a packaged desktop release (`VeriPR_0.4.1_x64-setup.exe` for Windows, `VeriPR_0.4.1_aarch64.dmg` for macOS Apple Silicon, or `veripr_0.4.1_amd64.deb` for Linux — all unsigned; OS warnings expected).
+> Or install a packaged desktop release (`VeriPR_0.4.2_x64-setup.exe` for Windows, `VeriPR_0.4.2_aarch64.dmg` for macOS Apple Silicon, or `veripr_0.4.2_amd64.deb` for Linux — all unsigned; OS warnings expected).
 
 ---
 

@@ -402,7 +402,7 @@ def test_cli_doctor_reports_webauthn_docker_and_storage_diagnostics(capsys: pyte
     rc = cli_main(["doctor"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["version"] == "0.4.1"
+    assert payload["version"] == "0.4.2"
     assert "available" in payload["docker"]
     wa = payload["webauthn_attestation"]
     assert "android-key" in wa["supported_formats"]

@@ -47,7 +47,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ## Demo
 
-- **Releases:** Latest published release is [`v0.4.1`](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1) with `SHA256SUMS.txt` and `veripr-build-provenance.json` (Windows NSIS installer `VeriPR_0.4.1_x64-setup.exe`, `veripr-desktop.exe`, macOS ARM64 `VeriPR_0.4.1_aarch64.dmg`, Linux `veripr_0.4.1_amd64.deb`, VS Code/Cursor `veripr-vscode-0.4.1.vsix`, debug-signed Android APK `veripr-mobile-0.4.1-android-debug.apk`, and Android JS bundle `veripr-mobile-android-bundle.zip`; ships append-only KV-cache prefix preservation + Studio tiles, multi-language dependency context & offline Docker runners for Python/JS/TS/Go/Rust, owner-scoped multi-tenant TrajectDB analytics, WebAuthn hardware attestation for `packed` `x5c`, `fido-u2f`, `apple`, and `android-key` plus issuer-signed X.509 CRL revocation checking, optional mobile native hardware keystore bridge sources, upgraded `veripr doctor` diagnostics, automated scheduled SQLite backups on persistent deploys, and optional VS Code Marketplace/Open VSX publishing — desktop installers `.exe`/`.dmg`/`.deb` are unsigned and OS warnings are expected; Android APK is debug-signed for sideloading).
+- **Releases:** Latest published release is [`v0.4.2`](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.2) with `SHA256SUMS.txt` and `veripr-build-provenance.json` (Windows NSIS installer `VeriPR_0.4.2_x64-setup.exe`, `veripr-desktop.exe`, macOS ARM64 `VeriPR_0.4.2_aarch64.dmg`, Linux `veripr_0.4.2_amd64.deb`, VS Code/Cursor `veripr-vscode-0.4.2.vsix`, debug-signed Android APK `veripr-mobile-0.4.2-android-debug.apk`, and Android JS bundle `veripr-mobile-android-bundle.zip`; ships append-only KV-cache prefix preservation + Studio tiles, multi-language dependency context & offline Docker runners for Python/JS/TS/Go/Rust, owner-scoped multi-tenant TrajectDB analytics, WebAuthn hardware attestation for `packed` `x5c`, `fido-u2f`, `apple`, and `android-key` plus issuer-signed X.509 CRL revocation checking, optional mobile native hardware keystore bridge sources, upgraded `veripr doctor` diagnostics, automated scheduled SQLite backups on persistent deploys, and optional VS Code Marketplace/Open VSX publishing — desktop installers `.exe`/`.dmg`/`.deb` are unsigned and OS warnings are expected; Android APK is debug-signed for sideloading).
 - **2m15s walkthrough video:** [`docs/demo-video.mp4`](docs/demo-video.mp4) (1280×720 H.264, generated from live captures)
 - **2–3 minute judge demo script:** [`docs/demo-script.md`](docs/demo-script.md)
 - **Local Web Routes:** `/studio` (PR Review Workbench), `/observatory` (TrajectDB Waterfall & SQL/ATQL), `/benchmark` (24-PR Eval & Docker Proofs)
@@ -59,7 +59,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ### Option 1 — Download the Desktop App (Windows · macOS · Linux)
 
-Download `VeriPR_0.4.1_x64-setup.exe` (Windows), `VeriPR_0.4.1_aarch64.dmg` (macOS Apple Silicon), or `veripr_0.4.1_amd64.deb` (Linux) from [**Releases → `v0.4.1`**](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1). Each bundles the React Studio UI and a loopback-only (`127.0.0.1`) Python sidecar with a built-in first-run setup wizard.
+Download `VeriPR_0.4.2_x64-setup.exe` (Windows), `VeriPR_0.4.2_aarch64.dmg` (macOS Apple Silicon), or `veripr_0.4.2_amd64.deb` (Linux) from [**Releases → `v0.4.2`**](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.2). Each bundles the React Studio UI and a loopback-only (`127.0.0.1`) Python sidecar with a built-in first-run setup wizard.
 
 ### Option 2 — One-Click Local Studio from Source (Recommended for Judges)
 
@@ -113,7 +113,7 @@ veripr serve --open
 The same grounded, fail-closed engine plugs directly into where you already code and merge — no separate tab required:
 
 ### 1. GitHub Action (`action.yml`) + `pre-commit` Hooks
-Automatically diffs the full multi-commit PR SHA range (3-dot `merge-base(base, head)..head`, auto-fetching missing SHAs on shallow checkouts), writes a GitHub Job Step Summary (`--step-summary`), uploads SARIF 2.1.0 to Code Scanning, and posts verified findings as PR comments (`--ci-verified`). *(Ships in [`v0.4.1`](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1).)*
+Automatically diffs the full multi-commit PR SHA range (3-dot `merge-base(base, head)..head`, auto-fetching missing SHAs on shallow checkouts), writes a GitHub Job Step Summary (`--step-summary`), uploads SARIF 2.1.0 to Code Scanning, and posts verified findings as PR comments (`--ci-verified`). *(Ships in [`v0.4.2`](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.2).)*
 
 ```yaml
 # .github/workflows/veripr.yml
@@ -129,7 +129,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: Aryanxp1/veripr@v0.4.1
+      - uses: Aryanxp1/veripr@v0.4.2
         with:
           api-key: ${{ secrets.VERIPR_API_KEY }}
           fi-api-key: ${{ secrets.FI_API_KEY }}
@@ -158,7 +158,7 @@ Shows verified findings as inline squigglies, a **Sidebar Findings Tree** (with 
 
 ```bash
 cd vscode-extension && npm ci && npm run compile && npm test
-# Install packaged veripr-vscode-0.4.1.vsix via Extensions → "Install from VSIX..."
+# Install packaged veripr-vscode-0.4.2.vsix via Extensions → "Install from VSIX..."
 ```
 
 > Full inputs/outputs, MCP tool annotations, resources, prompts, and VS Code setup: [`docs/integrations.md`](docs/integrations.md).

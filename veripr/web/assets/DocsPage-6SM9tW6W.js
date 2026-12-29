@@ -1,4 +1,4 @@
-import{u as O,j as e,N as H,F as D}from"./index-UbKZ29Ol.js";import{f as F,h as G,b as l,L as V}from"./react-BOZZW1US.js";import{u as B,e as q,a as M,S as W,M as N,d as K}from"./docs-markdown-CRMwuO-7.js";import{s as Y}from"./icon-search-BOR7nAmq.js";const x={quickstart:{slug:"quickstart",title:"QuickStart",markdown:`
+import{u as O,j as e,N as H,F as D}from"./index-CKVpj8Gd.js";import{f as F,h as G,b as l,L as V}from"./react-BOZZW1US.js";import{u as B,e as q,a as M,S as W,M as N,d as K}from"./docs-markdown-B72j90DH.js";import{s as Y}from"./icon-search-BOR7nAmq.js";const x={quickstart:{slug:"quickstart",title:"QuickStart",markdown:`
 VeriPR is a grounded PR review and safe-patch agent engineered to prevent and quarantine LLM hallucinations before findings reach your team.
 
 ## 1. Clone and Install
@@ -40,7 +40,7 @@ veripr trajectdb start
 
 Double-click \`start.bat\` (Windows), run \`./start.sh\` (macOS/Linux), or run \`python start.py\` — VeriPR auto-wires \`.venv\`, auto-starts the local TrajectDB engine when installed (\`--no-trajectdb\` to opt out), and opens \`http://127.0.0.1:8787/studio\`.
 
-Packaged \`v0.4.1\` desktop installers (\`.exe\`, \`.dmg\`, \`.deb\`) are also available on [GitHub Releases](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1).
+Packaged \`v0.4.2\` desktop installers (\`.exe\`, \`.dmg\`, \`.deb\`) are also available on [GitHub Releases](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.2).
 
 \`\`\`bash
 # Review local uncommitted workspace changes or a GitHub repo/PR

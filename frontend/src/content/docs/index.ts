@@ -66,7 +66,7 @@ veripr trajectdb start
 
 Double-click \`start.bat\` (Windows), run \`./start.sh\` (macOS/Linux), or run \`python start.py\` — VeriPR auto-wires \`.venv\`, auto-starts the local TrajectDB engine when installed (\`--no-trajectdb\` to opt out), and opens \`http://127.0.0.1:8787/studio\`.
 
-Packaged \`v0.4.1\` desktop installers (\`.exe\`, \`.dmg\`, \`.deb\`) are also available on [GitHub Releases](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1).
+Packaged \`v0.4.2\` desktop installers (\`.exe\`, \`.dmg\`, \`.deb\`) are also available on [GitHub Releases](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.2).
 
 \`\`\`bash
 # Review local uncommitted workspace changes or a GitHub repo/PR

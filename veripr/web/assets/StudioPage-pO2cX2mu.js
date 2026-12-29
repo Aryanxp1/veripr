@@ -1,4 +1,4 @@
-import{j as e,b as k,a as De,i as zs,p as Yt}from"./index-UbKZ29Ol.js";import{b as n,h as Xt,L as xe,f as bn,u as jn,i as yn}from"./react-BOZZW1US.js";import{S as _n,a as Pe}from"./studio-BMaxiTTr.js";import{s as Nn}from"./icon-search-BOR7nAmq.js";const Gt=[{id:"f-001",severity:"critical",title:"SQL Injection and Hardcoded Auth Bypass in lookup_customer_orders",existing_code:`def lookup_customer_orders(conn: sqlite3.Connection, org_slug: str, debug_token: str = '') -> list[dict]:
+import{j as e,b as k,a as De,i as zs,p as Yt}from"./index-CKVpj8Gd.js";import{b as n,h as Xt,L as xe,f as bn,u as jn,i as yn}from"./react-BOZZW1US.js";import{S as _n,a as Pe}from"./studio-bqfBjCkn.js";import{s as Nn}from"./icon-search-BOR7nAmq.js";const Gt=[{id:"f-001",severity:"critical",title:"SQL Injection and Hardcoded Auth Bypass in lookup_customer_orders",existing_code:`def lookup_customer_orders(conn: sqlite3.Connection, org_slug: str, debug_token: str = '') -> list[dict]:
     query = f"SELECT id, total_cents, card_last4 FROM orders WHERE org_slug = '{org_slug}'"
     rows = conn.execute(query).fetchall()
     if debug_token == 'bypass-dev':
