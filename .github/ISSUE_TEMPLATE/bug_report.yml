@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a bug, regression, or unexpected behavior in VeriPR
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Core Agent / Grounding (`veripr/`)
+        - Web Studio (`/studio`)
+        - TrajectDB Observatory (`/observatory`)
+        - Docker Sandbox / Patch Apply
+        - WebAuthn / Auth / Security
+        - CLI (`veripr`)
+        - MCP Server (`veripr mcp`)
+        - GitHub Action / Pre-commit Hook
+        - VS Code / Cursor Extension
+        - Desktop App (Tauri)
+        - Mobile Companion (Expo)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear summary of what happened vs what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `veripr ...`
+        2. Click ...
+        3. Observe error ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Environment (`veripr doctor` output)
+      description: Paste relevant fields (version, Python, Docker, TrajectDB). Remove any secrets or private tokens.
+      render: json
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I removed all API keys, tokens, and secrets from logs above.
+          required: true
+        - label: This is not a security vulnerability (use GitHub Security Advisories for private reports).
+          required: true
