@@ -7,6 +7,32 @@ name = "veripr"
 version = "0.4.1"
 description = "Grounded Enterprise PR Review & Safe-Patch Agent with Deterministic Quote Anchoring, Observation Citations, and Future AGI Tracing & Evals"
 readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Aryan Vishwakarma" }]
+keywords = [
+    "ai-code-review",
+    "code-review",
+    "pull-request",
+    "llm-agent",
+    "mcp",
+    "docker-sandbox",
+    "webauthn",
+    "trajectdb",
+    "opentelemetry",
+    "security",
+    "developer-tools",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Security",
+]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0,<0.160.0",
@@ -33,6 +59,13 @@ trajectdb = ["trajectdb @ git+https://github.com/future-agi/trajectdb.git#subdir
 
 [project.scripts]
 veripr = "veripr.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Aryanxp1/veripr"
+Repository = "https://github.com/Aryanxp1/veripr"
+Issues = "https://github.com/Aryanxp1/veripr/issues"
+Changelog = "https://github.com/Aryanxp1/veripr/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/Aryanxp1/veripr/tree/main/docs"
 
 [tool.setuptools.packages.find]
 include = ["veripr*"]

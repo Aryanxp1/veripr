@@ -5,8 +5,10 @@
 ### Grounded PR Review & Fail-Closed Docker-Sandboxed Patch Agent
 
 [![VeriPR CI](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml/badge.svg)](https://github.com/Aryanxp1/veripr/actions/workflows/ci.yml)
-[![Release v0.4.1](https://img.shields.io/badge/Release-v0.4.1-0EA5E9)](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1)
-[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![GitHub Release](https://img.shields.io/github/v/release/Aryanxp1/veripr?color=0EA5E9)](https://github.com/Aryanxp1/veripr/releases/latest)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![GitHub Stars](https://img.shields.io/github/stars/Aryanxp1/veripr?style=flat&color=F59E0B)](https://github.com/Aryanxp1/veripr/stargazers)
+[![Discussions](https://img.shields.io/github/discussions/Aryanxp1/veripr?color=8B5CF6)](https://github.com/Aryanxp1/veripr/discussions)
 [![Future AGI](https://img.shields.io/badge/Future%20AGI-TraceAI%20%2B%20Turing%20Evals-2BDE5E)](docs/future-agi-trace-study.md)
 [![TrajectDB](https://img.shields.io/badge/TrajectDB-OTLP%20%2B%20ATQL%20%2B%20Branching-E11D48)](#trajectdb-integration-problem-usage--implementation)
 [![Docker Sandbox](https://img.shields.io/badge/Sandbox-Docker%20--network%3Dnone-2496ED?logo=docker&logoColor=white)](veripr/sandbox.py)
@@ -28,6 +30,21 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 1. **Zero-Hallucination Grounding & Fail-Closed Execution:** Grounds every finding in immutable tool observations (`[[obs-xxxxxx]]`) and verbatim diff quotes, labels every finding's check honestly as **`turing`**, **`local fallback`**, or **`unverified`**, runs candidate patch tests strictly inside a **secret-free, `--network=none` Docker container**, **blocks patch application unless Docker verification (`ran=true`, `ok=true`, `verified`) AND human approval both pass**, and locks down every API endpoint with authentication, user-scoped data, and rate limiting.
 2. **Full-Lifecycle Trajectory Observability & Counterfactual Branching ([TrajectDB](#trajectdb-integration-problem-usage--implementation)):** Records every LLM round, tool observation, eval verdict, HITL approval, and Docker sandbox check in **TrajectDB** via OTLP, lets engineers query agent failures in **SQL + ATQL**, and genuinely **branches from any step** to re-run with a different model, prompt, or team ruleset.
 
+### Why VeriPR?
+
+| Capability | Standard AI PR Bots | VeriPR |
+|---|---|---|
+| **Line & Symbol Grounding** | Model guesses line numbers & APIs | Deterministic quote anchoring + immutable `[[obs-xxxxxx]]` citations |
+| **Evaluator Outage / `402` / `500`** | Silent pass or ignored error | Explicit labels (`turing` / `local fallback` / `unverified`) — fails closed |
+| **Patch Verification** | Untested suggestions or host execution | Hardened `--network=none`, read-only, secret-free Docker sandbox (Python, JS/TS, Go, Rust) |
+| **Human Patch Approval** | Button/CLI bypassable by scripts | Single-use `vpra_...` token via **WebAuthn (`UV=1`)**, bound to exact patch hash |
+| **Agent Failure Debugging** | Flat log lines / final comment only | OTLP traces in **TrajectDB** with read-only SQL/ATQL, KV-cache analysis & CoW branching |
+| **Surfaces** | Single SaaS PR comment bot | CLI, Studio, Desktop (`.exe`/`.dmg`/`.deb`), Mobile APK, MCP, VS Code/Cursor & GitHub Action |
+
+<p align="center">
+  <img src="docs/screenshots/studio-live-review.png" alt="VeriPR Studio Live Review Workbench" width="100%" />
+</p>
+
 ## Demo
 
 - **Releases:** Latest published release is [`v0.4.1`](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1) with `SHA256SUMS.txt` and `veripr-build-provenance.json` (Windows NSIS installer `VeriPR_0.4.1_x64-setup.exe`, `veripr-desktop.exe`, macOS ARM64 `VeriPR_0.4.1_aarch64.dmg`, Linux `veripr_0.4.1_amd64.deb`, VS Code/Cursor `veripr-vscode-0.4.1.vsix`, debug-signed Android APK `veripr-mobile-0.4.1-android-debug.apk`, and Android JS bundle `veripr-mobile-android-bundle.zip`; ships append-only KV-cache prefix preservation + Studio tiles, multi-language dependency context & offline Docker runners for Python/JS/TS/Go/Rust, owner-scoped multi-tenant TrajectDB analytics, WebAuthn hardware attestation for `packed` `x5c`, `fido-u2f`, `apple`, and `android-key` plus issuer-signed X.509 CRL revocation checking, optional mobile native hardware keystore bridge sources, upgraded `veripr doctor` diagnostics, automated scheduled SQLite backups on persistent deploys, and optional VS Code Marketplace/Open VSX publishing — desktop installers `.exe`/`.dmg`/`.deb` are unsigned and OS warnings are expected; Android APK is debug-signed for sideloading).
@@ -40,7 +57,7 @@ AI PR reviewers frequently waste engineer time by hallucinating line numbers or 
 
 ## How to Start
 
-### Option 1 — Download the Windows Desktop App (Zero Setup)
+### Option 1 — Download the Desktop App (Windows · macOS · Linux)
 
 Download `VeriPR_0.4.1_x64-setup.exe` (Windows), `VeriPR_0.4.1_aarch64.dmg` (macOS Apple Silicon), or `veripr_0.4.1_amd64.deb` (Linux) from [**Releases → `v0.4.1`**](https://github.com/Aryanxp1/veripr/releases/tag/v0.4.1). Each bundles the React Studio UI and a loopback-only (`127.0.0.1`) Python sidecar with a built-in first-run setup wizard.
 
@@ -321,5 +338,12 @@ cd mobile && npm install && npm run typecheck && npm test && npx expo export --p
 - **Hybrid Desktop, Cloud Control Plane & Mobile architecture:** [`docs/hybrid-architecture.md`](docs/hybrid-architecture.md)
 - **Future AGI trace study & full before/after progression:** [`docs/future-agi-trace-study.md`](docs/future-agi-trace-study.md)
 - **Full CLI, providers, Render deploy & screenshots:** [`docs/extras.md`](docs/extras.md)
+
+## Contributing & Security
+
+- **Contributions welcome!** Read [`CONTRIBUTING.md`](CONTRIBUTING.md), our [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`CHANGELOG.md`](CHANGELOG.md).
+- **Good starter issues:** [`#1`](https://github.com/Aryanxp1/veripr/issues/1) (SQL tenant scoping), [`#2`](https://github.com/Aryanxp1/veripr/issues/2) (recall & token efficiency), [`#3`](https://github.com/Aryanxp1/veripr/issues/3) (offline Docker benchmarks), [`#4`](https://github.com/Aryanxp1/veripr/issues/4) (iOS EAS & signed builds).
+- **Questions & ideas:** Join [GitHub Discussions](https://github.com/Aryanxp1/veripr/discussions).
+- **Security reports:** Please disclose privately via [GitHub Security Advisories](https://github.com/Aryanxp1/veripr/security/advisories/new) — see [`SECURITY.md`](SECURITY.md).
 
 Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Aryan Vishwakarma.
