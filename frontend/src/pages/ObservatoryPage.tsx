@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom';
 import { StudioIcon } from '../components/StudioIcon';
 import StudioHeader from '../components/StudioHeader';
-import Footer from '../components/Footer';
 import { apiFetch, readJsonBody, studioHref } from '../lib/api';
 import '../styles/studio.css';
 
@@ -200,7 +199,11 @@ function normalizeTraceNodes(payload: Record<string, unknown> | null): Normalize
   function walk(item: unknown, depth: number) {
     if (!item || typeof item !== 'object') return;
     const obj = item as Record<string, unknown>;
-    rawList.push({ node: obj, depth });
+    const nested = obj.span && typeof obj.span === 'object' && !Array.isArray(obj.span)
+      ? obj.span as Record<string, unknown>
+      : null;
+    const node = nested ? { ...nested, children: obj.children, depth: obj.depth ?? depth } : obj;
+    rawList.push({ node, depth });
     const kids = obj.children;
     if (Array.isArray(kids)) {
       for (const k of kids) walk(k, depth + 1);
@@ -264,7 +267,7 @@ function rowToRecentTrace(columns: string[], row: Record<string, unknown> | unkn
 
 export default function ObservatoryPage({ standalonePort4318 = false }: { standalonePort4318?: boolean }) {
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
-  const [section, setSection] = useState<ObsSection>('console');
+  const [section, setSection] = useState<ObsSection>('traces');
   const [stats, setStats] = useState<ObservatoryStats | null>(null);
   const [ownedTraces, setOwnedTraces] = useState<OwnedTrace[] | null>(null);
   const [ownerOnline, setOwnerOnline] = useState(false);
@@ -285,12 +288,19 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   const statsSeq = useRef(0);
   const tracesSeq = useRef(0);
   const inspectSeq = useRef(0);
+  const autoInspectedTrace = useRef('');
+  const inspectingTrace = useRef('');
+  const traceIdInputRef = useRef('');
   const [sortCol, setSortCol] = useState<string>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
   // Langfuse-style Trace inspector state
   const [recentTraces, setRecentTraces] = useState<RecentTraceRow[]>([]);
-  const [traceIdInput, setTraceIdInput] = useState('');
+  const [traceIdInput, setTraceIdInputState] = useState('');
+  const setTraceIdInput = (value: string) => {
+    traceIdInputRef.current = value;
+    setTraceIdInputState(value);
+  };
   const [traceViewMode, setTraceViewMode] = useState<TraceViewMode>('waterfall');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('span');
   const [selectedSpanId, setSelectedSpanId] = useState('');
@@ -343,14 +353,14 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           .map((r) => rowToRecentTrace(res.columns, r))
           .filter((t) => Boolean(t.trace_id));
         setRecentTraces(list);
-        if (!traceIdInput && list[0]) {
+        if (!traceIdInputRef.current && list[0]) {
           setTraceIdInput(list[0].trace_id);
         }
       }
     } catch {
       // Leave empty cleanly when offline.
     }
-  }, [traceIdInput]);
+  }, []);
 
   const refreshStats = useCallback(async () => {
     setOfflineErr('');
@@ -364,7 +374,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           setStats(null);
           setOwnedTraces(status.owned_traces);
           setOwnerOnline(status.reachable);
-          const tid = traceIdInput || status.owned_traces[0]?.trace_id || '';
+          const tid = traceIdInputRef.current || status.owned_traces[0]?.trace_id || '';
           setTraceIdInput(tid);
           return tracePresets(tid)[0]?.sql;
         }
@@ -392,7 +402,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
       setOwnerOnline(false);
       setOfflineErr(err instanceof Error ? err.message : 'TrajectDB unreachable');
     }
-  }, [acInput, diffTargetBranch, loadRecentTraces, standalonePort4318, traceIdInput]);
+  }, [acInput, diffTargetBranch, loadRecentTraces, standalonePort4318]);
 
   const executeSql = useCallback(async (queryToRun?: string) => {
     const q = (queryToRun ?? sqlText).trim();
@@ -410,7 +420,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
       if (seq !== sqlSeq.current) return;
       setSqlRes(res);
       const firstRow = res.rows?.[0];
-      if (!traceIdInput && firstRow && !Array.isArray(firstRow) && typeof firstRow.trace_id === 'string') {
+      if (!traceIdInputRef.current && firstRow && !Array.isArray(firstRow) && typeof firstRow.trace_id === 'string') {
         setTraceIdInput(firstRow.trace_id);
       }
     } catch (err) {
@@ -420,7 +430,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     } finally {
       if (seq === sqlSeq.current) setSqlBusy(false);
     }
-  }, [sqlText, traceIdInput]);
+  }, [sqlText]);
 
   useEffect(() => {
     refreshStats().then((sql) => { if (sql) executeSql(sql); });
@@ -502,16 +512,20 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
     }
   }
 
-  async function inspectTrace(overrideTid?: string) {
+  async function inspectTrace(overrideTid?: string): Promise<boolean> {
     const tid = (overrideTid ?? traceIdInput).trim();
-    if (!tid) return;
+    if (!tid) return false;
     const seq = ++inspectSeq.current;
+    inspectingTrace.current = tid;
+    if (autoInspectedTrace.current !== tid) autoInspectedTrace.current = '';
     if (overrideTid) setTraceIdInput(overrideTid);
     setSection('traces');
     setInspectorTab('span');
     setTraceErr('');
     setReplayOut(null);
     setSelectedSpanId('');
+    setTraceTreeOut(null);
+    setTraceCacheOut(null);
     try {
       const enc = encodeURIComponent(tid);
       const run = ownedTraces?.find((r) => r.trace_id === tid);
@@ -521,19 +535,25 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         apiReq<Record<string, unknown>>(`/api/v1/traces/${enc}/tree`),
         cachePath ? apiReq<Record<string, unknown>>(cachePath).catch(() => null) : null,
       ]);
-      if (seq !== inspectSeq.current) return;
+      if (seq !== inspectSeq.current) return false;
+      inspectingTrace.current = '';
       setTraceTreeOut(tr);
       setTraceCacheOut(ca);
+      autoInspectedTrace.current = tid;
       const nodes = normalizeTraceNodes(tr);
       if (nodes[0]) {
         setSelectedSpanId(nodes[0].id);
         setReplayStep(nodes[0].stepIndex);
       }
+      return true;
     } catch (err) {
-      if (seq !== inspectSeq.current) return;
+      if (seq !== inspectSeq.current) return false;
+      inspectingTrace.current = '';
       setTraceTreeOut(null);
       setTraceCacheOut(null);
       setTraceErr(err instanceof Error ? err.message : 'Trace lookup failed');
+      autoInspectedTrace.current = '';
+      return false;
     }
   }
 
@@ -620,6 +640,15 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
   }
 
   const isOnline = scoped ? ownerOnline : Boolean(stats);
+  const [traceReload, setTraceReload] = useState(0);
+  useEffect(() => {
+    const tid = traceIdInput.trim();
+    if (section !== 'traces' || !isOnline || !/^[0-9a-f]{32}$/i.test(tid)) return;
+    if (autoInspectedTrace.current === tid || inspectingTrace.current === tid) return;
+    void inspectTrace(tid);
+    // Load a complete trace id only. Partial typing stays in the input until Inspect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, isOnline, traceIdInput, traceReload]);
   const presets = scoped ? tracePresets(traceIdInput) : SQL_PRESETS;
   const startCliCmd = 'python -m veripr.cli trajectdb start';
 
@@ -827,22 +856,27 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
         <main className="vp-main">
           {/* Restored Animated Neural-Matrix Observatory Banner */}
           <header className="observatory-heading">
-            <h1>TrajectDB Observatory</h1>
+            <div>
+              <h1>
+                {section === 'console' && 'SQL & ATQL console'}
+                {section === 'traces' && 'Trace timeline'}
+                {section === 'branches' && 'Branches'}
+                {section === 'clusters' && 'Search'}
+                {section === 'connect' && 'Connect'}
+              </h1>
+              <p>
+                {section === 'console' && 'Read-only SQL and ATQL. Queries cannot write to TrajectDB.'}
+                {section === 'traces' && 'The selected trace loads automatically. Open SQL only if you need a custom query.'}
+                {section === 'branches' && 'Compare copy-on-write branches of recorded traces.'}
+                {section === 'clusters' && 'Search traces by text or similarity.'}
+                {section === 'connect' && 'Connection details for this TrajectDB instance.'}
+              </p>
+            </div>
             <span>{isOnline ? 'Connected' : 'Offline'}</span>
           </header>
 
-          {/* Stitch Top Breadcrumb & Status Bar */}
           <div className="vp-obs-topbar">
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <span style={{ fontSize: 12.5, color: '#fda4af', fontWeight: 500 }}>Observatory</span>
-              <span style={{ color: '#484f58', fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12 }}>/</span>
-              <strong style={{ fontSize: 14, color: '#f0f6fc' }}>
-                {section === 'console' && 'Read-Only SQL & ATQL Console'}
-                {section === 'traces' && 'Trace inspector'}
-                {section === 'branches' && 'Branches & Merkle Diff'}
-                {section === 'clusters' && 'Search & Failure Clusters'}
-                {section === 'connect' && 'Connect (OTLP / PG / ClickHouse)'}
-              </strong>
               <span className="vp-obs-ro-badge">READ-ONLY · CoW Snapshot</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -854,7 +888,18 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                   Export CSV
                 </button>
               )}
-              <button type="button" className="ocr-btn" style={{ height: 28, fontSize: 12 }} onClick={refreshStats}>
+              <button
+                type="button"
+                className="ocr-btn"
+                style={{ height: 28, fontSize: 12 }}
+                onClick={() => {
+                  if (!traceTreeOut) {
+                    autoInspectedTrace.current = '';
+                    setTraceReload((n) => n + 1);
+                  }
+                  void refreshStats();
+                }}
+              >
                 Refresh
               </button>
             </div>
@@ -868,7 +913,7 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
                 <div>
                   <div style={{ fontSize: 15, fontWeight: 700, color: '#f0f6fc' }}>TrajectDB server is offline</div>
                   <div className="vp-field-hint" style={{ marginTop: 4 }}>
-                    {offlineErr || 'Start the local TrajectDB engine on 127.0.0.1:4318 to run live SQL queries and inspect traces.'}
+                    {offlineErr || 'The local TrajectDB engine is not running. Start it to inspect traces and run read-only queries.'}
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1426,7 +1471,6 @@ export default function ObservatoryPage({ standalonePort4318 = false }: { standa
           )}
         </main>
       </div>
-      <Footer variant="magenta" standalone={standalonePort4318} />
     </div>
   );
 }
