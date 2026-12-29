@@ -546,7 +546,7 @@ export default function StudioPage() {
     let active = true;
     apiJson<SessionSummary[]>('/api/runs')
       .then(reviews => { if (active) setRecentRuns(reviews.slice(0, 8)); })
-      .catch(() => { if (active) setRecentRuns([]); });
+      .catch(() => { /* Keep the previously loaded recent reviews. */ });
     return () => { active = false; };
   }, [repoId, runId]);
 
